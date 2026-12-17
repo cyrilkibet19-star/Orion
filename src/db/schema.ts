@@ -1,0 +1,418 @@
+import {
+  boolean,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+} from 'drizzle-orm/pg-core';
+
+export const users = pgTable('users', {
+  id: serial('id').primaryKey(),
+  uid: text('uid').notNull().unique(),
+  email: text('email').notNull(),
+  displayName: text('display_name').notNull().default(''),
+  mfaVerifiedAt: timestamp('mfa_verified_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const coreBranches = pgTable('core_branches', {
+  id: serial('id').primaryKey(),
+  code: text('code').notNull().unique(),
+  name: text('name').notNull(),
+  location: text('location').notNull(),
+  poolSpec: text('pool_spec').notNull(),
+  mpesaPaybill: text('mpesa_paybill').notNull().default('522522'),
+  active: boolean('active').notNull().default(true),
+});
+
+export const coreMemberships = pgTable('core_memberships', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id')
+    .references(() => users.id)
+    .notNull(),
+  branchId: integer('branch_id').references(() => coreBranches.id),
+  role: text('role').notNull(), // parent | coach | branch_finance_admin | general_manager | owner | superadmin
+  capabilities: jsonb('capabilities').$type<string[]>().notNull().default([]),
+  isActive: boolean('is_active').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const academyProgrammes = pgTable('academy_programmes', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  name: text('name').notNull(),
+  level: text('level').notNull(),
+  ageRange: text('age_range').notNull(),
+  description: text('description').notNull(),
+  monthlyFeeKes: integer('monthly_fee_kes').notNull(),
+  sessionsPerWeek: integer('sessions_per_week').notNull().default(2),
+});
+
+export const academyPackages = pgTable('academy_packages', {
+  id: serial('id').primaryKey(),
+  programmeId: integer('programme_id')
+    .references(() => academyProgrammes.id)
+    .notNull(),
+  name: text('name').notNull(),
+  billingCycle: text('billing_cycle').notNull().default('Monthly'),
+  priceKes: integer('price_kes').notNull(),
+  sessionsIncluded: integer('sessions_included').notNull().default(8),
+});
+
+export const trainingGroups = pgTable('training_groups', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  programmeId: integer('programme_id')
+    .references(() => academyProgrammes.id)
+    .notNull(),
+  name: text('name').notNull(),
+  coachName: text('coach_name').notNull(),
+  coachEmail: text('coach_email').notNull(),
+  scheduleDay: text('schedule_day').notNull(),
+  scheduleTime: text('schedule_time').notNull(),
+  laneInfo: text('lane_info').notNull(),
+  capacity: integer('capacity').notNull().default(12),
+  enrolledCount: integer('enrolled_count').notNull().default(0),
+});
+
+export const crmAccounts = pgTable('crm_accounts', {
+  id: serial('id').primaryKey(),
+  ownerUserId: integer('owner_user_id').references(() => users.id),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  accountCode: text('account_code').notNull().unique(),
+  guardianName: text('guardian_name').notNull(),
+  guardianPhone: text('guardian_phone').notNull(),
+  guardianEmail: text('guardian_email').notNull(),
+  whatsappNumber: text('whatsapp_number').notNull(),
+  emergencyContactName: text('emergency_contact_name').notNull(),
+  emergencyContactPhone: text('emergency_contact_phone').notNull(),
+  onboardingStatus: text('onboarding_status').notNull().default('pending_approval'),
+  statusReason: text('status_reason').notNull().default(''),
+  subscriptionPaused: boolean('subscription_paused').notNull().default(false),
+  preferredProgrammeId: integer('preferred_programme_id'),
+  preferredPackageId: integer('preferred_package_id'),
+  otpVerified: boolean('otp_verified').notNull().default(false),
+  submittedAt: timestamp('submitted_at').defaultNow().notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmSwimmers = pgTable('crm_swimmers', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  firstName: text('first_name').notNull(),
+  lastName: text('last_name').notNull(),
+  dob: text('dob').notNull(),
+  gender: text('gender').notNull(),
+  swimCloudUrl: text('swim_cloud_url').notNull().default(''),
+  assessedLevel: text('assessed_level').notNull().default('Unassessed'),
+  currentGroupId: integer('current_group_id'),
+  enrolmentStatus: text('enrolment_status').notNull().default('pending'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmSwimmerMedicalInfo = pgTable('crm_swimmer_medical_info', {
+  id: serial('id').primaryKey(),
+  swimmerId: integer('swimmer_id')
+    .references(() => crmSwimmers.id)
+    .notNull()
+    .unique(),
+  allergies: text('allergies').notNull().default('None reported'),
+  conditions: text('conditions').notNull().default('None reported'),
+  medications: text('medications').notNull().default('None'),
+  doctorName: text('doctor_name').notNull().default(''),
+  doctorPhone: text('doctor_phone').notNull().default(''),
+  notes: text('notes').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+export const crmConsents = pgTable('crm_consents', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  safeguardingAccepted: boolean('safeguarding_accepted').notNull().default(false),
+  dataPrivacyAccepted: boolean('data_privacy_accepted').notNull().default(false),
+  photoMediaOptIn: boolean('photo_media_opt_in').notNull().default(false),
+  signedByName: text('signed_by_name').notNull(),
+  signedAt: timestamp('signed_at').defaultNow().notNull(),
+});
+
+export const academyAssessments = pgTable('academy_assessments', {
+  id: serial('id').primaryKey(),
+  swimmerId: integer('swimmer_id')
+    .references(() => crmSwimmers.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  coachName: text('coach_name').notNull(),
+  scheduledFor: text('scheduled_for').notNull(),
+  status: text('status').notNull().default('scheduled'), // scheduled | completed | approved | waived
+  waterConfidence: integer('water_confidence').notNull().default(0),
+  buoyancy: integer('buoyancy').notNull().default(0),
+  breathing: integer('breathing').notNull().default(0),
+  bodyPosition: integer('body_position').notNull().default(0),
+  propulsion: integer('propulsion').notNull().default(0),
+  strokeAbility: integer('stroke_ability').notNull().default(0),
+  endurance: integer('endurance').notNull().default(0),
+  safety: integer('safety').notNull().default(0),
+  observations: text('observations').notNull().default(''),
+  recommendedProgrammeId: integer('recommended_programme_id'),
+  recommendedGroupId: integer('recommended_group_id'),
+  waiverReason: text('waiver_reason').notNull().default(''),
+  approvedByEmail: text('approved_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const trainingSessions = pgTable('training_sessions', {
+  id: serial('id').primaryKey(),
+  groupId: integer('group_id')
+    .references(() => trainingGroups.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  sessionDate: text('session_date').notNull(),
+  topic: text('topic').notNull(),
+  coachName: text('coach_name').notNull(),
+  status: text('status').notNull().default('scheduled'),
+});
+
+export const trainingAttendance = pgTable('training_attendance', {
+  id: serial('id').primaryKey(),
+  clientUuid: text('client_uuid').notNull().unique(),
+  sessionId: integer('session_id')
+    .references(() => trainingSessions.id)
+    .notNull(),
+  swimmerId: integer('swimmer_id')
+    .references(() => crmSwimmers.id)
+    .notNull(),
+  status: text('status').notNull(), // present | absent | excused | late
+  recordedByRole: text('recorded_by_role').notNull().default('coach'),
+  recordedByName: text('recorded_by_name').notNull().default('Coach'),
+  adminOverrideStatus: text('admin_override_status').notNull().default(''),
+  adminOverrideReason: text('admin_override_reason').notNull().default(''),
+  syncConflictFlag: boolean('sync_conflict_flag').notNull().default(false),
+  conflictResolvedBy: text('conflict_resolved_by').notNull().default(''),
+  conflictResolutionNote: text('conflict_resolution_note').notNull().default(''),
+  recordedAt: timestamp('recorded_at').defaultNow().notNull(),
+});
+
+export const billingPriceOverrides = pgTable('billing_price_overrides', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  discountPercent: integer('discount_percent').notNull().default(0),
+  fixedAmountKes: integer('fixed_amount_kes'),
+  reason: text('reason').notNull(),
+  effectiveFrom: text('effective_from').notNull(),
+  effectiveTo: text('effective_to').notNull(),
+  status: text('status').notNull().default('proposed'), // proposed | approved | rejected | expired
+  proposedByUid: text('proposed_by_uid').notNull(),
+  proposedByEmail: text('proposed_by_email').notNull(),
+  approvedByUid: text('approved_by_uid').notNull().default(''),
+  approvedByEmail: text('approved_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const billingInvoices = pgTable('billing_invoices', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  invoiceNumber: text('invoice_number').notNull().unique(),
+  billingMonth: text('billing_month').notNull(),
+  category: text('category').notNull().default('tuition'), // tuition | merchandise | event
+  description: text('description').notNull(),
+  amountKes: integer('amount_kes').notNull(),
+  paidKes: integer('paid_kes').notNull().default(0),
+  status: text('status').notNull().default('issued'), // draft | issued | partially_paid | paid | void
+  dueDate: text('due_date').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const billingPaymentSubmissions = pgTable('billing_payment_submissions', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  mpesaRef: text('mpesa_ref').notNull(),
+  amountKes: integer('amount_kes').notNull(),
+  payerPhone: text('payer_phone').notNull(),
+  paidAtText: text('paid_at_text').notNull(),
+  rawSmsText: text('raw_sms_text').notNull().default(''),
+  evidenceNote: text('evidence_note').notNull().default(''),
+  status: text('status').notNull().default('pending'), // pending | verified | reversed | rejected
+  duplicateWarning: boolean('duplicate_warning').notNull().default(false),
+  verifiedByUid: text('verified_by_uid').notNull().default(''),
+  verifiedByEmail: text('verified_by_email').notNull().default(''),
+  reversedByUid: text('reversed_by_uid').notNull().default(''),
+  reversalReason: text('reversal_reason').notNull().default(''),
+  allocatedInvoiceId: integer('allocated_invoice_id'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const billingVenueFees = pgTable('billing_venue_fees', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  venueName: text('venue_name').notNull(),
+  description: text('description').notNull(),
+  amountKes: integer('amount_kes').notNull(),
+  dueDate: text('due_date').notNull(),
+  note: text('note').notNull(),
+});
+
+export interface ProductVariantStock {
+  size: string;
+  stockByBranch: Record<string, number>;
+}
+
+export const commerceProducts = pgTable('commerce_products', {
+  id: serial('id').primaryKey(),
+  sku: text('sku').notNull().unique(),
+  name: text('name').notNull(),
+  category: text('category').notNull(),
+  description: text('description').notNull(),
+  priceKes: integer('price_kes').notNull(),
+  imageUrl: text('image_url').notNull(),
+  variantsJson: jsonb('variants_json').$type<ProductVariantStock[]>().notNull().default([]),
+});
+
+export interface OrderLineItem {
+  productId: number;
+  productName: string;
+  size: string;
+  swimmerId: number;
+  swimmerName: string;
+  qty: number;
+  unitPriceKes: number;
+}
+
+export const commerceOrders = pgTable('commerce_orders', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  orderNumber: text('order_number').notNull().unique(),
+  invoiceId: integer('invoice_id').references(() => billingInvoices.id),
+  itemsJson: jsonb('items_json').$type<OrderLineItem[]>().notNull().default([]),
+  totalKes: integer('total_kes').notNull(),
+  paymentStatus: text('payment_status').notNull().default('unpaid'), // unpaid | paid
+  fulfilmentStatus: text('fulfilment_status').notNull().default('pending'), // pending | ready_for_collection | completed
+  fulfilledBy: text('fulfilled_by').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const eventsGalas = pgTable('events_galas', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  title: text('title').notNull(),
+  eventType: text('event_type').notNull().default('gala'), // gala | camp | clinic
+  eventDate: text('event_date').notNull(),
+  venue: text('venue').notNull(),
+  eligibleProgrammes: text('eligible_programmes').notNull(),
+  minAge: integer('min_age').notNull().default(5),
+  maxAge: integer('max_age').notNull().default(18),
+  feeKes: integer('fee_kes').notNull(),
+  transportNotes: text('transport_notes').notNull().default(''),
+  capacity: integer('capacity').notNull().default(40),
+  registeredCount: integer('registered_count').notNull().default(0),
+});
+
+export const eventsRegistrations = pgTable('events_registrations', {
+  id: serial('id').primaryKey(),
+  eventId: integer('event_id')
+    .references(() => eventsGalas.id)
+    .notNull(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  swimmerId: integer('swimmer_id')
+    .references(() => crmSwimmers.id)
+    .notNull(),
+  swimmerName: text('swimmer_name').notNull(),
+  consentSigned: boolean('consent_signed').notNull().default(true),
+  invoiceId: integer('invoice_id').references(() => billingInvoices.id),
+  paymentStatus: text('payment_status').notNull().default('unpaid'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const commsPreferences = pgTable('comms_preferences', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull()
+    .unique(),
+  preferredChannel: text('preferred_channel').notNull().default('whatsapp'), // whatsapp | sms | email
+  whatsappOptIn: boolean('whatsapp_opt_in').notNull().default(true),
+  smsOptIn: boolean('sms_opt_in').notNull().default(true),
+  emailOptIn: boolean('email_opt_in').notNull().default(true),
+  quietHoursStart: text('quiet_hours_start').notNull().default('21:00'),
+  quietHoursEnd: text('quiet_hours_end').notNull().default('07:00'),
+});
+
+export const commsBroadcasts = pgTable('comms_broadcasts', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id').references(() => coreBranches.id),
+  targetScope: text('target_scope').notNull(), // all | branch | programme | group | account
+  targetLabel: text('target_label').notNull(),
+  channel: text('channel').notNull(), // whatsapp | sms | email
+  templateName: text('template_name').notNull(),
+  subject: text('subject').notNull(),
+  message: text('message').notNull(),
+  recipientCount: integer('recipient_count').notNull().default(0),
+  sentByEmail: text('sent_by_email').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const darajaStaging = pgTable('daraja_staging', {
+  id: serial('id').primaryKey(),
+  transId: text('trans_id').notNull().unique(),
+  transType: text('trans_type').notNull().default('C2B'), // C2B | STK
+  transAmountKes: integer('trans_amount_kes').notNull(),
+  msisdn: text('msisdn').notNull(),
+  billRefNumber: text('bill_ref_number').notNull(),
+  transTime: text('trans_time').notNull(),
+  status: text('status').notNull().default('unmatched'), // unmatched | matched | ignored
+  matchedAccountId: integer('matched_account_id'),
+  matchedByEmail: text('matched_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const opsAuditLogs = pgTable('ops_audit_logs', {
+  id: serial('id').primaryKey(),
+  actorUid: text('actor_uid').notNull(),
+  actorEmail: text('actor_email').notNull(),
+  action: text('action').notNull(),
+  targetType: text('target_type').notNull(),
+  targetId: text('target_id').notNull(),
+  details: text('details').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});

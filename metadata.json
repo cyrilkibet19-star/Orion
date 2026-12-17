@@ -1,0 +1,6 @@
+{
+  "name": "Orion Aquatics",
+  "description": "The Swimming Constellation — Multi-portal swimming academy platform for parents, coaches, and academy administration.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
