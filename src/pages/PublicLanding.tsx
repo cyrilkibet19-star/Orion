@@ -75,7 +75,7 @@ export default function PublicLanding() {
   return (
     <div className="min-h-screen bg-white text-slate-900 flex flex-col">
       {/* 3-Zone Top Bar Contract */}
-      <header className="sticky top-0 z-30 bg-[#0B1F3A]/95 backdrop-blur-md border-b border-slate-800 text-white">
+      <header className="sticky top-0 z-30 bg-[#000110] border-b border-white/10 text-white">
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <Link to="/" className="flex items-center gap-2.5 whitespace-nowrap shrink-0">
             <OrionCrest className="h-7 w-7" />
@@ -113,52 +113,52 @@ export default function PublicLanding() {
         </div>
       </header>
 
-      {/* Hero Split */}
-      <section className="bg-[#0B1F3A] text-white border-b border-slate-800">
-        <div className="max-w-7xl mx-auto px-6 py-14 lg:py-20 grid lg:grid-cols-12 gap-10 items-stretch">
-          <div className="lg:col-span-6 flex flex-col justify-center">
-            <div className="text-xs font-semibold tracking-wider text-cyan-300">
-              The Swimming Constellation · Nairobi
-            </div>
-            <h1
-              className="mt-3 font-display font-bold tracking-tight text-white leading-[1.08] max-w-xl"
-              style={{ fontSize: 'clamp(2.25rem, 4vw, 3.75rem)', textWrap: 'balance' }}
+      {/* Hero: the Orion logo is the backdrop; the copy simply welcomes visitors */}
+      <section
+        className="relative isolate overflow-hidden bg-[#00010c] text-white"
+        style={{ ['--logo' as string]: 'min(62svh, 100vw, 700px)' }}
+      >
+        <img
+          src="/assets/orion-logo-bg.webp"
+          alt="Orion Aquatics, The Swimming Constellation"
+          fetchPriority="high"
+          className="pointer-events-none absolute left-1/2 top-0 -z-10 -translate-x-1/2 select-none"
+          style={{
+            height: 'var(--logo)',
+            width: 'var(--logo)',
+            maxWidth: 'none',
+            WebkitMaskImage: 'radial-gradient(circle at 50% 46%, #000 66%, transparent 82%)',
+            maskImage: 'radial-gradient(circle at 50% 46%, #000 66%, transparent 82%)',
+          }}
+        />
+        <div
+          className="mx-auto flex max-w-4xl flex-col items-center px-6 pb-16 text-center sm:pb-20"
+          style={{ paddingTop: 'calc(var(--logo) - 2.5rem)' }}
+        >
+          <h1
+            className="font-display font-bold leading-tight tracking-tight text-white"
+            style={{ fontSize: 'clamp(1.75rem, 3.2vw, 2.5rem)', textWrap: 'balance' }}
+          >
+            Welcome. We&rsquo;re so glad you&rsquo;re here.
+          </h1>
+          <p className="mt-3 max-w-md text-base leading-relaxed text-slate-300">
+            Come in, take a look around, and when you&rsquo;re ready, we&rsquo;ll see you at the pool.
+          </p>
+          <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={handlePortalEnter}
+              className="inline-flex shrink-0 items-center gap-2 whitespace-nowrap rounded-lg bg-[#0284C7] px-6 py-3 text-sm font-semibold text-white shadow-[0_0_28px_rgba(2,132,199,0.45)] transition-colors hover:bg-[#06B6D4]"
             >
-              Swim. Train. Compete with structured precision.
-            </h1>
-            <p className="mt-5 text-base text-slate-300 leading-relaxed max-w-xl">
-              From water-confidence foundations to 50m Olympic squad timing. Every swimmer enters
-              through a 9-criteria poolside assessment, trains in ratio-capped lanes, and connects
-              families with unified M-Pesa billing and gala registration.
-            </p>
-
-            <div className="mt-8 flex flex-wrap items-center gap-4">
-              <button
-                type="button"
-                onClick={handlePortalEnter}
-                className="inline-flex items-center gap-2 rounded-lg bg-[#0284C7] px-6 py-3 text-sm font-semibold text-white hover:bg-[#06B6D4] transition-colors whitespace-nowrap shrink-0"
-              >
-                <span>{firebaseUser ? 'Enter Academy Portal' : 'Enroll & Sign In'}</span>
-                <ArrowRight className="h-4 w-4" />
-              </button>
-              <a
-                href="#programmes"
-                className="inline-flex items-center rounded-lg border border-slate-600 px-5 py-3 text-sm font-medium text-slate-200 hover:bg-white/5 transition-colors whitespace-nowrap shrink-0"
-              >
-                Explore Squads
-              </a>
-            </div>
-          </div>
-
-          <div className="lg:col-span-6">
-            <div className="h-full min-h-[300px] lg:min-h-[420px] rounded-2xl overflow-hidden border border-slate-700/80 bg-slate-900">
-              <img
-                src="/assets/aistudio/file_00000000db988211af603064b32343ac_c4828946.png"
-                alt="Orion Aquatics official Midnight Navy and Cyan team jersey showcase"
-                referrerPolicy="no-referrer"
-                className="h-full w-full object-cover"
-              />
-            </div>
+              <span>{firebaseUser ? 'Open my portal' : 'Join us / Sign in'}</span>
+              <ArrowRight className="h-4 w-4" />
+            </button>
+            <a
+              href="#programmes"
+              className="inline-flex shrink-0 items-center whitespace-nowrap rounded-lg border border-white/20 px-5 py-3 text-sm font-medium text-slate-200 transition-colors hover:bg-white/10"
+            >
+              See our programmes
+            </a>
           </div>
         </div>
       </section>
@@ -177,14 +177,14 @@ export default function PublicLanding() {
             <div className="text-xs text-slate-500">Assessed placement before squad entry</div>
           </div>
           <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">Offline</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Poolside Coach PWA</div>
-            <div className="text-xs text-slate-500">IndexedDB registers with conflict audit</div>
+            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">Small</div>
+            <div className="mt-1 text-sm font-semibold text-slate-800">Coached Lane Groups</div>
+            <div className="text-xs text-slate-500">Ratio-capped so every swimmer is seen</div>
           </div>
           <div>
             <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">M-Pesa</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Till &amp; Paybill Ledger</div>
-            <div className="text-xs text-slate-500">SMS auto-extraction &amp; maker-checker</div>
+            <div className="mt-1 text-sm font-semibold text-slate-800">Simple Payments</div>
+            <div className="text-xs text-slate-500">Pay by M-Pesa and track it in your portal</div>
           </div>
         </div>
       </section>
@@ -341,8 +341,6 @@ export default function PublicLanding() {
           <div>Orion Aquatics · The Swimming Constellation · Swim · Train · Compete</div>
           <div className="flex items-center gap-5">
             <Link to="/parent" className="hover:text-[#0B1F3A]">Parent Portal</Link>
-            <Link to="/coach" className="hover:text-[#0B1F3A]">Coach PWA</Link>
-            <Link to="/admin" className="hover:text-[#0B1F3A]">Admin Console</Link>
           </div>
         </div>
       </footer>
