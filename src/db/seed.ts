@@ -5,6 +5,7 @@ import {
   academyPackages,
   academyProgrammes,
   billingInvoices,
+  billingPaymentChannels,
   billingPaymentSubmissions,
   billingPriceOverrides,
   billingVenueFees,
@@ -30,8 +31,21 @@ import {
 
 export const ROLE_CAPABILITIES: Record<string, string[]> = {
   parent: ['parent:read', 'parent:write', 'shop:order', 'events:register'],
-  coach: ['coach:read', 'coach:attendance', 'coach:assess'],
+  coach: [
+    'coach:read',
+    'coach:attendance',
+    'coach:assess',
+    'ops:slots_view',
+    'attendance:record',
+    'calendar:edit',
+  ],
   branch_finance_admin: [
+    'ops:slots_manage',
+    'finance:payment_settings',
+    'ops:slots_view',
+    'attendance:record',
+    'attendance:edit',
+    'calendar:edit',
     'admin:assisted_onboard',
     'admin:inbox',
     'admin:clients',
@@ -48,6 +62,12 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   general_manager: [
+    'ops:slots_manage',
+    'finance:payment_settings',
+    'ops:slots_view',
+    'attendance:record',
+    'attendance:edit',
+    'calendar:edit',
     'admin:account_approve',
     'admin:assisted_onboard',
     'admin:inbox',
@@ -65,6 +85,13 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:verify',
   ],
   owner: [
+    'ops:slots_manage',
+    'finance:payment_settings',
+    'finance:payment_approve',
+    'ops:slots_view',
+    'attendance:record',
+    'attendance:edit',
+    'calendar:edit',
     'owner:dashboard',
     'admin:account_approve',
     'admin:assisted_onboard',
@@ -85,6 +112,13 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   superadmin: [
+    'ops:slots_manage',
+    'finance:payment_settings',
+    'finance:payment_approve',
+    'ops:slots_view',
+    'attendance:record',
+    'attendance:edit',
+    'calendar:edit',
     'superadmin:all',
     'owner:dashboard',
     'parent:read',
@@ -310,6 +344,21 @@ async function runSeed(): Promise<void> {
   // Production safety: only reference data is seeded. Demo households, invoices and payments load
   // only outside production or with SEED_DEMO_DATA=true.
   if (!SEED_DEMO_DATA) return;
+
+  // Demo payment channel only. In production an owner proposes the real Till/Paybill in the admin
+  // console and a second approver activates it; nothing is assumed.
+  await db.insert(billingPaymentChannels).values({
+    branchId: null,
+    channelType: 'paybill',
+    shortcode: '522522',
+    displayName: 'Orion Aquatics (demo)',
+    status: 'active',
+    proposedByUid: 'system',
+    proposedByEmail: 'platform@orionaq.ke',
+    approvedByUid: 'system',
+    approvedByEmail: 'platform@orionaq.ke',
+    activatedAt: new Date(),
+  });
 
   // 5. Demo System Users
   const systemUsers = await db
@@ -780,8 +829,8 @@ async function runSeed(): Promise<void> {
       payerPhone: '254734902114',
       paidAtText: '2026-12-16 09:05',
       rawSmsText: 'UL16T7R42C Confirmed. Ksh15,000.00 paid to ORION AQUATICS',
-      evidenceNote: 'Submitted by guardian — check duplicate ref!',
-      status: 'pending',
+      evidenceNote: 'Duplicate of an earlier claim for the same M-Pesa reference — rejected (one live claim per reference).',
+      status: 'rejected',
       duplicateWarning: true,
       allocatedInvoiceId: invoices[2]!.id,
     },

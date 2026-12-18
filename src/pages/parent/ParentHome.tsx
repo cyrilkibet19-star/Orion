@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Calendar, CreditCard, ExternalLink, ShoppingBag, UserCheck } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { TrainingScheduleCard } from '../../components/TrainingScheduleCard';
+import { CalendarPanel } from '../../components/CalendarBoard';
 
 export interface ParentOverviewData {
   account: {
@@ -136,6 +137,8 @@ export default function ParentHome() {
           </Link>
         </div>
       </div>
+
+      <CalendarPanel fullPath="/parent/calendar" />
 
       {/* Onboarding Status Tracker */}
       <div className="rounded-2xl border border-slate-200 bg-white p-5">

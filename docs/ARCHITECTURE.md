@@ -1,0 +1,129 @@
+# ORION AQUATICS — System Architecture (as built)
+
+Status: reflects branch `feature/ops-expansion`. Everything below describes code that exists in this repo. Items not built are listed under **Known gaps**. Route-level detail and the role/capability matrix are generated from code into [`API.md`](./API.md) (`npm run docs:gen`).
+
+## 1. Overview
+
+A multi-branch swimming-academy platform with three user populations: parents (client portal), coaches, and administrative staff (branch finance admin, general manager, owner, superadmin).
+
+| Layer | Technology |
+|---|---|
+| Client | React 19, Vite, Tailwind v4, react-router-dom 7, PWA (vite-plugin-pwa), IndexedDB offline queue |
+| Server | Express in `server.ts`, run with tsx |
+| Database | PostgreSQL via Drizzle ORM (node-postgres); extra constraints/triggers in `db/hardening.sql` |
+| Auth | Firebase Auth (Google sign-in); server verifies ID tokens with firebase-admin |
+| Shared logic | `src/shared/*` — pure TypeScript used by both server and client (and by unit tests) |
+
+### Repository layout
+```
+server.ts                 Express app, all routes, middleware, surface split
+src/db/schema.ts          Drizzle tables
+src/db/seed.ts            Reference data, ROLE_CAPABILITIES, optional demo data
+src/db/index.ts           Pool config (SQL_* env)
+db/hardening.sql          Constraints, exclusion constraint, immutability/audit triggers
+src/shared/               paymentChannel, slots, calendar, formTemplates (pure logic)
+src/lib/                  firebase (incl. staff MFA), authContext, surface
+src/components/           Shells (nav per role), CalendarBoard, MfaGate
+src/pages/{parent,coach,admin,staff}/   screens
+tests/logic.test.ts       unit checks
+tests/e2e/                API e2e against a real Postgres (+ firebase-admin stub)
+scripts/gen-api-docs.ts   generates docs/API.md
+```
+
+## 2. Two surfaces, one system
+
+Staff pages must not be reachable from the public client site, yet must share the same backend and data.
+
+- `STAFF_HOSTS` (comma-separated hostnames) lists staff hostnames. Any other `Host` is the **client surface**.
+- On the client surface: `/staff`, `/admin`, `/superadmin`, `/coach` pages and `/api/(staff|admin|superadmin|coach)` return **404**; `switch-role` to a non-parent role is 404; role switchers are not rendered.
+- On the staff surface: `/` redirects to `/staff` (the in-house sign-in portal), which links back to the client portal via `CLIENT_URL`.
+- `GET /api/public/surface` returns `{surface, clientUrl}` (`clientUrl` is withheld on the client surface).
+- If `STAFF_HOSTS` is unset the surface is "combined" (local dev); production logs a warning.
+- Security headers on all responses: nosniff, X-Frame-Options DENY, Referrer-Policy, HSTS (prod), `Cache-Control: no-store` on `/api/`.
+
+**Important:** this is exposure reduction based on the Host header, **not authentication**. Real protection is the server-side checks in §3. Your reverse proxy must pass the original `Host` through. Add the staff hostname to Firebase *Authorized domains*.
+
+## 3. Identity, roles, access control
+
+- Roles: `parent`, `coach`, `branch_finance_admin`, `general_manager`, `owner`, `superadmin`. A user has memberships (`core_memberships`) per branch (venue = `core_branches` row: KAREN, RONGAI).
+- Org-wide roles: superadmin, owner, general_manager. Others are scoped to their venue(s).
+- Capabilities come from `ROLE_CAPABILITIES` in `src/db/seed.ts`; every route checks a capability and then venue scope. See `API.md` for the matrix.
+- **Staff MFA:** the server accepts staff only if the Firebase token carries `firebase.sign_in_second_factor`. The staff portal implements TOTP sign-in and enrollment. This requires **Firebase Identity Platform with TOTP MFA enabled**. It has not been exercised against real Firebase. `MFA_DEV_BYPASS` exists for dev only and is ignored when `NODE_ENV=production`.
+- **Maker–checker** for money-routing changes (payment channel): propose → a *different* user with `finance:payment_approve` activates. `ALLOW_SINGLE_ADMIN_APPROVAL=true` permits self-approval (audited as `PAYMENT_CHANNEL_SELF_ACTIVATED`); off by default.
+- **Audit:** `ops_audit_logs` is append-only (DB trigger refuses UPDATE/DELETE). Medical record views, attendance corrections, payment-channel decisions, form views are logged.
+
+## 4. Data model (by domain)
+
+- **Identity/org:** `users`, `core_branches`, `core_memberships`
+- **Academy:** `academy_programmes`, `academy_packages`, `training_groups`, `academy_assessments`
+- **CRM:** `crm_accounts`, `crm_swimmers`, `crm_swimmer_medical_info`, `crm_consents`, `crm_signed_forms`
+- **Legacy training:** `training_sessions`, `training_attendance`
+- **Billing:** `billing_price_overrides`, `billing_invoices` (immutable once issued), `billing_payment_submissions`, `billing_venue_fees` (pool charges), `billing_payment_channels`
+- **Commerce / events / comms:** `commerce_products`, `commerce_orders`, `events_galas`, `events_registrations`, `comms_preferences`, `comms_broadcasts`
+- **Payments staging:** `daraja_staging` (no live Daraja webhook exists in this repo)
+- **Operations (new):** `ops_slots`, `ops_slot_bookings`, `ops_attendance_log`, `ops_calendar_events`; `ops_audit_logs`
+
+**Rule:** pool (venue) charges never join to Orion receivables; they are paid directly to the venue.
+
+## 5. Payments: Buy Goods Till or Paybill (configurable)
+
+`billing_payment_channels`: `branch_id` NULL = organisation default; a venue row overrides it. Type `till` (Buy Goods, no account number) or `paybill`; shortcode 5–7 digits. One active and one pending per scope (partial unique indexes). Admin UI: *Payment Settings*. Parents see only the active channel (`GET /api/parent/payment-channel`) rendered by `buildPaymentInstructions`.
+
+Reconciliation consequence: a Till has no account reference, so payments are matched by the parent-submitted M-Pesa confirmation code (verified by finance admin). Daraja C2B `BillRefNumber` matching only works for Paybill. Duplicate M-Pesa refs are blocked by a unique index.
+
+## 6. Slots (all venues, all programmes)
+
+`ops_slots`: recurring weekly pool time per venue + programme (day, start/end, lanes, capacity, validity dates, status).
+- **Lane clash** is prevented in the application *and* by a Postgres exclusion constraint `ex_slot_lane_clash` (same venue, day, overlapping time, lanes and date range; closed slots excluded). Needs `btree_gist`.
+- **Bookings** (`ops_slot_bookings`): row-locked (`FOR UPDATE`) so concurrent bookings cannot exceed capacity; overflow goes to a waitlist; cancellation auto-promotes. A swimmer cannot hold overlapping slots anywhere. Only accounts in approved/assessment_booked/placed/active can book.
+- Staff scope: `ops:slots_view` (coaches, read) / `ops:slots_manage` (admins, own venue unless org-wide).
+
+## 7. Attendance log
+
+`ops_attendance_log`, unique per (slot, date, swimmer). Statuses validated by DB CHECK.
+- Coach (`attendance:record`): record today and the previous 7 days; cannot change an entry once its day has passed; no drop-ins.
+- Admin (`attendance:edit`): correct any past date up to today with a reason (≥3 chars); add drop-ins. Every correction is audited.
+- Nobody records for the future. A *closure* calendar event on that venue/day blocks attendance (409).
+- CSV export (`format=csv`) neutralises formula injection. Dates use Africa/Nairobi.
+
+## 8. Training & competition calendar
+
+`ops_calendar_events` (training, competition, assessment, camp, meeting, holiday, closure; audience everyone|staff). `GET /api/calendar` merges events + expanded recurring slots + `events_galas`; closures cancel that day's training. Parents see their venue and org-wide events and their swimmers' booked slots marked "mine"; staff see all venues but edit only their own; org-wide events are editable only by org-wide roles. Range clamped to 92 days. Shown as a "Coming up" panel on parent, coach and owner dashboards and as a full month/agenda page for every role.
+
+## 9. Digital forms, e-signature, assisted onboarding
+
+Registration, medical and consent-agreement templates (`src/shared/formTemplates.ts`, versioned) are completed in-app with a stylus/finger signature (PNG data URL) and stored immutably in `crm_signed_forms`. Minors require a parent/guardian signer. Parents and authorised admins can view signed forms; viewing medical forms is audited. Admin-assisted onboarding lets staff capture on behalf of a client with an explicit "presence confirmed" flag. **These routes were not covered by the e2e suite.**
+
+## 10. Database hardening
+
+Applied after schema push (`db/hardening.sql`, idempotent): immutable invoices and signed forms, append-only audit log, unique M-Pesa refs, payment-channel and slot CHECKs, lane-exclusion constraint, booking/attendance/calendar constraints. It aborts with a clear message if duplicate M-Pesa refs exist.
+
+## 11. Offline / PWA
+
+Service worker precaches the app shell; attendance changes queue in IndexedDB and sync (`/api/coach/attendance/sync`, venue-checked, returns `rejectedCount`). Note: staff route JS chunks are precached on client devices (visible, contains no secrets).
+
+## 12. Testing
+
+- `npm run test:logic` — 24 pure-logic checks.
+- `bash tests/e2e/run.sh` — creates a throwaway database, pushes schema, applies hardening, boots the server with a firebase-admin stub, runs 22 API scenarios. **Refuses to run unless `SQL_DB_NAME` ends in `_test`.** The stub lives only under `tests/`; no auth bypass exists in product code.
+- `npx tsc --noEmit`, `npx vite build`.
+
+## 13. Known gaps / technical debt
+
+- No rate limiting or CSP header.
+- Staff MFA flow untested against real Firebase; forms/assisted onboarding lack e2e tests.
+- Two attendance systems coexist (legacy `training_attendance` per group session vs `ops_attendance_log` per slot); consolidation pending.
+- No parent view of attendance; media-consent form not built.
+- Staff see calendars of all venues (read).
+- No live Daraja webhook; Till reconciliation is manual.
+- Firebase vs Supabase decision is open (Firebase is what is implemented).
+
+## 14. Decisions (ADR summary)
+
+| # | Decision | Reason |
+|---|---|---|
+| 1 | Single backend, two host-based surfaces | Seamless linking, no data duplication; Host split is only exposure reduction |
+| 2 | Payment channel is data, maker–checker | Money routing must be changeable without deploys yet not by one person |
+| 3 | Constraints in Postgres, not only code | Clashes/immutability hold under concurrency and bugs |
+| 4 | Shared pure logic in `src/shared` | Same rules client/server; unit-testable |
+| 5 | Test stub confined to tests | No auth bypass in product code |

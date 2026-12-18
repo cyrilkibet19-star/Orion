@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { CloudDownload, RefreshCw, Wifi, WifiOff } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { CalendarPanel } from '../../components/CalendarBoard';
 import { useOnlineStatus } from '../../lib/pwa';
 import {
   clearQueuedAttendance,
@@ -180,6 +181,8 @@ export default function CoachAttendance() {
 
   return (
     <div className="space-y-6">
+      <CalendarPanel fullPath="/coach/calendar" />
+
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">

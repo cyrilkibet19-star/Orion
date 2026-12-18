@@ -38,6 +38,20 @@ ALTER TABLE billing_payment_submissions DROP CONSTRAINT IF EXISTS chk_submission
 ALTER TABLE billing_payment_submissions ADD CONSTRAINT chk_submission_amount CHECK (amount_kes > 0);
 
 -- 4. One live claim per M-Pesa reference (a rejected claim may be resubmitted).
+-- If existing data already holds two live claims for one reference the index cannot be created. Resolve
+-- them first (reject the duplicate claim in the admin console, or run:
+--   UPDATE billing_payment_submissions SET status='rejected' WHERE id IN (<duplicate ids>);)
+DO $$
+DECLARE dups text;
+BEGIN
+  SELECT string_agg(mpesa_ref || ' (ids ' || ids || ')', '; ') INTO dups FROM (
+    SELECT mpesa_ref, string_agg(id::text, ',' ORDER BY id) AS ids
+    FROM billing_payment_submissions WHERE status <> 'rejected'
+    GROUP BY mpesa_ref HAVING count(*) > 1) d;
+  IF dups IS NOT NULL THEN
+    RAISE EXCEPTION 'Duplicate live M-Pesa references must be resolved before hardening: %', dups;
+  END IF;
+END $$;
 CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_active_mpesa_ref
   ON billing_payment_submissions (mpesa_ref) WHERE status <> 'rejected';
 
@@ -77,4 +91,67 @@ CREATE INDEX IF NOT EXISTS idx_submissions_account ON billing_payment_submission
 CREATE INDEX IF NOT EXISTS idx_attendance_session ON training_attendance (session_id);
 CREATE INDEX IF NOT EXISTS idx_audit_created ON ops_audit_logs (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_memberships_user ON core_memberships (user_id);
+
+-- 8. Payment channels: at most one ACTIVE and one PENDING channel per venue (NULL venue = organisation default).
+--    COALESCE maps the organisation default to 0 so the uniqueness also covers it.
+DO $$ BEGIN
+  IF to_regclass('billing_payment_channels') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_active
+      ON billing_payment_channels ((COALESCE(branch_id, 0))) WHERE status = 'active';
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_pending
+      ON billing_payment_channels ((COALESCE(branch_id, 0))) WHERE status = 'pending';
+    ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_type;
+    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_type CHECK (channel_type IN ('till','paybill'));
+    ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_shortcode;
+    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_shortcode CHECK (shortcode ~ '^[0-9]{5,7}$');
+    ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_status;
+    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_status CHECK (status IN ('pending','active','retired','rejected'));
+  END IF;
+END $$;
+
+-- 9. Slots, bookings, attendance log and calendar: value checks and no double booking.
+DO $$ BEGIN
+  IF to_regclass('ops_slots') IS NOT NULL THEN
+    ALTER TABLE ops_slots DROP CONSTRAINT IF EXISTS chk_slot_values;
+    ALTER TABLE ops_slots ADD CONSTRAINT chk_slot_values CHECK (
+      day_of_week BETWEEN 0 AND 6 AND capacity BETWEEN 1 AND 60 AND lane_from >= 1 AND lane_to >= lane_from
+      AND start_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$' AND end_time ~ '^([01][0-9]|2[0-3]):[0-5][0-9]$'
+      AND end_time > start_time AND status IN ('active','paused','closed'));
+    -- Lane clashes are rejected by the database as well as the API (race-proof). Times and dates are
+    -- stored as text, so IMMUTABLE helper functions convert them for the exclusion constraint.
+    CREATE EXTENSION IF NOT EXISTS btree_gist;
+    CREATE OR REPLACE FUNCTION orion_slot_minutes(t text) RETURNS int LANGUAGE sql IMMUTABLE AS
+      $f$ SELECT substr(t,1,2)::int * 60 + substr(t,4,2)::int $f$;
+    CREATE OR REPLACE FUNCTION orion_slot_date(d text) RETURNS date LANGUAGE sql IMMUTABLE AS
+      $f$ SELECT make_date(substr(d,1,4)::int, substr(d,6,2)::int, substr(d,9,2)::int) $f$;
+    ALTER TABLE ops_slots DROP CONSTRAINT IF EXISTS ex_slot_lane_clash;
+    ALTER TABLE ops_slots ADD CONSTRAINT ex_slot_lane_clash EXCLUDE USING gist (
+      branch_id WITH =,
+      day_of_week WITH =,
+      int4range(orion_slot_minutes(start_time), orion_slot_minutes(end_time)) WITH &&,
+      int4range(lane_from, lane_to, '[]') WITH &&,
+      daterange(orion_slot_date(effective_from), COALESCE(orion_slot_date(effective_to), 'infinity'::date), '[]') WITH &&
+    ) WHERE (status <> 'closed');
+  END IF;
+  IF to_regclass('ops_slot_bookings') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_slot_booking_active
+      ON ops_slot_bookings (slot_id, swimmer_id) WHERE status IN ('booked','waitlist');
+    ALTER TABLE ops_slot_bookings DROP CONSTRAINT IF EXISTS chk_booking_status;
+    ALTER TABLE ops_slot_bookings ADD CONSTRAINT chk_booking_status CHECK (status IN ('booked','waitlist','cancelled'));
+    CREATE INDEX IF NOT EXISTS idx_bookings_swimmer ON ops_slot_bookings (swimmer_id);
+  END IF;
+  IF to_regclass('ops_attendance_log') IS NOT NULL THEN
+    ALTER TABLE ops_attendance_log DROP CONSTRAINT IF EXISTS chk_attendance_status;
+    ALTER TABLE ops_attendance_log ADD CONSTRAINT chk_attendance_status CHECK (status IN ('present','late','absent','excused'));
+    CREATE INDEX IF NOT EXISTS idx_attendance_log_date ON ops_attendance_log (branch_id, session_date DESC);
+    CREATE INDEX IF NOT EXISTS idx_attendance_log_swimmer ON ops_attendance_log (swimmer_id, session_date DESC);
+  END IF;
+  IF to_regclass('ops_calendar_events') IS NOT NULL THEN
+    ALTER TABLE ops_calendar_events DROP CONSTRAINT IF EXISTS chk_calendar_values;
+    ALTER TABLE ops_calendar_events ADD CONSTRAINT chk_calendar_values CHECK (
+      kind IN ('training','competition','assessment','camp','meeting','holiday','closure')
+      AND audience IN ('everyone','staff') AND status IN ('active','cancelled') AND end_date >= start_date);
+    CREATE INDEX IF NOT EXISTS idx_calendar_dates ON ops_calendar_events (start_date, end_date);
+  END IF;
+END $$;
 COMMIT;

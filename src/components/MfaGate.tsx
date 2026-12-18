@@ -49,8 +49,9 @@ export const MfaGate: React.FC<{ children: React.ReactNode }> = ({ children }) =
               Privileged academy records, medical files, and M-Pesa verification require a verified
               6-digit authenticator token.
               <div className="mt-1.5 text-xs text-slate-500">
-                Enter your 6-digit TOTP code (for workspace testing use{' '}
-                <span className="font-mono-num font-semibold text-[#0B1F3A]">654321</span>).
+                Staff accounts sign in with an authenticator app. If you are seeing this screen,
+                sign out and sign in again on the staff portal, entering your authenticator code when
+                asked.
               </div>
             </div>
           </div>

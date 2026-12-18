@@ -9,7 +9,10 @@
     "start": "tsx server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
-    "lint": "tsc --noEmit"
+    "lint": "tsc --noEmit",
+    "test:logic": "tsx tests/logic.test.ts",
+    "test": "npm run test:logic",
+    "docs:gen": "tsx scripts/gen-api-docs.ts"
   },
   "dependencies": {
     "@google/genai": "^2.4.0",

@@ -55,7 +55,7 @@ const ALL_PORTAL_ROUTES: RouteGroup[] = [
       {
         path: '/parent/payments',
         title: 'Payments & Statements',
-        description: 'M-Pesa Paybill 522522, SMS paste extractor, receipts & isolated venue fees.',
+        description: 'Configurable M-Pesa Till or Paybill, SMS paste extractor, receipts & isolated venue fees.',
       },
       {
         path: '/parent/shop',

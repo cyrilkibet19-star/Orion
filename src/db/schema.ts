@@ -6,6 +6,7 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
@@ -440,4 +441,125 @@ export const crmSignedForms = pgTable('crm_signed_forms', {
   assistedByEmail: text('assisted_by_email').notNull().default(''),
   presenceConfirmed: boolean('presence_confirmed').notNull().default(false),
   signedAt: timestamp('signed_at').defaultNow().notNull(),
+});
+
+// ---------------------------------------------------------------------------
+// Payment channels: where parents pay Orion (Buy Goods Till or Paybill).
+// branchId NULL = organisation default; a branch row overrides it for that venue.
+// A new channel is proposed (pending) and must be activated by a different approver.
+// ---------------------------------------------------------------------------
+export const billingPaymentChannels = pgTable('billing_payment_channels', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id').references(() => coreBranches.id),
+  channelType: text('channel_type').notNull(), // till | paybill
+  shortcode: text('shortcode').notNull(), // Till number or Paybill business number (5-7 digits)
+  displayName: text('display_name').notNull().default(''), // name the payer sees on the M-Pesa prompt
+  instructions: text('instructions').notNull().default(''), // optional extra guidance shown to parents
+  status: text('status').notNull().default('pending'), // pending | active | retired | rejected
+  proposedByUid: text('proposed_by_uid').notNull(),
+  proposedByEmail: text('proposed_by_email').notNull(),
+  approvedByUid: text('approved_by_uid').notNull().default(''),
+  approvedByEmail: text('approved_by_email').notNull().default(''),
+  decisionReason: text('decision_reason').notNull().default(''),
+  proposedAt: timestamp('proposed_at').defaultNow().notNull(),
+  activatedAt: timestamp('activated_at'),
+  retiredAt: timestamp('retired_at'),
+});
+
+// ---------------------------------------------------------------------------
+// Slots: recurring weekly pool time at a venue (branch) for a programme.
+// ---------------------------------------------------------------------------
+export const opsSlots = pgTable('ops_slots', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  programmeId: integer('programme_id')
+    .references(() => academyProgrammes.id)
+    .notNull(),
+  groupId: integer('group_id').references(() => trainingGroups.id),
+  title: text('title').notNull(),
+  dayOfWeek: integer('day_of_week').notNull(), // 0 = Sunday ... 6 = Saturday
+  startTime: text('start_time').notNull(), // HH:MM (Africa/Nairobi)
+  endTime: text('end_time').notNull(),
+  laneFrom: integer('lane_from').notNull().default(1),
+  laneTo: integer('lane_to').notNull().default(1),
+  coachName: text('coach_name').notNull().default(''),
+  coachEmail: text('coach_email').notNull().default(''),
+  capacity: integer('capacity').notNull().default(10),
+  effectiveFrom: text('effective_from').notNull(), // YYYY-MM-DD
+  effectiveTo: text('effective_to'), // YYYY-MM-DD, null = open ended
+  status: text('status').notNull().default('active'), // active | paused | closed
+  createdByEmail: text('created_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const opsSlotBookings = pgTable('ops_slot_bookings', {
+  id: serial('id').primaryKey(),
+  slotId: integer('slot_id')
+    .references(() => opsSlots.id)
+    .notNull(),
+  swimmerId: integer('swimmer_id')
+    .references(() => crmSwimmers.id)
+    .notNull(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  status: text('status').notNull().default('booked'), // booked | waitlist | cancelled
+  createdByEmail: text('created_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  cancelledAt: timestamp('cancelled_at'),
+});
+
+// ---------------------------------------------------------------------------
+// Attendance log: one row per swimmer per slot occurrence (date). Shared by coaches and admins.
+// ---------------------------------------------------------------------------
+export const opsAttendanceLog = pgTable(
+  'ops_attendance_log',
+  {
+    id: serial('id').primaryKey(),
+    slotId: integer('slot_id')
+      .references(() => opsSlots.id)
+      .notNull(),
+    branchId: integer('branch_id')
+      .references(() => coreBranches.id)
+      .notNull(),
+    sessionDate: text('session_date').notNull(), // YYYY-MM-DD
+    swimmerId: integer('swimmer_id')
+      .references(() => crmSwimmers.id)
+      .notNull(),
+    status: text('status').notNull(), // present | late | absent | excused
+    isDropIn: boolean('is_drop_in').notNull().default(false),
+    note: text('note').notNull().default(''),
+    revision: integer('revision').notNull().default(1),
+    markedByUid: text('marked_by_uid').notNull(),
+    markedByEmail: text('marked_by_email').notNull(),
+    markedByRole: text('marked_by_role').notNull(),
+    markedAt: timestamp('marked_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (t) => [uniqueIndex('ops_attendance_unique').on(t.slotId, t.sessionDate, t.swimmerId)],
+);
+
+// ---------------------------------------------------------------------------
+// Calendar events (training blocks, competitions, closures ...). Recurring slots and galas
+// are merged into the calendar feed at read time, so they are not duplicated here.
+// ---------------------------------------------------------------------------
+export const opsCalendarEvents = pgTable('ops_calendar_events', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id').references(() => coreBranches.id), // null = all venues
+  kind: text('kind').notNull(), // training | competition | assessment | camp | meeting | holiday | closure
+  title: text('title').notNull(),
+  description: text('description').notNull().default(''),
+  startDate: text('start_date').notNull(), // YYYY-MM-DD
+  endDate: text('end_date').notNull(),
+  startTime: text('start_time'), // HH:MM, null = all day
+  endTime: text('end_time'),
+  venueNote: text('venue_note').notNull().default(''),
+  audience: text('audience').notNull().default('everyone'), // everyone | staff
+  status: text('status').notNull().default('active'), // active | cancelled
+  createdByEmail: text('created_by_email').notNull().default(''),
+  updatedByEmail: text('updated_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

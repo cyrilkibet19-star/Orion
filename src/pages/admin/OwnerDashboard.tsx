@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowRight } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { CalendarPanel } from '../../components/CalendarBoard';
 
 interface OwnerExceptions {
   kpis: {
@@ -80,6 +81,8 @@ export default function OwnerDashboard() {
           unusual discounts (&ge;15%), and offline attendance conflicts.
         </p>
       </div>
+
+      <CalendarPanel fullPath="/admin/calendar" />
 
       {/* KPI Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">

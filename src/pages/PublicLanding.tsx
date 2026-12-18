@@ -182,8 +182,8 @@ export default function PublicLanding() {
             <div className="text-xs text-slate-500">IndexedDB registers with conflict audit</div>
           </div>
           <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">522522</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">M-Pesa Paybill Ledger</div>
+            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">M-Pesa</div>
+            <div className="mt-1 text-sm font-semibold text-slate-800">Till &amp; Paybill Ledger</div>
             <div className="text-xs text-slate-500">SMS auto-extraction &amp; maker-checker</div>
           </div>
         </div>

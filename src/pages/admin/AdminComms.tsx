@@ -34,7 +34,7 @@ const TEMPLATES = [
     name: 'Monthly Statement Reminder',
     subject: 'Orion Aquatics Tuition Statement',
     message:
-      'Your monthly Orion Aquatics statement is live. Settle via Paybill 522522 using your OA account code and paste your M-Pesa SMS in Payments.',
+      'Your monthly Orion Aquatics statement is live. Pay with M-Pesa using the details on your Payments page, then submit your M-Pesa confirmation code there.',
   },
   {
     name: 'Gala Entry Window Open',

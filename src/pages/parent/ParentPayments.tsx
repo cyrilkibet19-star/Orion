@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FileText, Info } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { buildPaymentInstructions, type PaymentChannelView } from '../../shared/paymentChannel';
 
 interface Invoice {
   id: number;
@@ -65,6 +66,7 @@ export default function ParentPayments() {
   const [data, setData] = useState<PaymentOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const [channel, setChannel] = useState<PaymentChannelView | null | undefined>(undefined);
 
   const [rawSms, setRawSms] = useState('');
   const [mpesaRef, setMpesaRef] = useState('');
@@ -94,6 +96,13 @@ export default function ParentPayments() {
   useEffect(() => {
     load();
   }, [load]);
+
+  useEffect(() => {
+    authFetch('/api/parent/payment-channel')
+      .then((r) => r.json())
+      .then((d) => setChannel(d.channel ?? null))
+      .catch(() => setChannel(null));
+  }, []);
 
   const handleCopy = async (label: string, val: string) => {
     await navigator.clipboard.writeText(val);
@@ -225,50 +234,43 @@ export default function ParentPayments() {
         {/* Left: M-Pesa Instructions + SMS Extraction Submission */}
         <div className="lg:col-span-6 space-y-6">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-            <h2 className="font-display text-base font-bold text-[#0B1F3A]">
-              M-Pesa Paybill Instructions
-            </h2>
-            <div className="grid grid-cols-2 gap-3">
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between">
-                <div>
-                  <div className="text-[11px] text-slate-500">Paybill Number</div>
-                  <div className="font-mono-num text-base font-bold text-[#0B1F3A]">522522</div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('paybill', '522522')}
-                  className="p-2 rounded-lg hover:bg-slate-200/70 text-slate-600"
-                  title="Copy Paybill"
-                >
-                  {copiedKey === 'paybill' ? (
-                    <Check className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-
-              <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between">
-                <div>
-                  <div className="text-[11px] text-slate-500">Account Number</div>
-                  <div className="font-mono-num text-base font-bold text-[#0B1F3A]">
-                    {data?.account?.accountCode ?? 'OA-1042'}
+            {channel === undefined && <p className="text-sm text-slate-500">Loading payment details…</p>}
+            {channel === null && (
+              <p className="text-sm text-slate-700">
+                Payment details are being set up. Please contact the academy before paying.
+              </p>
+            )}
+            {channel && (() => {
+              const ins = buildPaymentInstructions(channel, data?.account?.accountCode ?? '');
+              return (
+                <>
+                  <h2 className="font-display text-base font-bold text-[#0B1F3A]">{ins.title}</h2>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {ins.fields.map((f) => (
+                      <div key={f.key} className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex items-center justify-between">
+                        <div>
+                          <div className="text-[11px] text-slate-500">{f.label}</div>
+                          <div className="font-mono-num text-base font-bold text-[#0B1F3A]">{f.value}</div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleCopy(f.key, f.value)}
+                          className="p-2 rounded-lg hover:bg-slate-200/70 text-slate-600"
+                          title={`Copy ${f.label}`}
+                        >
+                          {copiedKey === f.key ? <Check className="h-4 w-4 text-emerald-600" /> : <Copy className="h-4 w-4" />}
+                        </button>
+                      </div>
+                    ))}
                   </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => handleCopy('acc', data?.account?.accountCode ?? 'OA-1042')}
-                  className="p-2 rounded-lg hover:bg-slate-200/70 text-slate-600"
-                  title="Copy Account Code"
-                >
-                  {copiedKey === 'acc' ? (
-                    <Check className="h-4 w-4 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-4 w-4" />
-                  )}
-                </button>
-              </div>
-            </div>
+                  <ol className="list-decimal space-y-1 pl-5 text-sm text-slate-700">
+                    {ins.steps.map((st, i) => <li key={i}>{st}</li>)}
+                  </ol>
+                  <p className="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-lg p-2.5">{ins.note}</p>
+                  {channel.instructions && <p className="text-xs text-slate-600">{channel.instructions}</p>}
+                </>
+              );
+            })()}
           </div>
 
           <form

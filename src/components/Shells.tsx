@@ -5,8 +5,11 @@ import {
   AlertTriangle,
   Building2,
   Calendar,
+  CalendarDays,
+  Landmark,
   CheckCircle2,
   ClipboardCheck,
+  Clock,
   Compass,
   FileText,
   CreditCard,
@@ -25,6 +28,7 @@ import {
   Waves,
 } from 'lucide-react';
 import { useAuth, useCapabilities } from '../lib/authContext';
+import { useSurface } from '../lib/surface';
 import { OfflineIndicator, PWAInstallButton } from '../lib/pwa';
 import { OrionCrest } from './BrandMark';
 
@@ -32,8 +36,8 @@ const ROLE_OPTIONS = [
   { value: 'superadmin', label: 'Superadmin (All Pages)', path: '/superadmin' },
   { value: 'parent', label: 'Parent PWA', path: '/parent' },
   { value: 'coach', label: 'Coach PWA', path: '/coach' },
-  { value: 'branch_finance_admin', label: 'Branch & Finance Admin', path: '/admin/inbox' },
-  { value: 'general_manager', label: 'General Manager', path: '/admin/assessments' },
+  { value: 'branch_finance_admin', label: 'Branch & Finance Admin', path: '/admin/today' },
+  { value: 'general_manager', label: 'General Manager', path: '/admin/today' },
   { value: 'owner', label: 'Academy Owner', path: '/admin' },
 ];
 
@@ -48,6 +52,7 @@ const SUPERADMIN_JUMP_GROUPS = [
       { path: '/parent', label: 'Parent · Home' },
       { path: '/parent/onboarding', label: 'Parent · Onboarding' },
       { path: '/parent/documents', label: 'Parent · Documents & Signatures' },
+      { path: '/parent/calendar', label: 'Parent · Calendar' },
       { path: '/parent/payments', label: 'Parent · Payments' },
       { path: '/parent/shop', label: 'Parent · Shop' },
       { path: '/parent/events', label: 'Parent · Events' },
@@ -57,13 +62,21 @@ const SUPERADMIN_JUMP_GROUPS = [
   {
     label: 'Coach PWA',
     items: [
-      { path: '/coach', label: 'Coach · Attendance' },
+      { path: '/coach', label: 'Coach · Group Register' },
+      { path: '/coach/register', label: 'Coach · Slot Register' },
+      { path: '/coach/slots', label: 'Coach · Slots' },
+      { path: '/coach/calendar', label: 'Coach · Calendar' },
       { path: '/coach/assessments', label: 'Coach · Assessments' },
     ],
   },
   {
     label: 'Admin & Operations',
     items: [
+      { path: '/staff', label: 'Staff · Sign-in Portal' },
+      { path: '/admin/today', label: 'Admin · Today' },
+      { path: '/admin/slots', label: 'Admin · Slots' },
+      { path: '/admin/attendance', label: 'Admin · Attendance Log' },
+      { path: '/admin/calendar', label: 'Admin · Calendar' },
       { path: '/admin', label: 'Admin · Owner Exceptions' },
       { path: '/admin/inbox', label: 'Admin · Client Inbox' },
       { path: '/admin/assisted', label: 'Admin · Assisted Onboarding' },
@@ -76,6 +89,7 @@ const SUPERADMIN_JUMP_GROUPS = [
   {
     label: 'Finance, Shop & Comms',
     items: [
+      { path: '/admin/finance/payment-settings', label: 'Finance · Payment Settings' },
       { path: '/admin/finance/runs', label: 'Finance · Billing Runs' },
       { path: '/admin/finance/verify', label: 'Finance · Payment Verify' },
       { path: '/admin/finance/daraja', label: 'Finance · Daraja Queue' },
@@ -88,10 +102,11 @@ const SUPERADMIN_JUMP_GROUPS = [
 
 export const SuperadminPageJump: React.FC = () => {
   const { session } = useAuth();
+  const { surface } = useSurface();
   const location = useLocation();
   const navigate = useNavigate();
 
-  if (session?.activeRole !== 'superadmin') return null;
+  if (session?.activeRole !== 'superadmin' || surface === 'client') return null;
 
   return (
     <select
@@ -120,12 +135,14 @@ export const SuperadminPageJump: React.FC = () => {
 
 export const PortalRoleSwitcher: React.FC = () => {
   const { session, switchRole } = useAuth();
+  const { surface } = useSurface();
   const navigate = useNavigate();
   const [busy, setBusy] = useState(false);
 
   const [switchErr, setSwitchErr] = useState<string | null>(null);
 
-  if (!session) return null;
+  // The client-facing site never offers staff roles.
+  if (!session || surface === 'client') return null;
 
   const handleChange = async (e: React.ChangeEvent<HTMLSelectElement>) => {
     const nextRole = e.target.value;
@@ -171,6 +188,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
     { to: '/parent/payments', label: 'Payments', icon: CreditCard },
     { to: '/parent/shop', label: 'Shop', icon: ShoppingBag },
     { to: '/parent/events', label: 'Events', icon: Calendar },
+    { to: '/parent/calendar', label: 'Calendar', icon: CalendarDays },
   ];
 
   return (
@@ -240,7 +258,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
         {children}
       </main>
 
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 grid grid-cols-5 h-14 no-print">
+      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 flex overflow-x-auto h-14 no-print">
         {navItems.map((item) => {
           const Icon = item.icon;
           return (
@@ -249,7 +267,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
               to={item.to}
               end={item.end}
               className={({ isActive }) =>
-                `flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
+                `flex min-w-[4.25rem] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
                   isActive ? 'text-[#0284C7]' : 'text-slate-500 hover:text-slate-900'
                 }`
               }
@@ -269,7 +287,10 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
 export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { signOutUser } = useAuth();
   const navItems = [
-    { to: '/coach', label: 'Attendance', icon: ClipboardCheck, end: true },
+    { to: '/coach/register', label: 'Register', icon: ClipboardCheck },
+    { to: '/coach', label: 'Group sessions', icon: Waves, end: true },
+    { to: '/coach/slots', label: 'Slots', icon: Clock },
+    { to: '/coach/calendar', label: 'Calendar', icon: CalendarDays },
     { to: '/coach/assessments', label: 'Assessments', icon: Activity },
   ];
 
@@ -284,7 +305,7 @@ export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }
             </span>
           </Link>
 
-          <nav className="flex items-center gap-6 text-sm font-medium text-slate-300">
+          <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium text-slate-300">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
@@ -348,6 +369,10 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
     {
       label: 'Operations',
       items: [
+        { to: '/admin/today', label: 'Today', icon: Home, show: true },
+        { to: '/admin/slots', label: 'Slots', icon: Clock, show: isSuperadmin || has('ops:slots_view') },
+        { to: '/admin/attendance', label: 'Attendance', icon: ClipboardCheck, show: isSuperadmin || has('attendance:record') },
+        { to: '/admin/calendar', label: 'Calendar', icon: CalendarDays, show: true },
         { to: '/admin', label: 'Owner Exceptions', icon: ShieldAlert, show: isSuperadmin || role === 'owner' || has('owner:dashboard') || true, end: true },
         { to: '/admin/inbox', label: 'Client Inbox', icon: Inbox, show: isSuperadmin || has('admin:inbox') || true },
         { to: '/admin/clients/1', label: 'Client 360 (OA-1042)', icon: Users, show: isSuperadmin },
@@ -359,6 +384,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
     {
       label: 'Finance',
       items: [
+        { to: '/admin/finance/payment-settings', label: 'Payment Settings', icon: Landmark, show: isSuperadmin || has('finance:payment_settings') },
         { to: '/admin/finance/runs', label: 'Billing Runs', icon: Receipt, show: isSuperadmin || has('finance:runs') || true },
         { to: '/admin/finance/verify', label: 'Payment Verify', icon: CheckCircle2, show: isSuperadmin || has('finance:verify') || true },
         { to: '/admin/finance/daraja', label: 'Daraja Exceptions', icon: AlertTriangle, show: isSuperadmin || has('finance:daraja') || true },
@@ -379,11 +405,13 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
             items: [
               { to: '/parent', label: 'Parent Home', icon: Home, show: true, end: true },
               { to: '/parent/onboarding', label: 'Parent Onboarding', icon: UserCheck, show: true },
+              { to: '/parent/calendar', label: 'Parent Calendar', icon: CalendarDays, show: true },
               { to: '/parent/payments', label: 'Parent Payments', icon: CreditCard, show: true },
               { to: '/parent/shop', label: 'Parent Shop', icon: ShoppingBag, show: true },
               { to: '/parent/events', label: 'Parent Events', icon: Calendar, show: true },
               { to: '/parent/preferences', label: 'Parent Comms Prefs', icon: Settings, show: true },
-              { to: '/coach', label: 'Coach Attendance', icon: ClipboardCheck, show: true, end: true },
+              { to: '/coach', label: 'Coach Group Register', icon: ClipboardCheck, show: true, end: true },
+              { to: '/coach/register', label: 'Coach Slot Register', icon: ClipboardCheck, show: true },
               { to: '/coach/assessments', label: 'Coach Assessments', icon: Activity, show: true },
             ],
           },

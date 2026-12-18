@@ -24,6 +24,7 @@ export interface SessionProfile {
   activeBranchId: number;
   capabilities: string[];
   branches: BranchInfo[];
+  memberships: Array<{ id: number; role: string; branchId: number | null; isActive: boolean }>;
 }
 
 interface AuthContextValue {

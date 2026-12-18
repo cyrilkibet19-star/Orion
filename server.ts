@@ -11,6 +11,7 @@ import {
   academyPackages,
   academyProgrammes,
   billingInvoices,
+  billingPaymentChannels,
   billingPaymentSubmissions,
   billingPriceOverrides,
   billingVenueFees,
@@ -28,7 +29,11 @@ import {
   darajaStaging,
   eventsGalas,
   eventsRegistrations,
+  opsAttendanceLog,
   opsAuditLogs,
+  opsCalendarEvents,
+  opsSlotBookings,
+  opsSlots,
   trainingAttendance,
   trainingGroups,
   trainingSessions,
@@ -36,6 +41,22 @@ import {
 } from './src/db/schema.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { validatePaymentChannel } from './src/shared/paymentChannel.ts';
+import {
+  ATTENDANCE_STATUSES,
+  BOOKABLE_ACCOUNT_STATUSES,
+  addDays,
+  attendanceWindowError,
+  bookingOutcome,
+  dayOfWeekOf,
+  findSlotConflicts,
+  isValidDate,
+  swimmerClash,
+  todayInNairobi,
+  validateSlotInput,
+  type SlotShape,
+} from './src/shared/slots.ts';
+import { buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput } from './src/shared/calendar.ts';
 import {
   FORM_TEMPLATES,
   ageOn,
@@ -112,9 +133,54 @@ function sendSafeError(res: Response, status: number, message: string, err?: unk
   res.status(status).json({ error: message });
 }
 
+// ---------------------------------------------------------------------------
+// Two surfaces, one system. STAFF_HOSTS (comma separated hostnames) lists the in-house staff
+// hostname(s). Every other host is the client surface, where staff pages and staff APIs do not
+// exist (404). With STAFF_HOSTS unset the server runs "combined" (local development).
+// The Host header is used as sent by the reverse proxy; this narrows the exposed surface, it is
+// NOT a substitute for authentication, which every staff route still enforces.
+// ---------------------------------------------------------------------------
+const STAFF_HOSTS = new Set(
+  (process.env['STAFF_HOSTS'] ?? '')
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter(Boolean),
+);
+type Surface = 'client' | 'staff' | 'combined';
+function surfaceOf(req: { headers: { host?: string } }): Surface {
+  if (STAFF_HOSTS.size === 0) return 'combined';
+  const host = (req.headers.host ?? '').toLowerCase().replace(/:\d+$/, '');
+  return STAFF_HOSTS.has(host) ? 'staff' : 'client';
+}
+const STAFF_API_RE = /^\/api\/(staff|admin|superadmin|coach)(\/|$)/;
+const STAFF_PAGE_RE = /^\/(staff|admin|superadmin|coach)(\/|$)/;
+
 async function startServer() {
   const app = express();
+  app.disable('x-powered-by');
+  if (IS_PROD && STAFF_HOSTS.size === 0) {
+    console.warn('[security] STAFF_HOSTS is not set: staff pages are reachable on every hostname. Set STAFF_HOSTS to isolate the in-house portal.');
+  }
+  app.use((req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Frame-Options', 'DENY');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (IS_PROD) res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+    if (req.path.startsWith('/api/')) res.setHeader('Cache-Control', 'no-store');
+    const surface = surfaceOf(req);
+    if (surface === 'client' && (STAFF_API_RE.test(req.path) || STAFF_PAGE_RE.test(req.path))) {
+      if (req.path.startsWith('/api/')) return res.status(404).json({ error: 'Not found.' });
+      return res.status(404).type('text/plain').send('Not found');
+    }
+    if (surface === 'staff' && req.method === 'GET' && req.path === '/') return res.redirect(302, '/staff');
+    next();
+  });
   app.use(express.json({ limit: '2mb' }));
+
+  app.get('/api/public/surface', (req, res) => {
+    const surface = surfaceOf(req);
+    res.json({ surface, clientUrl: surface === 'client' ? null : (process.env['CLIENT_URL'] ?? null) });
+  });
 
   // Public catalog (no auth required)
   app.get('/api/public/catalog', async (_req, res) => {
@@ -188,6 +254,9 @@ async function startServer() {
   app.post('/api/auth/switch-role', requireAuth, async (req: AuthRequest, res) => {
     try {
       const { role } = req.body as { role?: string };
+      if (surfaceOf(req) === 'client' && role !== 'parent') {
+        return sendSafeError(res, 404, 'Not found.');
+      }
       if (!role || !ROLE_CAPABILITIES[role]) {
         return sendSafeError(res, 400, 'Invalid portal role requested.');
       }
@@ -846,25 +915,56 @@ async function startServer() {
   });
 
   // ==================== COACH PWA ROUTES ====================
+  // Legacy coach routes: coaches and admins may use them, but only for their own venue.
+  // Returns the venue scope (null = organisation-wide) or sends a 403.
+  function legacyStaffScope(
+    ctx: NonNullable<Awaited<ReturnType<typeof getUserContext>>>,
+    res: Response,
+  ): { scopeBranchId: number | null } | null {
+    const active = ctx.memberships.find((m) => m.isActive);
+    if (!active || !STAFF_ROLES.has(active.role)) {
+      sendSafeError(res, 403, 'Coach or staff role required.');
+      return null;
+    }
+    if (ORG_WIDE_ROLES.has(active.role)) return { scopeBranchId: null };
+    if (active.branchId === null) {
+      sendSafeError(res, 403, 'Your account is not assigned to a venue yet.');
+      return null;
+    }
+    return { scopeBranchId: active.branchId };
+  }
+
   app.get('/api/coach/workspace', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not found.');
-      const isCoachOrStaff = ctx.memberships.some((m) => STAFF_ROLES.has(m.role));
-      if (!isCoachOrStaff) {
-        return sendSafeError(res, 403, 'Coach or staff role required to access Coach PWA.');
-      }
+      const scope = legacyStaffScope(ctx, res);
+      if (!scope) return;
+      const inScope = (branchId: number | null | undefined) => scope.scopeBranchId === null || branchId === scope.scopeBranchId;
 
-      const [groups, sessions, swimmers, attendance, assessments, programmes] = await Promise.all([
+      const [groups, sessions, swimmers, accounts, attendance, assessments, programmes] = await Promise.all([
         db.select().from(trainingGroups).orderBy(asc(trainingGroups.id)),
         db.select().from(trainingSessions).orderBy(asc(trainingSessions.id)),
         db.select().from(crmSwimmers).orderBy(asc(crmSwimmers.id)),
+        db.select().from(crmAccounts),
         db.select().from(trainingAttendance).orderBy(desc(trainingAttendance.recordedAt)),
         db.select().from(academyAssessments).orderBy(asc(academyAssessments.id)),
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
       ]);
+      const accountBranch = new Map(accounts.map((a) => [a.id, a.branchId]));
+      const scopedSwimmers = swimmers.filter((sw) => inScope(accountBranch.get(sw.accountId)));
+      const swimmerIds = new Set(scopedSwimmers.map((sw) => sw.id));
+      const scopedSessions = sessions.filter((x) => inScope(x.branchId));
+      const sessionIds = new Set(scopedSessions.map((x) => x.id));
 
-      res.json({ groups, sessions, swimmers, attendance, assessments, programmes });
+      res.json({
+        groups: groups.filter((g) => inScope(g.branchId)),
+        sessions: scopedSessions,
+        swimmers: scopedSwimmers,
+        attendance: attendance.filter((a) => sessionIds.has(a.sessionId)),
+        assessments: assessments.filter((a) => swimmerIds.has(a.swimmerId)),
+        programmes: programmes.filter((p) => inScope(p.branchId)),
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load Coach PWA workspace.', err);
     }
@@ -874,9 +974,8 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not found.');
-      if (!ctx.memberships.some((m) => STAFF_ROLES.has(m.role))) {
-        return sendSafeError(res, 403, 'Coach or staff role required.');
-      }
+      const scope = legacyStaffScope(ctx, res);
+      if (!scope) return;
 
       const {
         assessmentId,
@@ -905,6 +1004,13 @@ async function startServer() {
         recommendedProgrammeId: number;
         recommendedGroupId: number;
       };
+
+      const target = (await db.select().from(academyAssessments).where(eq(academyAssessments.id, assessmentId)))[0];
+      const targetSwimmer = target ? (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, target.swimmerId)))[0] : undefined;
+      const targetAccount = targetSwimmer ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, targetSwimmer.accountId)))[0] : undefined;
+      if (!target || !targetAccount || (scope.scopeBranchId !== null && targetAccount.branchId !== scope.scopeBranchId)) {
+        return sendSafeError(res, 404, 'Assessment record not found.');
+      }
 
       const updated = await db
         .update(academyAssessments)
@@ -942,9 +1048,8 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not found.');
-      if (!ctx.memberships.some((m) => STAFF_ROLES.has(m.role))) {
-        return sendSafeError(res, 403, 'Coach or staff role required.');
-      }
+      const scope = legacyStaffScope(ctx, res);
+      if (!scope) return;
 
       const { records } = req.body as {
         records: Array<{
@@ -962,7 +1067,16 @@ async function startServer() {
       let syncedCount = 0;
       let conflictCount = 0;
 
+      const sessionBranch = new Map(
+        (await db.select().from(trainingSessions)).map((x) => [x.id, x.branchId]),
+      );
+      let rejectedCount = 0;
+
       for (const rec of records) {
+        if (scope.scopeBranchId !== null && sessionBranch.get(rec.sessionId) !== scope.scopeBranchId) {
+          rejectedCount++; // a coach can only record for sessions at their own venue
+          continue;
+        }
         const existingByUuid = await db
           .select()
           .from(trainingAttendance)
@@ -1013,7 +1127,7 @@ async function startServer() {
         }
       }
 
-      res.json({ syncedCount, conflictCount });
+      res.json({ syncedCount, conflictCount, rejectedCount });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to sync offline attendance queue.', err);
     }
@@ -2810,6 +2924,772 @@ async function startServer() {
       res.json({ ok: true, onboardingStatus: 'pending_approval' });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to submit the assisted onboarding.', err);
+    }
+  });
+
+  // ==================== OPERATIONS: PAYMENT CHANNEL, SLOTS, ATTENDANCE LOG, CALENDAR ====================
+  const ALLOW_SINGLE_ADMIN_APPROVAL = process.env['ALLOW_SINGLE_ADMIN_APPROVAL'] === 'true';
+
+  // Staff access for coach AND admin accounts. Admin roles must have passed MFA; coaches are
+  // confined to the venue on their membership.
+  async function requireStaffScope(req: AuthRequest, res: Response, capability: string) {
+    const ctx = await getUserContext(req.user!.uid);
+    if (!ctx) {
+      sendSafeError(res, 404, 'User not initialized.');
+      return null;
+    }
+    const active = ctx.memberships.find((m) => m.isActive);
+    if (!active || !STAFF_ROLES.has(active.role)) {
+      sendSafeError(res, 403, 'Staff role required.');
+      return null;
+    }
+    if (PRIVILEGED_ROLES.has(active.role) && !mfaSatisfied(req.user, ctx.user.mfaVerifiedAt)) {
+      sendSafeError(res, 403, 'MFA verification required for privileged staff actions.');
+      return null;
+    }
+    if (!roleHasCapability(active.role, capability)) {
+      sendSafeError(res, 403, 'Your role does not have permission for this action.');
+      return null;
+    }
+    const orgWide = ORG_WIDE_ROLES.has(active.role);
+    if (!orgWide && active.branchId === null) {
+      sendSafeError(res, 403, 'Your account is not assigned to a venue yet.');
+      return null;
+    }
+    const scopeBranchId: number | null = orgWide ? null : active.branchId;
+    return { ...ctx, active, scopeBranchId, orgWide };
+  }
+
+  function auditRow(req: AuthRequest, email: string, action: string, targetType: string, targetId: string | number, details: string) {
+    return { actorUid: req.user!.uid, actorEmail: email, action, targetType, targetId: String(targetId), details };
+  }
+
+  async function activeChannelFor(branchId: number | null) {
+    const rows = await db.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.status, 'active'));
+    return (
+      (branchId !== null ? rows.find((r) => r.branchId === branchId) : undefined) ??
+      rows.find((r) => r.branchId === null) ??
+      null
+    );
+  }
+
+  // ---- Payment channel (Buy Goods Till / Paybill) ----
+  app.get('/api/parent/payment-channel', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await getUserContext(req.user!.uid);
+      if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
+      const accounts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id));
+      const channel = await activeChannelFor(accounts[0]?.branchId ?? null);
+      res.json({
+        channel: channel
+          ? {
+              channelType: channel.channelType,
+              shortcode: channel.shortcode,
+              displayName: channel.displayName,
+              instructions: channel.instructions,
+            }
+          : null,
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to load payment details.', err);
+    }
+  });
+
+  app.get('/api/admin/payment-channels', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:payment_settings');
+      if (!ctx) return;
+      const [rows, branches] = await Promise.all([
+        db.select().from(billingPaymentChannels).orderBy(desc(billingPaymentChannels.id)),
+        db.select().from(coreBranches).orderBy(asc(coreBranches.id)),
+      ]);
+      res.json({
+        channels: rows.filter((r) => r.branchId === null || branchAllowed(ctx, r.branchId)),
+        branches: branches.filter((b) => branchAllowed(ctx, b.id)),
+        canApprove: roleHasCapability(ctx.active.role, 'finance:payment_approve'),
+        canEditOrgDefault: ctx.scopeBranchId === null,
+        selfApprovalAllowed: ALLOW_SINGLE_ADMIN_APPROVAL,
+        me: ctx.user.email,
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load payment channels.', err);
+    }
+  });
+
+  app.post('/api/admin/payment-channels', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:payment_settings');
+      if (!ctx) return;
+      const body = req.body as { branchId?: number | null; channelType?: unknown; shortcode?: unknown; displayName?: unknown; instructions?: unknown };
+      const v = validatePaymentChannel(body);
+      if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
+      const branchId = body.branchId === null || body.branchId === undefined || body.branchId === 0 ? null : Number(body.branchId);
+      if (branchId === null && ctx.scopeBranchId !== null) {
+        return sendSafeError(res, 403, 'Only organisation-wide roles can change the default payment channel.');
+      }
+      if (branchId !== null) {
+        const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
+        if (!branch || !branchAllowed(ctx, branchId)) return sendSafeError(res, 403, 'You cannot change payment details for that venue.');
+      }
+      const pending = await db
+        .select()
+        .from(billingPaymentChannels)
+        .where(eq(billingPaymentChannels.status, 'pending'));
+      if (pending.some((p) => p.branchId === branchId)) {
+        return sendSafeError(res, 409, 'A change for this venue is already waiting for approval.');
+      }
+      const created = await db
+        .insert(billingPaymentChannels)
+        .values({
+          branchId,
+          channelType: v.value.channelType,
+          shortcode: v.value.shortcode,
+          displayName: v.value.displayName,
+          instructions: v.value.instructions,
+          status: 'pending',
+          proposedByUid: req.user!.uid,
+          proposedByEmail: ctx.user.email,
+        })
+        .returning();
+      await db.insert(opsAuditLogs).values(
+        auditRow(req, ctx.user.email, 'PAYMENT_CHANNEL_PROPOSED', 'billing_payment_channels', created[0]!.id,
+          `Proposed ${v.value.channelType} ${v.value.shortcode} for ${branchId === null ? 'all venues' : `branch ${branchId}`}`),
+      );
+      res.json({ channel: created[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to propose payment channel.', err);
+    }
+  });
+
+  app.post('/api/admin/payment-channels/:id/decide', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:payment_approve');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const { decision, reason } = req.body as { decision?: string; reason?: string };
+      if (decision !== 'approve' && decision !== 'reject') return sendSafeError(res, 400, 'Decision must be approve or reject.');
+      if (decision === 'reject' && (!reason || reason.trim().length < 3)) {
+        return sendSafeError(res, 400, 'Please give a reason for rejecting.');
+      }
+      const row = (await db.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.id, id)))[0];
+      if (!row || (row.branchId !== null && !branchAllowed(ctx, row.branchId))) {
+        return sendSafeError(res, 404, 'Payment channel change not found.');
+      }
+      if (row.status !== 'pending') return sendSafeError(res, 409, 'This change has already been decided.');
+      const selfApproval = row.proposedByUid === req.user!.uid;
+      if (selfApproval && decision === 'approve' && !ALLOW_SINGLE_ADMIN_APPROVAL) {
+        return sendSafeError(res, 403, 'A different approver must activate this change. You proposed it.');
+      }
+      let previous: string | null = null;
+      await db.transaction(async (tx) => {
+        if (decision === 'approve') {
+          const current = (await tx.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.status, 'active')))
+            .filter((c) => c.branchId === row.branchId);
+          for (const c of current) {
+            previous = `${c.channelType} ${c.shortcode}`;
+            await tx.update(billingPaymentChannels).set({ status: 'retired', retiredAt: new Date() }).where(eq(billingPaymentChannels.id, c.id));
+          }
+          await tx.update(billingPaymentChannels).set({
+            status: 'active',
+            approvedByUid: req.user!.uid,
+            approvedByEmail: ctx.user.email,
+            activatedAt: new Date(),
+            decisionReason: (reason ?? '').trim(),
+          }).where(eq(billingPaymentChannels.id, id));
+        } else {
+          await tx.update(billingPaymentChannels).set({
+            status: 'rejected',
+            approvedByUid: req.user!.uid,
+            approvedByEmail: ctx.user.email,
+            decisionReason: (reason ?? '').trim(),
+          }).where(eq(billingPaymentChannels.id, id));
+        }
+        await tx.insert(opsAuditLogs).values(
+          auditRow(req, ctx.user.email,
+            decision === 'approve' ? (selfApproval ? 'PAYMENT_CHANNEL_SELF_ACTIVATED' : 'PAYMENT_CHANNEL_ACTIVATED') : 'PAYMENT_CHANNEL_REJECTED',
+            'billing_payment_channels', id,
+            `${decision === 'approve' ? 'Activated' : 'Rejected'} ${row.channelType} ${row.shortcode} for ${row.branchId === null ? 'all venues' : `branch ${row.branchId}`}${previous ? ` (replaces ${previous})` : ''}${reason ? `: ${reason}` : ''}`),
+        );
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to decide payment channel change.', err);
+    }
+  });
+
+  // ---- Slots ----
+  const SLOT_FIELDS = ['title', 'dayOfWeek', 'startTime', 'endTime', 'laneFrom', 'laneTo', 'capacity', 'effectiveFrom', 'effectiveTo'] as const;
+
+  async function slotConflictsWith(candidate: SlotShape, ignoreId?: number) {
+    const rows = await db.select().from(opsSlots).where(eq(opsSlots.branchId, candidate.branchId));
+    return findSlotConflicts(
+      { ...candidate, id: ignoreId },
+      rows.filter((r) => r.status !== 'closed'),
+    );
+  }
+
+  app.get('/api/staff/slots', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_view');
+      if (!ctx) return;
+      const [slots, bookings, programmes, branches, groups] = await Promise.all([
+        db.select().from(opsSlots).orderBy(asc(opsSlots.branchId), asc(opsSlots.dayOfWeek), asc(opsSlots.startTime)),
+        db.select().from(opsSlotBookings).where(inArray(opsSlotBookings.status, ['booked', 'waitlist'])),
+        db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
+        db.select().from(coreBranches).orderBy(asc(coreBranches.id)),
+        db.select().from(trainingGroups),
+      ]);
+      const scoped = slots.filter((s) => branchAllowed(ctx, s.branchId));
+      res.json({
+        slots: scoped.map((s) => ({
+          ...s,
+          bookedCount: bookings.filter((b) => b.slotId === s.id && b.status === 'booked').length,
+          waitlistCount: bookings.filter((b) => b.slotId === s.id && b.status === 'waitlist').length,
+        })),
+        programmes: programmes.filter((p) => branchAllowed(ctx, p.branchId)),
+        branches: branches.filter((b) => branchAllowed(ctx, b.id)),
+        groups: groups.filter((g) => branchAllowed(ctx, g.branchId)),
+        canManage: roleHasCapability(ctx.active.role, 'ops:slots_manage'),
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load slots.', err);
+    }
+  });
+
+  app.post('/api/staff/slots', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_manage');
+      if (!ctx) return;
+      const b = req.body as Record<string, unknown>;
+      const branchId = Number(b['branchId']);
+      const programmeId = Number(b['programmeId']);
+      const candidate = {
+        branchId,
+        title: typeof b['title'] === 'string' ? b['title'].trim() : '',
+        dayOfWeek: Number(b['dayOfWeek']),
+        startTime: b['startTime'] as string,
+        endTime: b['endTime'] as string,
+        laneFrom: Number(b['laneFrom']),
+        laneTo: Number(b['laneTo']),
+        capacity: Number(b['capacity']),
+        effectiveFrom: b['effectiveFrom'] as string,
+        effectiveTo: b['effectiveTo'] ? (b['effectiveTo'] as string) : null,
+        status: 'active',
+      };
+      const errors = validateSlotInput(candidate);
+      if (errors.length) return sendSafeError(res, 400, errors.join(' '));
+      if (!branchAllowed(ctx, branchId)) return sendSafeError(res, 403, 'You cannot manage slots at that venue.');
+      const programme = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, programmeId)))[0];
+      if (!programme || programme.branchId !== branchId) {
+        return sendSafeError(res, 400, 'That programme is not offered at this venue.');
+      }
+      const clash = await slotConflictsWith(candidate);
+      if (clash.length) {
+        return sendSafeError(res, 409, `Lane clash with "${clash[0]!.title}" (${clash[0]!.startTime}-${clash[0]!.endTime}, lanes ${clash[0]!.laneFrom}-${clash[0]!.laneTo}).`);
+      }
+      const created = await db
+        .insert(opsSlots)
+        .values({
+          ...candidate,
+          programmeId,
+          groupId: b['groupId'] ? Number(b['groupId']) : null,
+          coachName: typeof b['coachName'] === 'string' ? b['coachName'].trim().slice(0, 80) : '',
+          coachEmail: typeof b['coachEmail'] === 'string' ? b['coachEmail'].trim().toLowerCase().slice(0, 120) : '',
+          createdByEmail: ctx.user.email,
+        })
+        .returning();
+      await db.insert(opsAuditLogs).values(
+        auditRow(req, ctx.user.email, 'SLOT_CREATED', 'ops_slots', created[0]!.id,
+          `${candidate.title} · branch ${branchId} · day ${candidate.dayOfWeek} ${candidate.startTime}-${candidate.endTime} · lanes ${candidate.laneFrom}-${candidate.laneTo}`),
+      );
+      res.json({ slot: created[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to create slot.', err);
+    }
+  });
+
+  app.patch('/api/staff/slots/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_manage');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const existing = (await db.select().from(opsSlots).where(eq(opsSlots.id, id)))[0];
+      if (!existing || !branchAllowed(ctx, existing.branchId)) return sendSafeError(res, 404, 'Slot not found.');
+      const b = req.body as Record<string, unknown>;
+      const merged = { ...existing } as Record<string, unknown>;
+      for (const f of SLOT_FIELDS) if (b[f] !== undefined) merged[f] = b[f];
+      if (b['status'] !== undefined) {
+        if (!['active', 'paused', 'closed'].includes(String(b['status']))) return sendSafeError(res, 400, 'Invalid slot status.');
+        merged['status'] = b['status'];
+      }
+      for (const f of ['dayOfWeek', 'laneFrom', 'laneTo', 'capacity']) merged[f] = Number(merged[f]);
+      merged['effectiveTo'] = merged['effectiveTo'] ? merged['effectiveTo'] : null;
+      const candidate = merged as unknown as typeof existing;
+      const errors = validateSlotInput(candidate);
+      if (errors.length) return sendSafeError(res, 400, errors.join(' '));
+      const bookedNow = (await db.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, id), eq(opsSlotBookings.status, 'booked')))).length;
+      if (candidate.capacity < bookedNow) {
+        return sendSafeError(res, 409, `Capacity cannot be below the ${bookedNow} swimmers already booked.`);
+      }
+      if (candidate.status !== 'closed') {
+        const clash = await slotConflictsWith(candidate, id);
+        if (clash.length) return sendSafeError(res, 409, `Lane clash with "${clash[0]!.title}".`);
+      }
+      const updated = await db
+        .update(opsSlots)
+        .set({
+          title: String(candidate.title).trim(),
+          dayOfWeek: candidate.dayOfWeek,
+          startTime: candidate.startTime,
+          endTime: candidate.endTime,
+          laneFrom: candidate.laneFrom,
+          laneTo: candidate.laneTo,
+          capacity: candidate.capacity,
+          effectiveFrom: candidate.effectiveFrom,
+          effectiveTo: candidate.effectiveTo,
+          status: candidate.status,
+          coachName: typeof b['coachName'] === 'string' ? b['coachName'].trim().slice(0, 80) : existing.coachName,
+          coachEmail: typeof b['coachEmail'] === 'string' ? b['coachEmail'].trim().toLowerCase().slice(0, 120) : existing.coachEmail,
+        })
+        .where(eq(opsSlots.id, id))
+        .returning();
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_UPDATED', 'ops_slots', id, `Updated slot ${existing.title}`));
+      res.json({ slot: updated[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to update slot.', err);
+    }
+  });
+
+  app.get('/api/staff/slots/:id/roster', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_view');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const slot = (await db.select().from(opsSlots).where(eq(opsSlots.id, id)))[0];
+      if (!slot || !branchAllowed(ctx, slot.branchId)) return sendSafeError(res, 404, 'Slot not found.');
+      const [bookings, swimmers, accounts] = await Promise.all([
+        db.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, id), inArray(opsSlotBookings.status, ['booked', 'waitlist']))).orderBy(asc(opsSlotBookings.id)),
+        db.select().from(crmSwimmers),
+        db.select().from(crmAccounts),
+      ]);
+      res.json({
+        slot,
+        roster: bookings.map((bk) => {
+          const sw = swimmers.find((s) => s.id === bk.swimmerId);
+          const acc = accounts.find((a) => a.id === bk.accountId);
+          return {
+            bookingId: bk.id,
+            status: bk.status,
+            swimmerId: bk.swimmerId,
+            swimmerName: sw ? `${sw.firstName} ${sw.lastName}` : 'Unknown',
+            accountCode: acc?.accountCode ?? '',
+          };
+        }),
+        // Candidates an admin can add: same venue, account in a bookable state, not already on this slot.
+        candidates: roleHasCapability(ctx.active.role, 'ops:slots_manage')
+          ? swimmers
+              .filter((s) => {
+                const acc = accounts.find((a) => a.id === s.accountId);
+                return acc && acc.branchId === slot.branchId && BOOKABLE_ACCOUNT_STATUSES.includes(acc.onboardingStatus) &&
+                  !bookings.some((bk) => bk.swimmerId === s.id);
+              })
+              .map((s) => ({ swimmerId: s.id, swimmerName: `${s.firstName} ${s.lastName}`, accountCode: accounts.find((a) => a.id === s.accountId)?.accountCode ?? '' }))
+          : [],
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load slot roster.', err);
+    }
+  });
+
+  app.post('/api/staff/slots/:id/bookings', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_manage');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const swimmerId = Number((req.body as { swimmerId?: number }).swimmerId);
+      if (!Number.isInteger(swimmerId) || swimmerId <= 0) return sendSafeError(res, 400, 'Choose a swimmer.');
+      const result = await db.transaction(async (tx) => {
+        // Row lock on the slot serialises concurrent bookings so capacity cannot be overrun.
+        const slot = (await tx.select().from(opsSlots).where(eq(opsSlots.id, id)).for('update'))[0];
+        if (!slot || !branchAllowed(ctx, slot.branchId)) return { status: 404 as const, error: 'Slot not found.' };
+        if (slot.status !== 'active') return { status: 409 as const, error: 'This slot is not open for booking.' };
+        const swimmer = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
+        const account = swimmer ? (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, swimmer.accountId)))[0] : undefined;
+        if (!swimmer || !account || account.branchId !== slot.branchId) {
+          return { status: 400 as const, error: 'That swimmer is not registered at this venue.' };
+        }
+        if (!BOOKABLE_ACCOUNT_STATUSES.includes(account.onboardingStatus)) {
+          return { status: 409 as const, error: 'The family account is not approved yet.' };
+        }
+        const mine = await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.swimmerId, swimmerId), inArray(opsSlotBookings.status, ['booked', 'waitlist'])));
+        if (mine.some((m) => m.slotId === id)) return { status: 409 as const, error: 'Swimmer is already on this slot.' };
+        if (mine.length > 0) {
+          const otherSlots = await tx.select().from(opsSlots).where(inArray(opsSlots.id, mine.map((m) => m.slotId)));
+          const clash = otherSlots.find((o) => swimmerClash(slot, o));
+          if (clash) return { status: 409 as const, error: `Swimmer already has "${clash.title}" at an overlapping time.` };
+        }
+        const booked = (await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, id), eq(opsSlotBookings.status, 'booked')))).length;
+        const outcome = bookingOutcome(booked, slot.capacity);
+        const created = await tx.insert(opsSlotBookings).values({
+          slotId: id, swimmerId, accountId: account.id, status: outcome, createdByEmail: ctx.user.email,
+        }).returning();
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, outcome === 'booked' ? 'SLOT_BOOKED' : 'SLOT_WAITLISTED', 'ops_slot_bookings', created[0]!.id, `Swimmer ${swimmerId} on slot ${id} (${slot.title})`));
+        return { status: 200 as const, booking: created[0] };
+      });
+      if (result.status !== 200) return sendSafeError(res, result.status, result.error);
+      res.json({ booking: result.booking });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to book swimmer.', err);
+    }
+  });
+
+  app.delete('/api/staff/slots/:id/bookings/:bookingId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'ops:slots_manage');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const bookingId = Number(req.params['bookingId']);
+      const result = await db.transaction(async (tx) => {
+        const slot = (await tx.select().from(opsSlots).where(eq(opsSlots.id, id)).for('update'))[0];
+        if (!slot || !branchAllowed(ctx, slot.branchId)) return { status: 404 as const, error: 'Slot not found.' };
+        const bk = (await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.id, bookingId), eq(opsSlotBookings.slotId, id))))[0];
+        if (!bk || bk.status === 'cancelled') return { status: 404 as const, error: 'Booking not found.' };
+        await tx.update(opsSlotBookings).set({ status: 'cancelled', cancelledAt: new Date() }).where(eq(opsSlotBookings.id, bookingId));
+        let promoted: number | null = null;
+        if (bk.status === 'booked') {
+          const next = (await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, id), eq(opsSlotBookings.status, 'waitlist'))).orderBy(asc(opsSlotBookings.id)).limit(1))[0];
+          if (next) {
+            await tx.update(opsSlotBookings).set({ status: 'booked' }).where(eq(opsSlotBookings.id, next.id));
+            promoted = next.swimmerId;
+          }
+        }
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_BOOKING_CANCELLED', 'ops_slot_bookings', bookingId, `Swimmer ${bk.swimmerId} removed from slot ${id}${promoted ? `; swimmer ${promoted} promoted from waitlist` : ''}`));
+        return { status: 200 as const, promoted };
+      });
+      if (result.status !== 200) return sendSafeError(res, result.status, result.error);
+      res.json({ ok: true, promotedSwimmerId: result.promoted });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to cancel booking.', err);
+    }
+  });
+
+  // ---- Attendance log (coaches and every admin account) ----
+  async function venueClosed(branchId: number, date: string): Promise<boolean> {
+    const rows = await db.select().from(opsCalendarEvents).where(and(eq(opsCalendarEvents.kind, 'closure'), eq(opsCalendarEvents.status, 'active')));
+    return rows.some((c) => (c.branchId === null || c.branchId === branchId) && c.startDate <= date && date <= c.endDate);
+  }
+
+  function slotRunsOn(slot: { dayOfWeek: number; effectiveFrom: string; effectiveTo: string | null; status: string }, date: string): boolean {
+    return slot.status === 'active' && dayOfWeekOf(date) === slot.dayOfWeek && date >= slot.effectiveFrom && (!slot.effectiveTo || date <= slot.effectiveTo);
+  }
+
+  app.get('/api/staff/attendance/register', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'attendance:record');
+      if (!ctx) return;
+      const slotId = Number(req.query['slotId']);
+      const date = String(req.query['date'] ?? todayInNairobi());
+      if (!isValidDate(date)) return sendSafeError(res, 400, 'Date must be YYYY-MM-DD.');
+      const slot = (await db.select().from(opsSlots).where(eq(opsSlots.id, slotId)))[0];
+      if (!slot || !branchAllowed(ctx, slot.branchId)) return sendSafeError(res, 404, 'Slot not found.');
+      if (!slotRunsOn(slot, date)) return sendSafeError(res, 400, 'This slot does not run on that date.');
+      const [bookings, log, swimmers, closed] = await Promise.all([
+        db.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, slotId), eq(opsSlotBookings.status, 'booked'))).orderBy(asc(opsSlotBookings.id)),
+        db.select().from(opsAttendanceLog).where(and(eq(opsAttendanceLog.slotId, slotId), eq(opsAttendanceLog.sessionDate, date))),
+        db.select().from(crmSwimmers),
+        venueClosed(slot.branchId, date),
+      ]);
+      const ids = new Set<number>([...bookings.map((b) => b.swimmerId), ...log.map((l) => l.swimmerId)]);
+      const today = todayInNairobi();
+      const canEditAny = roleHasCapability(ctx.active.role, 'attendance:edit');
+      res.json({
+        slot,
+        date,
+        closed,
+        canEditAny,
+        windowError: attendanceWindowError({ role: ctx.active.role, sessionDate: date, today, hasExisting: log.length > 0 }, canEditAny),
+        entries: Array.from(ids).map((swimmerId) => {
+          const sw = swimmers.find((s) => s.id === swimmerId);
+          const row = log.find((l) => l.swimmerId === swimmerId);
+          return {
+            swimmerId,
+            swimmerName: sw ? `${sw.firstName} ${sw.lastName}` : 'Unknown',
+            isDropIn: row?.isDropIn ?? !bookings.some((b) => b.swimmerId === swimmerId),
+            status: row?.status ?? null,
+            note: row?.note ?? '',
+            revision: row?.revision ?? 0,
+            markedByEmail: row?.markedByEmail ?? '',
+            markedAt: row?.updatedAt ?? null,
+          };
+        }),
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load register.', err);
+    }
+  });
+
+  app.post('/api/staff/attendance/mark', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'attendance:record');
+      if (!ctx) return;
+      const { slotId, date, entries, reason } = req.body as {
+        slotId?: number;
+        date?: string;
+        reason?: string;
+        entries?: Array<{ swimmerId: number; status: string; note?: string; isDropIn?: boolean }>;
+      };
+      if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
+        return sendSafeError(res, 400, 'Send between 1 and 100 attendance entries.');
+      }
+      const slot = (await db.select().from(opsSlots).where(eq(opsSlots.id, Number(slotId))))[0];
+      if (!slot || !branchAllowed(ctx, slot.branchId)) return sendSafeError(res, 404, 'Slot not found.');
+      if (!isValidDate(date) || !slotRunsOn(slot, date)) return sendSafeError(res, 400, 'This slot does not run on that date.');
+      if (await venueClosed(slot.branchId, date)) return sendSafeError(res, 409, 'This session is cancelled because the pool is closed.');
+      const canEditAny = roleHasCapability(ctx.active.role, 'attendance:edit');
+      const today = todayInNairobi();
+
+      const [bookings, existingRows] = await Promise.all([
+        db.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, slot.id), eq(opsSlotBookings.status, 'booked'))),
+        db.select().from(opsAttendanceLog).where(and(eq(opsAttendanceLog.slotId, slot.id), eq(opsAttendanceLog.sessionDate, date))),
+      ]);
+      const windowError = attendanceWindowError({ role: ctx.active.role, sessionDate: date, today, hasExisting: existingRows.length > 0 }, canEditAny);
+      if (windowError) return sendSafeError(res, 403, windowError);
+
+      const seen = new Set<number>();
+      let changed = 0;
+      await db.transaction(async (tx) => {
+        for (const e of entries) {
+          const swimmerId = Number(e.swimmerId);
+          if (!Number.isInteger(swimmerId) || seen.has(swimmerId)) throw new Error('BAD_ENTRY');
+          seen.add(swimmerId);
+          if (!(ATTENDANCE_STATUSES as readonly string[]).includes(e.status)) throw new Error('BAD_STATUS');
+          const note = typeof e.note === 'string' ? e.note.trim().slice(0, 200) : '';
+          const booked = bookings.some((b) => b.swimmerId === swimmerId);
+          const prior = existingRows.find((r) => r.swimmerId === swimmerId);
+          let isDropIn = prior?.isDropIn ?? false;
+          if (!booked && !prior) {
+            if (!e.isDropIn) throw new Error('NOT_BOOKED');
+            if (!canEditAny) throw new Error('DROPIN_ADMIN_ONLY');
+            const sw = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
+            const acc = sw ? (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, sw.accountId)))[0] : undefined;
+            if (!acc || acc.branchId !== slot.branchId || !BOOKABLE_ACCOUNT_STATUSES.includes(acc.onboardingStatus)) throw new Error('DROPIN_INVALID');
+            isDropIn = true;
+          }
+          if (prior) {
+            if (prior.status === e.status && prior.note === note) continue;
+            if (canEditAny && date < today && (!reason || reason.trim().length < 3)) throw new Error('REASON_REQUIRED');
+            await tx.update(opsAttendanceLog).set({
+              status: e.status, note, revision: prior.revision + 1, updatedAt: new Date(),
+              markedByUid: req.user!.uid, markedByEmail: ctx.user.email, markedByRole: ctx.active.role,
+            }).where(eq(opsAttendanceLog.id, prior.id));
+            await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'ATTENDANCE_CORRECTED', 'ops_attendance_log', prior.id,
+              `Swimmer ${swimmerId} slot ${slot.id} ${date}: ${prior.status} -> ${e.status}${reason ? ` (${reason.trim().slice(0, 200)})` : ''}`));
+          } else {
+            await tx.insert(opsAttendanceLog).values({
+              slotId: slot.id, branchId: slot.branchId, sessionDate: date, swimmerId, status: e.status, isDropIn, note,
+              markedByUid: req.user!.uid, markedByEmail: ctx.user.email, markedByRole: ctx.active.role,
+            });
+          }
+          changed++;
+        }
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'ATTENDANCE_RECORDED', 'ops_slots', slot.id, `${changed} entries for ${date}`));
+      });
+      res.json({ ok: true, changed });
+    } catch (err) {
+      const code = err instanceof Error ? err.message : '';
+      const friendly: Record<string, string> = {
+        BAD_ENTRY: 'Each swimmer can appear once per request.',
+        BAD_STATUS: 'Status must be present, late, absent or excused.',
+        NOT_BOOKED: 'That swimmer is not booked on this slot. An admin can add a drop-in.',
+        DROPIN_ADMIN_ONLY: 'Only an admin can add a drop-in swimmer.',
+        DROPIN_INVALID: 'That swimmer cannot be added as a drop-in at this venue.',
+        REASON_REQUIRED: 'A reason is required to correct a previous day.',
+      };
+      if (friendly[code]) return sendSafeError(res, 400, friendly[code]!);
+      sendSafeError(res, 500, 'Failed to record attendance.', err);
+    }
+  });
+
+  function csvCell(v: unknown): string {
+    let s = String(v ?? '');
+    // Neutralise spreadsheet formula injection from user-entered text.
+    if (/^[=+\-@\t\r]/.test(s)) s = `'${s}`;
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+
+  app.get('/api/staff/attendance/log', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'attendance:record');
+      if (!ctx) return;
+      const today = todayInNairobi();
+      const range = clampRange(String(req.query['from'] ?? addDays(today, -30)), String(req.query['to'] ?? today));
+      if (!range) return sendSafeError(res, 400, 'Choose a valid date range.');
+      const requestedBranch = req.query['branchId'] ? Number(req.query['branchId']) : null;
+      const branchFilter = ctx.scopeBranchId ?? requestedBranch;
+      const slotFilter = req.query['slotId'] ? Number(req.query['slotId']) : null;
+      const swimmerFilter = req.query['swimmerId'] ? Number(req.query['swimmerId']) : null;
+      const statusFilter = req.query['status'] ? String(req.query['status']) : null;
+
+      const [rows, slots, swimmers, branches] = await Promise.all([
+        db.select().from(opsAttendanceLog).orderBy(desc(opsAttendanceLog.sessionDate), desc(opsAttendanceLog.id)),
+        db.select().from(opsSlots),
+        db.select().from(crmSwimmers),
+        db.select().from(coreBranches),
+      ]);
+      const filtered = rows
+        .filter((r) => r.sessionDate >= range.from && r.sessionDate <= range.to)
+        .filter((r) => branchAllowed(ctx, r.branchId))
+        .filter((r) => branchFilter === null || r.branchId === branchFilter)
+        .filter((r) => slotFilter === null || r.slotId === slotFilter)
+        .filter((r) => swimmerFilter === null || r.swimmerId === swimmerFilter)
+        .filter((r) => statusFilter === null || r.status === statusFilter)
+        .slice(0, 2000)
+        .map((r) => {
+          const slot = slots.find((s) => s.id === r.slotId);
+          const sw = swimmers.find((s) => s.id === r.swimmerId);
+          return {
+            id: r.id,
+            sessionDate: r.sessionDate,
+            slotId: r.slotId,
+            slotTitle: slot?.title ?? '',
+            startTime: slot?.startTime ?? '',
+            venue: branches.find((b) => b.id === r.branchId)?.name ?? '',
+            swimmerId: r.swimmerId,
+            swimmerName: sw ? `${sw.firstName} ${sw.lastName}` : 'Unknown',
+            status: r.status,
+            isDropIn: r.isDropIn,
+            note: r.note,
+            revision: r.revision,
+            markedByEmail: r.markedByEmail,
+            markedByRole: r.markedByRole,
+            updatedAt: r.updatedAt,
+          };
+        });
+      if (req.query['format'] === 'csv') {
+        const header = ['Date', 'Start', 'Venue', 'Slot', 'Swimmer', 'Status', 'Drop-in', 'Note', 'Revision', 'Recorded by', 'Role', 'Updated'];
+        const lines = filtered.map((r) => [r.sessionDate, r.startTime, r.venue, r.slotTitle, r.swimmerName, r.status, r.isDropIn ? 'yes' : 'no', r.note, r.revision, r.markedByEmail, r.markedByRole, new Date(r.updatedAt).toISOString()].map(csvCell).join(','));
+        res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+        res.setHeader('Content-Disposition', `attachment; filename="attendance-${range.from}-to-${range.to}.csv"`);
+        await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'ATTENDANCE_EXPORTED', 'ops_attendance_log', `${range.from}..${range.to}`, `${filtered.length} rows`));
+        return res.send([header.map(csvCell).join(','), ...lines].join('\n'));
+      }
+      const summary = { present: 0, late: 0, absent: 0, excused: 0 } as Record<string, number>;
+      for (const r of filtered) summary[r.status] = (summary[r.status] ?? 0) + 1;
+      res.json({ range, rows: filtered, summary, truncated: filtered.length >= 2000 });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load attendance log.', err);
+    }
+  });
+
+  // ---- Calendar ----
+  app.get('/api/calendar', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await getUserContext(req.user!.uid);
+      if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
+      const today = todayInNairobi();
+      const range = clampRange(String(req.query['from'] ?? today), String(req.query['to'] ?? addDays(today, 42)));
+      if (!range) return sendSafeError(res, 400, 'Choose a valid date range.');
+      const active = ctx.memberships.find((m) => m.isActive);
+      const isStaff = !!active && STAFF_ROLES.has(active.role);
+      const [events, slots, galas, branches] = await Promise.all([
+        db.select().from(opsCalendarEvents),
+        db.select().from(opsSlots),
+        db.select().from(eventsGalas),
+        db.select().from(coreBranches),
+      ]);
+      let visibleBranchIds: number[] | null = null;
+      let branchScope: number | null = null;
+      const bookedSlotIds = new Set<number>();
+      let canEditAll = false;
+      let canEdit = false;
+      if (isStaff && active) {
+        canEdit = roleHasCapability(active.role, 'calendar:edit');
+        canEditAll = canEdit && ORG_WIDE_ROLES.has(active.role);
+        branchScope = ORG_WIDE_ROLES.has(active.role) ? null : active.branchId;
+      } else {
+        const accounts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id));
+        visibleBranchIds = accounts.map((a) => a.branchId);
+        if (accounts.length > 0) {
+          const sw = await db.select().from(crmSwimmers).where(inArray(crmSwimmers.accountId, accounts.map((a) => a.id)));
+          if (sw.length > 0) {
+            const bks = await db.select().from(opsSlotBookings).where(and(inArray(opsSlotBookings.swimmerId, sw.map((s) => s.id)), eq(opsSlotBookings.status, 'booked')));
+            for (const b of bks) bookedSlotIds.add(b.slotId);
+          }
+        }
+      }
+      const items = buildFeed({
+        from: range.from,
+        to: range.to,
+        events,
+        slots: slots.filter((s) => s.status === 'active'),
+        galas,
+        branchNames: Object.fromEntries(branches.map((b) => [b.id, b.name])),
+        viewer: { isStaff, branchScope, visibleBranchIds, bookedSlotIds, canEditAll },
+      });
+      res.json({
+        range,
+        today,
+        items,
+        canEdit,
+        canEditOrgWide: canEditAll,
+        branches: branches.filter((b) => !isStaff || branchScope === null || b.id === branchScope).map((b) => ({ id: b.id, name: b.name })),
+        scopeBranchId: branchScope,
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load calendar.', err);
+    }
+  });
+
+  app.post('/api/staff/calendar', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'calendar:edit');
+      if (!ctx) return;
+      const body = req.body as CalendarEventInput & { branchId?: number | null };
+      const v = validateCalendarEvent(body);
+      if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
+      const requested = body.branchId === null || body.branchId === undefined || body.branchId === 0 ? null : Number(body.branchId);
+      const branchId = ctx.scopeBranchId !== null ? ctx.scopeBranchId : requested;
+      if (requested === null && ctx.scopeBranchId !== null) {
+        // A venue-bound coach or admin can only publish to their own venue, never "all venues".
+      }
+      if (branchId !== null) {
+        const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
+        if (!branch) return sendSafeError(res, 400, 'Unknown venue.');
+      }
+      const created = await db.insert(opsCalendarEvents).values({
+        branchId,
+        ...v.value,
+        createdByEmail: ctx.user.email,
+        updatedByEmail: ctx.user.email,
+      }).returning();
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'CALENDAR_EVENT_CREATED', 'ops_calendar_events', created[0]!.id, `${v.value.kind}: ${v.value.title} (${v.value.startDate}..${v.value.endDate})`));
+      res.json({ event: created[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to create calendar event.', err);
+    }
+  });
+
+  app.patch('/api/staff/calendar/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'calendar:edit');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const existing = (await db.select().from(opsCalendarEvents).where(eq(opsCalendarEvents.id, id)))[0];
+      // Org-wide events (no venue) can only be changed by org-wide roles.
+      if (!existing || (existing.branchId === null ? ctx.scopeBranchId !== null : !branchAllowed(ctx, existing.branchId))) {
+        return sendSafeError(res, 404, 'Event not found.');
+      }
+      const body = req.body as CalendarEventInput & { status?: string };
+      const v = validateCalendarEvent({ ...existing, ...body });
+      if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
+      const status = body.status === 'cancelled' || body.status === 'active' ? body.status : existing.status;
+      const updated = await db.update(opsCalendarEvents).set({
+        ...v.value, status, updatedByEmail: ctx.user.email, updatedAt: new Date(),
+      }).where(eq(opsCalendarEvents.id, id)).returning();
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, status !== existing.status ? (status === 'cancelled' ? 'CALENDAR_EVENT_CANCELLED' : 'CALENDAR_EVENT_RESTORED') : 'CALENDAR_EVENT_UPDATED', 'ops_calendar_events', id, `${existing.title}`));
+      res.json({ event: updated[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to update calendar event.', err);
     }
   });
 
