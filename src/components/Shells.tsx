@@ -8,6 +8,7 @@ import {
   CheckCircle2,
   ClipboardCheck,
   Compass,
+  FileText,
   CreditCard,
   GitCompareArrows,
   Globe,
@@ -46,6 +47,7 @@ const SUPERADMIN_JUMP_GROUPS = [
     items: [
       { path: '/parent', label: 'Parent · Home' },
       { path: '/parent/onboarding', label: 'Parent · Onboarding' },
+      { path: '/parent/documents', label: 'Parent · Documents & Signatures' },
       { path: '/parent/payments', label: 'Parent · Payments' },
       { path: '/parent/shop', label: 'Parent · Shop' },
       { path: '/parent/events', label: 'Parent · Events' },
@@ -64,6 +66,7 @@ const SUPERADMIN_JUMP_GROUPS = [
     items: [
       { path: '/admin', label: 'Admin · Owner Exceptions' },
       { path: '/admin/inbox', label: 'Admin · Client Inbox' },
+      { path: '/admin/assisted', label: 'Admin · Assisted Onboarding' },
       { path: '/admin/clients/1', label: 'Admin · Client 360 (OA-1042)' },
       { path: '/admin/assessments', label: 'Admin · Assessments' },
       { path: '/admin/training', label: 'Admin · Timetables' },
@@ -164,6 +167,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
   const navItems = [
     { to: '/parent', label: 'Home', icon: Home, end: true },
     { to: '/parent/onboarding', label: 'Onboard', icon: UserCheck },
+    { to: '/parent/documents', label: 'Documents', icon: FileText },
     { to: '/parent/payments', label: 'Payments', icon: CreditCard },
     { to: '/parent/shop', label: 'Shop', icon: ShoppingBag },
     { to: '/parent/events', label: 'Events', icon: Calendar },

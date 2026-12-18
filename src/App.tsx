@@ -15,6 +15,7 @@ const ParentPayments = lazy(() => import('./pages/parent/ParentPayments'));
 const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
+const ParentDocuments = lazy(() => import('./pages/parent/ParentDocuments'));
 
 // Coach PWA bundle
 const CoachAttendance = lazy(() => import('./pages/coach/CoachAttendance'));
@@ -34,6 +35,8 @@ const AdminEvents = lazy(() => import('./pages/admin/AdminEvents'));
 const AdminComms = lazy(() => import('./pages/admin/AdminComms'));
 const AdminSyncConflicts = lazy(() => import('./pages/admin/AdminSyncConflicts'));
 const SuperadminConsole = lazy(() => import('./pages/admin/SuperadminConsole'));
+const AdminFamilyDocuments = lazy(() => import('./pages/admin/AdminFamilyDocuments'));
+const AdminAssistedOnboarding = lazy(() => import('./pages/admin/AdminAssistedOnboarding'));
 
 const LoadingScreen: React.FC = () => (
   <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
@@ -227,6 +230,16 @@ export default function App() {
               }
             />
             <Route
+              path="/parent/documents"
+              element={
+                <AuthGate>
+                  <ParentShell>
+                    <ParentDocuments />
+                  </ParentShell>
+                </AuthGate>
+              }
+            />
+            <Route
               path="/parent/payments"
               element={
                 <AuthGate>
@@ -306,6 +319,26 @@ export default function App() {
                 <AuthGate>
                   <AdminGuard>
                     <AdminInbox />
+                  </AdminGuard>
+                </AuthGate>
+              }
+            />
+            <Route
+              path="/admin/clients/:id/documents"
+              element={
+                <AuthGate>
+                  <AdminGuard>
+                    <AdminFamilyDocuments />
+                  </AdminGuard>
+                </AuthGate>
+              }
+            />
+            <Route
+              path="/admin/assisted"
+              element={
+                <AuthGate>
+                  <AdminGuard>
+                    <AdminAssistedOnboarding />
                   </AdminGuard>
                 </AuthGate>
               }

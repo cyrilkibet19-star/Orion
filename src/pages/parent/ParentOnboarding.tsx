@@ -742,6 +742,9 @@ export default function ParentOnboarding() {
             <h2 className="font-display text-lg font-bold text-[#0B1F3A]">
               Step 8 — Read-Only Onboarding Status Tracker
             </h2>
+            <a href="/parent/documents" className="block rounded-xl border border-sky-200 bg-sky-50 p-4 text-sm font-semibold text-[#0369A1]">
+              Next: sign your registration, medical and consent documents →
+            </a>
             <div className="space-y-3">
               {TRACKER_STAGES.map((label, idx) => {
                 const completed = idx <= activeStageIdx;

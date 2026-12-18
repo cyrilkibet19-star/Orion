@@ -100,6 +100,8 @@ export const crmAccounts = pgTable('crm_accounts', {
   preferredProgrammeId: integer('preferred_programme_id'),
   preferredPackageId: integer('preferred_package_id'),
   otpVerified: boolean('otp_verified').notNull().default(false),
+  // Set when Orion staff created the account on behalf of a client (assisted onboarding).
+  assistedByEmail: text('assisted_by_email').notNull().default(''),
   submittedAt: timestamp('submitted_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -415,4 +417,27 @@ export const opsAuditLogs = pgTable('ops_audit_logs', {
   targetId: text('target_id').notNull(),
   details: text('details').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+export const crmSignedForms = pgTable('crm_signed_forms', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id')
+    .references(() => crmAccounts.id)
+    .notNull(),
+  // Null for account-level forms (registration); set for per-swimmer forms.
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id),
+  formType: text('form_type').notNull(), // registration | medical | consent_agreement
+  templateVersion: text('template_version').notNull(),
+  status: text('status').notNull().default('signed'), // signed | superseded
+  formDataJson: jsonb('form_data_json').$type<Record<string, unknown>>().notNull(),
+  signerName: text('signer_name').notNull(),
+  signerRole: text('signer_role').notNull(), // parent | guardian | adult_swimmer
+  signatureImage: text('signature_image').notNull(), // PNG data URL (finger, stylus or mouse)
+  signatureInputType: text('signature_input_type').notNull().default('unknown'), // pen | touch | mouse | unknown
+  contentHash: text('content_hash').notNull(), // SHA-256 over the form content + signature
+  captureMethod: text('capture_method').notNull().default('self'), // self | assisted
+  assistedByUid: text('assisted_by_uid').notNull().default(''),
+  assistedByEmail: text('assisted_by_email').notNull().default(''),
+  presenceConfirmed: boolean('presence_confirmed').notNull().default(false),
+  signedAt: timestamp('signed_at').defaultNow().notNull(),
 });

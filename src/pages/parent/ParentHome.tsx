@@ -157,6 +157,9 @@ export default function ParentHome() {
               ? 'Complete Onboarding'
               : 'View Onboarding'}
           </Link>
+          <Link to="/parent/documents" className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#0284C7] hover:underline whitespace-nowrap">
+            Sign documents
+          </Link>
         </div>
 
         <div className="mt-4 grid grid-cols-5 gap-2">

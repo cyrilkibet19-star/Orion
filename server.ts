@@ -3,7 +3,8 @@ import express, { type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
-import { asc, desc, eq, and } from 'drizzle-orm';
+import { createHash } from 'crypto';
+import { asc, desc, eq, and, inArray, isNull } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   academyAssessments,
@@ -21,6 +22,7 @@ import {
   coreMemberships,
   crmAccounts,
   crmConsents,
+  crmSignedForms,
   crmSwimmerMedicalInfo,
   crmSwimmers,
   darajaStaging,
@@ -34,6 +36,14 @@ import {
 } from './src/db/schema.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import {
+  FORM_TEMPLATES,
+  ageOn,
+  canonicalJson,
+  isVisible,
+  validateFormData,
+  type FormType,
+} from './src/shared/formTemplates.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -52,6 +62,29 @@ const STAFF_ROLES = new Set([
   'branch_finance_admin',
 ]);
 
+const IS_PROD = process.env['NODE_ENV'] === 'production';
+// Development-only escape hatch. Never honoured in production.
+const MFA_DEV_BYPASS = !IS_PROD && process.env['MFA_DEV_BYPASS'] === 'true';
+const ORG_WIDE_ROLES = new Set(['superadmin', 'owner', 'general_manager']);
+
+function capsForRole(role: string): string[] {
+  return ROLE_CAPABILITIES[role] ?? [];
+}
+
+function roleHasCapability(role: string, capability: string): boolean {
+  const caps = capsForRole(role);
+  return caps.includes('superadmin:all') || caps.includes(capability);
+}
+
+// MFA is proven by the identity provider (Firebase multi-factor sign-in), never by a posted code.
+function mfaSatisfied(
+  token: NonNullable<AuthRequest['user']> | undefined,
+  mfaVerifiedAt: Date | null,
+): boolean {
+  if (token?.firebase?.sign_in_second_factor) return true;
+  return MFA_DEV_BYPASS && isMfaValid(mfaVerifiedAt);
+}
+
 function isMfaValid(mfaVerifiedAt: Date | null): boolean {
   if (!mfaVerifiedAt) return false;
   const twelveHoursMs = 12 * 60 * 60 * 1000;
@@ -68,6 +101,9 @@ async function getUserContext(uid: string) {
     .where(and(eq(coreMemberships.userId, user.id), eq(coreMemberships.isActive, true)));
   return { user, memberships };
 }
+
+const BILLABLE_STATUSES = ['approved', 'active'];
+const BILLING_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function sendSafeError(res: Response, status: number, message: string, err?: unknown) {
   if (err) {
@@ -103,7 +139,12 @@ async function startServer() {
       const uid = req.user!.uid;
       const email = req.user!.email ?? `${uid}@orionaq.ke`;
       const displayName = (req.user!.name as string | undefined) ?? email.split('@')[0] ?? 'Member';
-      const data = await bootstrapUserAccount(uid, email, displayName);
+      const data = await bootstrapUserAccount(
+        uid,
+        email,
+        displayName,
+        req.user!.email_verified === true,
+      );
       const activeMembership = data.memberships.find((m) => m.isActive) ?? data.memberships[0];
       const activeRole = activeMembership?.role ?? 'parent';
       res.json({
@@ -112,15 +153,18 @@ async function startServer() {
           uid: data.user.uid,
           email: data.user.email,
           displayName: data.user.displayName,
-          mfaVerified: activeRole === 'superadmin' || isMfaValid(data.user.mfaVerifiedAt),
+          mfaVerified: mfaSatisfied(req.user, data.user.mfaVerifiedAt),
         },
         activeRole,
         activeBranchId: activeMembership?.branchId ?? data.branches[0]?.id ?? 1,
-        capabilities: activeMembership?.capabilities ?? ROLE_CAPABILITIES['parent'],
+        capabilities: capsForRole(activeRole),
         memberships: data.memberships,
         branches: data.branches,
       });
     } catch (err) {
+      if (err instanceof Error && err.message === 'EMAIL_NOT_VERIFIED') {
+        return sendSafeError(res, 403, 'Please verify your email address before signing in with a staff invitation.');
+      }
       sendSafeError(res, 500, 'Unable to initialize user session.', err);
     }
   });
@@ -143,56 +187,46 @@ async function startServer() {
 
   app.post('/api/auth/switch-role', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const { role, branchId } = req.body as { role?: string; branchId?: number | null };
+      const { role } = req.body as { role?: string };
       if (!role || !ROLE_CAPABILITIES[role]) {
         return sendSafeError(res, 400, 'Invalid portal role requested.');
       }
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User session not found.');
 
-      const targetBranchId = await resolveValidBranchId(branchId, true);
-
-      await db
-        .update(coreMemberships)
-        .set({ isActive: false })
-        .where(eq(coreMemberships.userId, ctx.user.id));
-
-      const existingRole = await db
+      // A user may only switch between memberships that were granted to them.
+      const owned = await db
         .select()
         .from(coreMemberships)
         .where(and(eq(coreMemberships.userId, ctx.user.id), eq(coreMemberships.role, role)));
-
-      const caps = ROLE_CAPABILITIES[role]!;
-      if (existingRole[0]) {
-        await db
-          .update(coreMemberships)
-          .set({ isActive: true, branchId: targetBranchId, capabilities: caps })
-          .where(eq(coreMemberships.id, existingRole[0].id));
-      } else {
-        await db.insert(coreMemberships).values({
-          userId: ctx.user.id,
-          branchId: targetBranchId,
-          role,
-          capabilities: caps,
-          isActive: true,
+      const target = owned[0];
+      if (!target) {
+        await db.insert(opsAuditLogs).values({
+          actorUid: req.user!.uid,
+          actorEmail: ctx.user.email,
+          action: 'ROLE_SWITCH_DENIED',
+          targetType: 'core_memberships',
+          targetId: role,
+          details: `Denied attempt to switch to ungranted role ${role}`,
         });
+        return sendSafeError(res, 403, 'You have not been granted that role.');
       }
-
+      await db.update(coreMemberships).set({ isActive: false }).where(eq(coreMemberships.userId, ctx.user.id));
+      await db.update(coreMemberships).set({ isActive: true }).where(eq(coreMemberships.id, target.id));
       await db.insert(opsAuditLogs).values({
         actorUid: req.user!.uid,
         actorEmail: ctx.user.email,
         action: 'ROLE_SWITCH',
         targetType: 'core_memberships',
         targetId: role,
-        details: `Switched active role to ${role} at branch ${targetBranchId ?? 'ALL'}`,
+        details: `Switched active role to ${role} at branch ${target.branchId ?? 'ALL'}`,
       });
-
       res.json({
         activeRole: role,
-        activeBranchId: targetBranchId ?? 0,
-        capabilities: caps,
-        mfaRequired: PRIVILEGED_ROLES.has(role) && role !== 'superadmin',
-        mfaVerified: role === 'superadmin' || isMfaValid(ctx.user.mfaVerifiedAt),
+        activeBranchId: target.branchId ?? 0,
+        capabilities: capsForRole(role),
+        mfaRequired: PRIVILEGED_ROLES.has(role),
+        mfaVerified: mfaSatisfied(req.user, ctx.user.mfaVerifiedAt),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to switch portal role.', err);
@@ -201,12 +235,15 @@ async function startServer() {
 
   app.post('/api/auth/mfa/verify', requireAuth, async (req: AuthRequest, res) => {
     try {
+      if (!MFA_DEV_BYPASS) {
+        return sendSafeError(res, 403, 'MFA is enforced by the identity provider. Sign in with your enrolled second factor.');
+      }
       const { code } = req.body as { code?: string };
       const cleaned = (code ?? '').trim();
       if (!/^\d{6}$/.test(cleaned)) {
         return sendSafeError(res, 400, 'Please enter a valid 6-digit verification code.');
       }
-      // Accept workspace authenticator codes (654321 or 123456 or any 6-digit TOTP in demo evaluation)
+      // DEVELOPMENT ONLY (MFA_DEV_BYPASS=true and NODE_ENV!=production).
       const now = new Date();
       await db.update(users).set({ mfaVerifiedAt: now }).where(eq(users.uid, req.user!.uid));
       await db.insert(opsAuditLogs).values({
@@ -380,12 +417,20 @@ async function startServer() {
         return sendSafeError(res, 400, 'Please add at least one swimmer to submit onboarding.');
       }
 
+      if (!Array.isArray(incomingSwimmers) || incomingSwimmers.length > 10) {
+        return sendSafeError(res, 400, 'You can register between 1 and 10 swimmers at a time.');
+      }
       const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
 
       const existingAcc = await db
         .select()
         .from(crmAccounts)
         .where(eq(crmAccounts.ownerUserId, ctx.user.id));
+
+      // A parent can only (re)submit while the account is a draft or staff asked for more information.
+      if (existingAcc[0] && !['draft', 'info_requested'].includes(existingAcc[0].onboardingStatus)) {
+        return sendSafeError(res, 409, 'Your application has already been submitted. Contact Orion to change its details.');
+      }
 
       let accountId: number;
       if (existingAcc[0]) {
@@ -506,8 +551,18 @@ async function startServer() {
         };
 
       const cleanRef = (mpesaRef ?? '').trim().toUpperCase();
-      if (!cleanRef || !amountKes || amountKes <= 0) {
-        return sendSafeError(res, 400, 'Valid M-Pesa reference and positive amount are required.');
+      if (!/^[A-Z0-9]{8,14}$/.test(cleanRef)) {
+        return sendSafeError(res, 400, 'Enter the M-Pesa transaction code exactly as in the SMS.');
+      }
+      const amountNum = Number(amountKes);
+      if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 1_000_000) {
+        return sendSafeError(res, 400, 'Enter a valid payment amount.');
+      }
+      if (invoiceId !== undefined && invoiceId !== null) {
+        const invCheck = (await db.select().from(billingInvoices).where(eq(billingInvoices.id, Number(invoiceId))))[0];
+        if (!invCheck || invCheck.accountId !== account.id) {
+          return sendSafeError(res, 400, 'That invoice does not belong to your account.');
+        }
       }
 
       const existingRef = await db
@@ -515,6 +570,9 @@ async function startServer() {
         .from(billingPaymentSubmissions)
         .where(eq(billingPaymentSubmissions.mpesaRef, cleanRef));
 
+      if (existingRef.some((r) => r.status !== 'rejected')) {
+        return sendSafeError(res, 409, 'This M-Pesa code has already been submitted. If this is a mistake, contact Orion.');
+      }
       const duplicateWarning = existingRef.length > 0;
       const inserted = await db
         .insert(billingPaymentSubmissions)
@@ -522,7 +580,7 @@ async function startServer() {
           accountId: account.id,
           branchId: account.branchId,
           mpesaRef: cleanRef,
-          amountKes: Math.round(amountKes),
+          amountKes: Math.round(amountNum),
           payerPhone: payerPhone || account.guardianPhone,
           paidAtText: paidAtText || new Date().toISOString().slice(0, 16).replace('T', ' '),
           rawSmsText: rawSmsText ?? '',
@@ -554,8 +612,8 @@ async function startServer() {
         branchId: number;
         items: Array<{ productId: number; size: string; swimmerId: number; qty: number }>;
       };
-      if (!items || items.length === 0) {
-        return sendSafeError(res, 400, 'Cart cannot be empty.');
+      if (!Array.isArray(items) || items.length === 0 || items.length > 40) {
+        return sendSafeError(res, 400, 'Cart must contain between 1 and 40 items.');
       }
 
       const branchRows = await db.select().from(coreBranches).where(eq(coreBranches.id, branchId));
@@ -572,6 +630,9 @@ async function startServer() {
       const orderLines = [];
 
       for (const item of items) {
+        if (!Number.isInteger(item.qty) || item.qty < 1 || item.qty > 50) {
+          return sendSafeError(res, 400, 'Quantity must be a whole number between 1 and 50.');
+        }
         const product = allProducts.find((p) => p.id === item.productId);
         const swimmer = swimmers.find((s) => s.id === item.swimmerId);
         if (!product || !swimmer) {
@@ -959,7 +1020,7 @@ async function startServer() {
   });
 
   // ==================== ADMIN / STAFF GUARD HELPER ====================
-  async function requirePrivilegedStaff(req: AuthRequest, res: Response) {
+  async function requirePrivilegedStaff(req: AuthRequest, res: Response, capability?: string) {
     const ctx = await getUserContext(req.user!.uid);
     if (!ctx) {
       sendSafeError(res, 404, 'User not initialized.');
@@ -970,20 +1031,32 @@ async function startServer() {
       sendSafeError(res, 403, 'Privileged staff role required.');
       return null;
     }
-    if (active.role !== 'superadmin' && !isMfaValid(ctx.user.mfaVerifiedAt)) {
+    if (!mfaSatisfied(req.user, ctx.user.mfaVerifiedAt)) {
       sendSafeError(res, 403, 'MFA verification required for privileged staff actions.');
       return null;
     }
-    return { ...ctx, active };
+    if (capability && !roleHasCapability(active.role, capability)) {
+      sendSafeError(res, 403, 'Your role does not have permission for this action.');
+      return null;
+    }
+    // null = organisation-wide; otherwise the single branch this staff member may touch.
+    const scopeBranchId: number | null = ORG_WIDE_ROLES.has(active.role) ? null : active.branchId;
+    return { ...ctx, active, scopeBranchId };
+  }
+
+  function branchAllowed(ctx: { scopeBranchId: number | null }, branchId: number | null | undefined): boolean {
+    if (ctx.scopeBranchId === null) return true;
+    return branchId === ctx.scopeBranchId;
   }
 
   // ==================== ADMIN INBOX, CLIENT 360 & OVERRIDES ====================
   app.get('/api/admin/inbox', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:inbox');
       if (!ctx) return;
 
-      const branchId = req.query['branchId'] ? Number(req.query['branchId']) : null;
+      const requestedBranch = req.query['branchId'] ? Number(req.query['branchId']) : null;
+      const branchId = ctx.scopeBranchId ?? requestedBranch;
       const accounts = branchId
         ? await db
             .select()
@@ -1000,7 +1073,15 @@ async function startServer() {
         db.select().from(academyPackages),
       ]);
 
-      res.json({ accounts, swimmers, consents, overrides, programmes, packages });
+      const acctIds = new Set(accounts.map((a) => a.id));
+      res.json({
+        accounts,
+        swimmers: swimmers.filter((x) => acctIds.has(x.accountId)),
+        consents: consents.filter((x) => acctIds.has(x.accountId)),
+        overrides: overrides.filter((x) => acctIds.has(x.accountId)),
+        programmes,
+        packages,
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load Admin Inbox.', err);
     }
@@ -1008,12 +1089,14 @@ async function startServer() {
 
   app.get('/api/admin/clients/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:clients');
       if (!ctx) return;
       const id = Number(req.params['id']);
       const accountRows = await db.select().from(crmAccounts).where(eq(crmAccounts.id, id));
       const account = accountRows[0];
-      if (!account) return sendSafeError(res, 404, 'Client account not found.');
+      if (!account || !branchAllowed(ctx, account.branchId)) {
+        return sendSafeError(res, 404, 'Client account not found.');
+      }
 
       const [swimmers, consents, overrides, invoices, payments, assessments] = await Promise.all([
         db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, id)),
@@ -1041,9 +1124,16 @@ async function startServer() {
   // Audit-logged medical info retrieval (crm.rpc_get_swimmer_medical_info equivalent)
   app.get('/api/admin/swimmers/:id/medical', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:medical_view');
       if (!ctx) return;
       const swimmerId = Number(req.params['id']);
+      const swimmerRow = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
+      const swimmerAcc = swimmerRow
+        ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, swimmerRow.accountId)))[0]
+        : undefined;
+      if (!swimmerRow || !swimmerAcc || !branchAllowed(ctx, swimmerAcc.branchId)) {
+        return sendSafeError(res, 404, 'Swimmer not found.');
+      }
       const rows = await db
         .select()
         .from(crmSwimmerMedicalInfo)
@@ -1066,7 +1156,7 @@ async function startServer() {
 
   app.post('/api/admin/inbox/:id/decide', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:account_approve');
       if (!ctx) return;
       const accountId = Number(req.params['id']);
       const { decision, reason } = req.body as {
@@ -1085,6 +1175,30 @@ async function startServer() {
       };
       const newStatus = statusMap[decision];
       if (!newStatus) return sendSafeError(res, 400, 'Invalid decision.');
+
+      const target = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
+      if (!target || !branchAllowed(ctx, target.branchId)) {
+        return sendSafeError(res, 404, 'Account not found.');
+      }
+      // Maker-checker: nobody decides on an account they own.
+      if (target.ownerUserId === ctx.user.id) {
+        return sendSafeError(res, 403, 'You cannot make an approval decision on your own account.');
+      }
+      if (!['pending_approval', 'info_requested'].includes(target.onboardingStatus)) {
+        return sendSafeError(res, 409, `This account is "${target.onboardingStatus}" and is not awaiting a decision.`);
+      }
+      // The staff member who assisted an onboarding cannot also approve it.
+      if (target.assistedByEmail && target.assistedByEmail.toLowerCase() === ctx.user.email.toLowerCase()) {
+        return sendSafeError(res, 403, 'The staff member who assisted this onboarding cannot approve it.');
+      }
+      // Approval requires every registration, medical and consent document to be signed.
+      if (decision === 'approve') {
+        const formsCtx = await loadFormsContext(accountId);
+        const missing = formsCtx ? missingFormLabels(formsCtx) : [];
+        if (missing.length > 0) {
+          return sendSafeError(res, 409, `Cannot approve yet. Signed documents are missing: ${missing.join('; ')}.`);
+        }
+      }
 
       const updated = await db
         .update(crmAccounts)
@@ -1111,7 +1225,7 @@ async function startServer() {
 
   app.post('/api/admin/price-overrides', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:clients');
       if (!ctx) return;
 
       const { accountId, discountPercent, reason, effectiveFrom, effectiveTo } = req.body as {
@@ -1121,8 +1235,12 @@ async function startServer() {
         effectiveFrom: string;
         effectiveTo: string;
       };
-      if (!reason || discountPercent <= 0 || discountPercent > 100) {
+      if (!reason || !Number.isFinite(discountPercent) || discountPercent <= 0 || discountPercent > 100) {
         return sendSafeError(res, 400, 'Valid discount percentage (1–100%) and reason required.');
+      }
+      const ovAccount = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
+      if (!ovAccount || !branchAllowed(ctx, ovAccount.branchId)) {
+        return sendSafeError(res, 404, 'Account not found.');
       }
 
       const created = await db
@@ -1147,7 +1265,7 @@ async function startServer() {
 
   app.post('/api/admin/price-overrides/:id/decide', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:price_approve');
       if (!ctx) return;
       const overrideId = Number(req.params['id']);
       const { decision } = req.body as { decision: 'approved' | 'rejected' };
@@ -1158,6 +1276,16 @@ async function startServer() {
         .where(eq(billingPriceOverrides.id, overrideId));
       const existing = rows[0];
       if (!existing) return sendSafeError(res, 404, 'Price override not found.');
+      if (decision !== 'approved' && decision !== 'rejected') {
+        return sendSafeError(res, 400, 'Invalid decision.');
+      }
+      if (existing.status !== 'proposed') {
+        return sendSafeError(res, 409, 'Only proposed overrides can be decided.');
+      }
+      const ovAcc = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, existing.accountId)))[0];
+      if (!ovAcc || !branchAllowed(ctx, ovAcc.branchId)) {
+        return sendSafeError(res, 404, 'Price override not found.');
+      }
 
       // Enforce NO SELF-APPROVAL invariant
       if (existing.proposedByUid === req.user!.uid && decision === 'approved') {
@@ -1187,7 +1315,7 @@ async function startServer() {
   // ==================== ADMIN ASSESSMENTS, PLACEMENT GATING & TRAINING ====================
   app.get('/api/admin/assessments', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:assessments');
       if (!ctx) return;
 
       const [assessments, swimmers, groups, programmes, accounts] = await Promise.all([
@@ -1197,7 +1325,17 @@ async function startServer() {
         db.select().from(academyProgrammes),
         db.select().from(crmAccounts),
       ]);
-      res.json({ assessments, swimmers, groups, programmes, accounts });
+      const scopedAccounts = accounts.filter((a) => branchAllowed(ctx, a.branchId));
+      const scopedIds = new Set(scopedAccounts.map((a) => a.id));
+      const scopedSwimmers = swimmers.filter((x) => scopedIds.has(x.accountId));
+      const swimmerIds = new Set(scopedSwimmers.map((x) => x.id));
+      res.json({
+        assessments: assessments.filter((a) => swimmerIds.has(a.swimmerId)),
+        swimmers: scopedSwimmers,
+        groups: groups.filter((g) => branchAllowed(ctx, g.branchId)),
+        programmes,
+        accounts: scopedAccounts,
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load assessment control centre.', err);
     }
@@ -1205,7 +1343,7 @@ async function startServer() {
 
   app.post('/api/admin/assessments/schedule', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:assessments');
       if (!ctx) return;
       const { swimmerId, branchId, coachName, scheduledFor } = req.body as {
         swimmerId: number;
@@ -1215,6 +1353,16 @@ async function startServer() {
       };
 
       const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
+      const schedSwimmer = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
+      const schedAcc = schedSwimmer
+        ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, schedSwimmer.accountId)))[0]
+        : undefined;
+      if (!schedSwimmer || !schedAcc || !branchAllowed(ctx, schedAcc.branchId)) {
+        return sendSafeError(res, 404, 'Swimmer not found.');
+      }
+      if (!branchAllowed(ctx, safeBranchId)) {
+        return sendSafeError(res, 403, 'You cannot schedule assessments at that branch.');
+      }
 
       const created = await db
         .insert(academyAssessments)
@@ -1240,7 +1388,7 @@ async function startServer() {
 
   app.post('/api/admin/assessments/:id/approve-placement', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:placement_approve');
       if (!ctx) return;
 
       const assessmentId = Number(req.params['id']);
@@ -1251,7 +1399,19 @@ async function startServer() {
         .from(academyAssessments)
         .where(eq(academyAssessments.id, assessmentId));
       const assessment = rows[0];
-      if (!assessment) return sendSafeError(res, 404, 'Assessment not found.');
+      if (!assessment || !branchAllowed(ctx, assessment.branchId)) {
+        return sendSafeError(res, 404, 'Assessment not found.');
+      }
+      if (assessment.status === 'approved' || assessment.status === 'waived') {
+        return sendSafeError(res, 409, 'This swimmer has already been placed.');
+      }
+      const targetGroup = (await db.select().from(trainingGroups).where(eq(trainingGroups.id, groupId)))[0];
+      if (!targetGroup || targetGroup.branchId !== assessment.branchId) {
+        return sendSafeError(res, 400, 'Choose a group at the same branch as the assessment.');
+      }
+      if (targetGroup.enrolledCount >= targetGroup.capacity) {
+        return sendSafeError(res, 409, 'That group is full.');
+      }
 
       // Enforce Unassessed Enrolment Gating!
       if (assessment.status === 'scheduled' && (!waiverReason || waiverReason.trim().length < 5)) {
@@ -1300,7 +1460,7 @@ async function startServer() {
 
   app.get('/api/admin/training', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:training');
       if (!ctx) return;
       const [groups, sessions, programmes, swimmers] = await Promise.all([
         db.select().from(trainingGroups).orderBy(asc(trainingGroups.id)),
@@ -1308,7 +1468,17 @@ async function startServer() {
         db.select().from(academyProgrammes),
         db.select().from(crmSwimmers),
       ]);
-      res.json({ groups, sessions, programmes, swimmers });
+      const scopedGroups = groups.filter((g) => branchAllowed(ctx, g.branchId));
+      const groupIds = new Set(scopedGroups.map((g) => g.id));
+      res.json({
+        groups: scopedGroups,
+        sessions: sessions.filter((x) => groupIds.has(x.groupId)),
+        programmes,
+        swimmers:
+          ctx.scopeBranchId === null
+            ? swimmers
+            : swimmers.filter((x) => x.currentGroupId !== null && groupIds.has(x.currentGroupId)),
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load timetables & groups.', err);
     }
@@ -1316,7 +1486,7 @@ async function startServer() {
 
   app.post('/api/admin/training/groups', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:training');
       if (!ctx) return;
       const { branchId, programmeId, name, coachName, scheduleDay, scheduleTime, laneInfo, capacity } =
         req.body as {
@@ -1331,6 +1501,9 @@ async function startServer() {
         };
 
       const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
+      if (!branchAllowed(ctx, safeBranchId)) {
+        return sendSafeError(res, 403, 'You cannot create groups at that branch.');
+      }
 
       const created = await db
         .insert(trainingGroups)
@@ -1356,16 +1529,18 @@ async function startServer() {
   // ==================== ADMIN FINANCE: BILLING RUNS, VERIFICATION & DARAJA ====================
   app.get('/api/admin/finance/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:runs');
       if (!ctx) return;
 
-      const [accounts, swimmers, programmes, overrides, invoices] = await Promise.all([
+      const [allAccounts, swimmers, programmes, overrides, allInvoices] = await Promise.all([
         db.select().from(crmAccounts),
         db.select().from(crmSwimmers),
         db.select().from(academyProgrammes),
         db.select().from(billingPriceOverrides),
         db.select().from(billingInvoices).orderBy(desc(billingInvoices.id)),
       ]);
+      const accounts = allAccounts.filter((a) => branchAllowed(ctx, a.branchId));
+      const invoices = allInvoices.filter((i) => branchAllowed(ctx, i.branchId));
 
       // Build dry-run preview per account
       const preview = accounts.map((acc) => {
@@ -1378,7 +1553,7 @@ async function startServer() {
 
         const flags: string[] = [];
         if (acc.subscriptionPaused) flags.push('Paused subscription');
-        if (acc.onboardingStatus === 'pending_approval') flags.push('Pending approval');
+        if (!BILLABLE_STATUSES.includes(acc.onboardingStatus)) flags.push('Account not approved');
         if (expiredOverride && !activeOverride) flags.push('Expired price override');
 
         const discountKes = activeOverride
@@ -1396,7 +1571,8 @@ async function startServer() {
           discountKes,
           netKes,
           flags,
-          eligibleForDraft: !acc.subscriptionPaused && acc.onboardingStatus !== 'rejected',
+          eligibleForDraft:
+            !acc.subscriptionPaused && BILLABLE_STATUSES.includes(acc.onboardingStatus),
         };
       });
 
@@ -1408,7 +1584,7 @@ async function startServer() {
 
   app.post('/api/admin/finance/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:runs');
       if (!ctx) return;
 
       const { action, billingMonth } = req.body as {
@@ -1416,14 +1592,23 @@ async function startServer() {
         billingMonth: string;
       };
 
+      if (action !== 'generate_drafts' && action !== 'bulk_issue') {
+        return sendSafeError(res, 400, 'Unknown billing run action.');
+      }
+      if (typeof billingMonth !== 'string' || !BILLING_MONTH_RE.test(billingMonth)) {
+        return sendSafeError(res, 400, 'billingMonth must be in YYYY-MM format.');
+      }
+
       if (action === 'generate_drafts') {
-        const accounts = await db.select().from(crmAccounts);
+        const accounts = (await db.select().from(crmAccounts)).filter((a) => branchAllowed(ctx, a.branchId));
         const swimmers = await db.select().from(crmSwimmers);
         const programmes = await db.select().from(academyProgrammes);
+        const overrides = await db.select().from(billingPriceOverrides);
 
         let createdCount = 0;
         for (const acc of accounts) {
-          if (acc.subscriptionPaused || acc.onboardingStatus === 'rejected') continue;
+          // Only approved accounts are billed; paused subscriptions are skipped.
+          if (acc.subscriptionPaused || !BILLABLE_STATUSES.includes(acc.onboardingStatus)) continue;
           const invNum = `INV-${billingMonth.replace('-', '')}-${acc.accountCode}`;
           const existing = await db
             .select()
@@ -1433,7 +1618,10 @@ async function startServer() {
 
           const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
           const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
-          const amountKes = (prog?.monthlyFeeKes ?? 10000) * Math.max(1, accSwimmers.length);
+          const baseKes = (prog?.monthlyFeeKes ?? 10000) * Math.max(1, accSwimmers.length);
+          const activeOverride = overrides.find((o) => o.accountId === acc.id && o.status === 'approved');
+          const discountKes = activeOverride ? Math.round((baseKes * activeOverride.discountPercent) / 100) : 0;
+          const amountKes = Math.max(0, baseKes - discountKes);
 
           await db.insert(billingInvoices).values({
             accountId: acc.id,
@@ -1452,29 +1640,28 @@ async function startServer() {
         return res.json({ ok: true, createdCount });
       }
 
-      if (action === 'bulk_issue') {
-        const drafts = await db
+      // bulk_issue: only the chosen month's drafts, only within the staff member's scope.
+      const drafts = (
+        await db
           .select()
           .from(billingInvoices)
-          .where(eq(billingInvoices.status, 'draft'));
-        for (const d of drafts) {
-          await db
-            .update(billingInvoices)
-            .set({ status: 'issued' })
-            .where(eq(billingInvoices.id, d.id));
-        }
-        await db.insert(opsAuditLogs).values({
-          actorUid: req.user!.uid,
-          actorEmail: ctx.user.email,
-          action: 'BILLING_BULK_ISSUE',
-          targetType: 'billing_invoices',
-          targetId: billingMonth,
-          details: `Issued ${drafts.length} immutable invoices for ${billingMonth}`,
-        });
-        return res.json({ ok: true, issuedCount: drafts.length });
+          .where(and(eq(billingInvoices.status, 'draft'), eq(billingInvoices.billingMonth, billingMonth)))
+      ).filter((d) => branchAllowed(ctx, d.branchId));
+      if (drafts.length > 0) {
+        await db
+          .update(billingInvoices)
+          .set({ status: 'issued' })
+          .where(inArray(billingInvoices.id, drafts.map((d) => d.id)));
       }
-
-      return sendSafeError(res, 400, 'Unknown billing run action.');
+      await db.insert(opsAuditLogs).values({
+        actorUid: req.user!.uid,
+        actorEmail: ctx.user.email,
+        action: 'BILLING_BULK_ISSUE',
+        targetType: 'billing_invoices',
+        targetId: billingMonth,
+        details: `Issued ${drafts.length} immutable invoices for ${billingMonth}`,
+      });
+      return res.json({ ok: true, issuedCount: drafts.length });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to execute billing run.', err);
     }
@@ -1482,19 +1669,21 @@ async function startServer() {
 
   app.get('/api/admin/finance/verify', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:verify');
       if (!ctx) return;
 
-      const [submissions, invoices, accounts] = await Promise.all([
-        db
-          .select()
-          .from(billingPaymentSubmissions)
-          .orderBy(desc(billingPaymentSubmissions.createdAt)),
+      const [allSubmissions, allInvoices, allAccounts] = await Promise.all([
+        db.select().from(billingPaymentSubmissions).orderBy(desc(billingPaymentSubmissions.createdAt)),
         db.select().from(billingInvoices).orderBy(desc(billingInvoices.id)),
         db.select().from(crmAccounts),
       ]);
-
-      res.json({ submissions, invoices, accounts });
+      const accounts = allAccounts.filter((a) => branchAllowed(ctx, a.branchId));
+      const accountIds = new Set(accounts.map((a) => a.id));
+      res.json({
+        submissions: allSubmissions.filter((x) => accountIds.has(x.accountId)),
+        invoices: allInvoices.filter((x) => accountIds.has(x.accountId)),
+        accounts,
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load payment verification workbench.', err);
     }
@@ -1502,7 +1691,7 @@ async function startServer() {
 
   app.post('/api/admin/finance/verify', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:verify');
       if (!ctx) return;
 
       const { action, submissionId, invoiceId, reason } = req.body as {
@@ -1518,10 +1707,27 @@ async function startServer() {
         .where(eq(billingPaymentSubmissions.id, submissionId));
       const sub = rows[0];
       if (!sub) return sendSafeError(res, 404, 'Payment submission not found.');
+      const subAccount = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, sub.accountId)))[0];
+      if (!subAccount || !branchAllowed(ctx, subAccount.branchId)) {
+        return sendSafeError(res, 404, 'Payment submission not found.');
+      }
+      if (action === 'reverse' && !roleHasCapability(ctx.active.role, 'finance:reverse')) {
+        return sendSafeError(res, 403, 'Your role cannot reverse payments.');
+      }
 
       if (action === 'verify') {
         if (sub.status === 'verified') {
           return sendSafeError(res, 400, 'Submission is already verified.');
+        }
+        if (sub.status === 'reversed' || sub.status === 'rejected') {
+          return sendSafeError(res, 409, `A ${sub.status} submission cannot be verified. Ask the parent to resubmit.`);
+        }
+        const sameRef = await db
+          .select()
+          .from(billingPaymentSubmissions)
+          .where(eq(billingPaymentSubmissions.mpesaRef, sub.mpesaRef));
+        if (sameRef.some((o) => o.id !== sub.id && o.status === 'verified')) {
+          return sendSafeError(res, 409, 'This M-Pesa reference has already been verified on another submission.');
         }
 
         const targetInvoiceId = invoiceId ?? sub.allocatedInvoiceId;
@@ -1531,7 +1737,16 @@ async function startServer() {
             .from(billingInvoices)
             .where(eq(billingInvoices.id, targetInvoiceId));
           const inv = invRows[0];
-          if (inv) {
+          if (!inv || inv.accountId !== sub.accountId) {
+            return sendSafeError(res, 400, 'Invoice not found on this client account.');
+          }
+          if (!['issued', 'partially_paid', 'overdue'].includes(inv.status)) {
+            return sendSafeError(res, 409, `An invoice that is "${inv.status}" cannot receive a payment.`);
+          }
+          if (inv.paidKes + sub.amountKes > inv.amountKes) {
+            return sendSafeError(res, 409, 'This payment exceeds the invoice balance. Allocate it elsewhere or query the parent.');
+          }
+          {
             const newPaid = inv.paidKes + sub.amountKes;
             const newStatus = newPaid >= inv.amountKes ? 'paid' : 'partially_paid';
             await db
@@ -1600,6 +1815,9 @@ async function startServer() {
               .update(billingInvoices)
               .set({ paidKes: newPaid, status: newStatus })
               .where(eq(billingInvoices.id, inv.id));
+            // A reversed payment means the linked order / registration is no longer paid.
+            await db.update(commerceOrders).set({ paymentStatus: 'unpaid' }).where(eq(commerceOrders.invoiceId, inv.id));
+            await db.update(eventsRegistrations).set({ paymentStatus: 'unpaid' }).where(eq(eventsRegistrations.invoiceId, inv.id));
           }
         }
 
@@ -1625,10 +1843,24 @@ async function startServer() {
       }
 
       if (action === 'reject') {
+        if (sub.status === 'verified') {
+          return sendSafeError(res, 409, 'A verified payment must be reversed, not rejected.');
+        }
+        if (!reason || reason.trim().length < 4) {
+          return sendSafeError(res, 400, 'A rejection reason is required.');
+        }
         await db
           .update(billingPaymentSubmissions)
-          .set({ status: 'rejected', reversalReason: reason ?? 'Rejected during verification' })
+          .set({ status: 'rejected', reversalReason: reason.trim() })
           .where(eq(billingPaymentSubmissions.id, sub.id));
+        await db.insert(opsAuditLogs).values({
+          actorUid: req.user!.uid,
+          actorEmail: ctx.user.email,
+          action: 'PAYMENT_REJECTED',
+          targetType: 'billing_payment_submissions',
+          targetId: String(sub.id),
+          details: `Rejected ${sub.mpesaRef}: ${reason.trim()}`,
+        });
         return res.json({ ok: true, status: 'rejected' });
       }
 
@@ -1641,14 +1873,16 @@ async function startServer() {
   // ==================== ADMIN SHOP & EVENTS ====================
   app.get('/api/admin/shop', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:shop');
       if (!ctx) return;
       const [products, orders, accounts] = await Promise.all([
         db.select().from(commerceProducts).orderBy(asc(commerceProducts.id)),
         db.select().from(commerceOrders).orderBy(desc(commerceOrders.createdAt)),
         db.select().from(crmAccounts),
       ]);
-      res.json({ products, orders, accounts });
+      const scopedAccts = accounts.filter((a) => branchAllowed(ctx, a.branchId));
+      const acctIds = new Set(scopedAccts.map((a) => a.id));
+      res.json({ products, orders: orders.filter((o) => acctIds.has(o.accountId)), accounts: scopedAccts });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load shop fulfilment console.', err);
     }
@@ -1656,14 +1890,19 @@ async function startServer() {
 
   app.post('/api/admin/shop/orders/:id/fulfil', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:shop');
       if (!ctx) return;
       const orderId = Number(req.params['id']);
       const { status } = req.body as { status: 'ready_for_collection' | 'completed' };
 
       const rows = await db.select().from(commerceOrders).where(eq(commerceOrders.id, orderId));
       const order = rows[0];
-      if (!order) return sendSafeError(res, 404, 'Order not found.');
+      const orderAcc = order
+        ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, order.accountId)))[0]
+        : undefined;
+      if (!order || !orderAcc || !branchAllowed(ctx, orderAcc.branchId)) {
+        return sendSafeError(res, 404, 'Order not found.');
+      }
 
       // Strict Payment-Before-Completion rule
       if (status === 'completed') {
@@ -1697,13 +1936,15 @@ async function startServer() {
 
   app.get('/api/admin/events', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
       if (!ctx) return;
       const [events, registrations] = await Promise.all([
         db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)),
         db.select().from(eventsRegistrations).orderBy(desc(eventsRegistrations.createdAt)),
       ]);
-      res.json({ events, registrations });
+      const regAccounts = await db.select().from(crmAccounts);
+      const okAccts = new Set(regAccounts.filter((a) => branchAllowed(ctx, a.branchId)).map((a) => a.id));
+      res.json({ events, registrations: registrations.filter((r) => okAccts.has(r.accountId)) });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load events admin.', err);
     }
@@ -1711,7 +1952,7 @@ async function startServer() {
 
   app.post('/api/admin/events', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
       if (!ctx) return;
       const {
         branchId,
@@ -1767,7 +2008,7 @@ async function startServer() {
   // ==================== ADMIN COMMS, SYNC CONFLICTS, DARAJA & OWNER KPIs ====================
   app.get('/api/admin/comms', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:comms');
       if (!ctx) return;
       const [broadcasts, accounts, programmes, groups] = await Promise.all([
         db.select().from(commsBroadcasts).orderBy(desc(commsBroadcasts.createdAt)),
@@ -1775,7 +2016,12 @@ async function startServer() {
         db.select().from(academyProgrammes),
         db.select().from(trainingGroups),
       ]);
-      res.json({ broadcasts, accounts, programmes, groups });
+      res.json({
+        broadcasts: broadcasts.filter((b) => ctx.scopeBranchId === null || b.branchId === ctx.scopeBranchId),
+        accounts: accounts.filter((a) => branchAllowed(ctx, a.branchId)),
+        programmes,
+        groups: groups.filter((g) => branchAllowed(ctx, g.branchId)),
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load communications centre.', err);
     }
@@ -1783,7 +2029,7 @@ async function startServer() {
 
   app.post('/api/admin/comms/broadcast', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:comms');
       if (!ctx) return;
       const { branchId, targetScope, targetLabel, channel, templateName, subject, message } =
         req.body as {
@@ -1796,14 +2042,20 @@ async function startServer() {
           message: string;
         };
 
-      const accounts = await db.select().from(crmAccounts);
+      if (ctx.scopeBranchId !== null && branchId !== ctx.scopeBranchId) {
+        return sendSafeError(res, 403, 'You can only send broadcasts to your own branch.');
+      }
+      const effectiveBranchId = ctx.scopeBranchId ?? branchId;
+      const accounts = (await db.select().from(crmAccounts)).filter(
+        (a) => effectiveBranchId === null || a.branchId === effectiveBranchId,
+      );
       const recipientCount =
         targetScope === 'account' ? 1 : Math.max(4, accounts.length * 6);
 
       const created = await db
         .insert(commsBroadcasts)
         .values({
-          branchId,
+          branchId: effectiveBranchId,
           targetScope,
           targetLabel,
           channel,
@@ -1823,17 +2075,22 @@ async function startServer() {
 
   app.get('/api/admin/attendance/conflicts', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:conflicts');
       if (!ctx) return;
       const [attendance, sessions, swimmers] = await Promise.all([
         db.select().from(trainingAttendance).orderBy(desc(trainingAttendance.recordedAt)),
         db.select().from(trainingSessions),
         db.select().from(crmSwimmers),
       ]);
+      const allGroups = await db.select().from(trainingGroups);
+      const okGroups = new Set(allGroups.filter((g) => branchAllowed(ctx, g.branchId)).map((g) => g.id));
+      const okSessions = sessions.filter((x) => okGroups.has(x.groupId));
+      const okSessionIds = new Set(okSessions.map((x) => x.id));
+      const scopedAtt = attendance.filter((a) => okSessionIds.has(a.sessionId));
       res.json({
-        conflicts: attendance.filter((a) => a.syncConflictFlag),
-        resolvedHistory: attendance.filter((a) => !a.syncConflictFlag && a.conflictResolvedBy),
-        sessions,
+        conflicts: scopedAtt.filter((a) => a.syncConflictFlag),
+        resolvedHistory: scopedAtt.filter((a) => !a.syncConflictFlag && a.conflictResolvedBy),
+        sessions: okSessions,
         swimmers,
       });
     } catch (err) {
@@ -1843,7 +2100,7 @@ async function startServer() {
 
   app.post('/api/admin/attendance/conflicts/:id/resolve', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:conflicts');
       if (!ctx) return;
       const id = Number(req.params['id']);
       const { resolution, reason } = req.body as {
@@ -1856,7 +2113,18 @@ async function startServer() {
 
       const rows = await db.select().from(trainingAttendance).where(eq(trainingAttendance.id, id));
       const row = rows[0];
-      if (!row) return sendSafeError(res, 404, 'Attendance record not found.');
+      const rowSession = row
+        ? (await db.select().from(trainingSessions).where(eq(trainingSessions.id, row.sessionId)))[0]
+        : undefined;
+      const rowGroup = rowSession
+        ? (await db.select().from(trainingGroups).where(eq(trainingGroups.id, rowSession.groupId)))[0]
+        : undefined;
+      if (!row || !rowGroup || !branchAllowed(ctx, rowGroup.branchId)) {
+        return sendSafeError(res, 404, 'Attendance record not found.');
+      }
+      if (resolution !== 'accept_coach' && resolution !== 'keep_admin') {
+        return sendSafeError(res, 400, 'Invalid resolution.');
+      }
 
       const finalStatus =
         resolution === 'keep_admin' && row.adminOverrideStatus
@@ -1891,14 +2159,16 @@ async function startServer() {
 
   app.get('/api/admin/finance/daraja', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:daraja');
       if (!ctx) return;
       const [records, accounts, invoices] = await Promise.all([
         db.select().from(darajaStaging).orderBy(desc(darajaStaging.createdAt)),
         db.select().from(crmAccounts),
         db.select().from(billingInvoices),
       ]);
-      res.json({ records, accounts, invoices });
+      const okAccts = accounts.filter((a) => branchAllowed(ctx, a.branchId));
+      const okIds = new Set(okAccts.map((a) => a.id));
+      res.json({ records, accounts: okAccts, invoices: invoices.filter((i) => okIds.has(i.accountId)) });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load Daraja exceptions queue.', err);
     }
@@ -1906,7 +2176,7 @@ async function startServer() {
 
   app.post('/api/admin/finance/daraja/:id/match', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:daraja');
       if (!ctx) return;
       const id = Number(req.params['id']);
       const { accountId, invoiceId } = req.body as { accountId: number; invoiceId?: number };
@@ -1914,10 +2184,15 @@ async function startServer() {
       const rows = await db.select().from(darajaStaging).where(eq(darajaStaging.id, id));
       const record = rows[0];
       if (!record) return sendSafeError(res, 404, 'Daraja staging record not found.');
+      if (record.status === 'matched') {
+        return sendSafeError(res, 409, 'This Daraja record has already been matched.');
+      }
 
       const accRows = await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId));
       const account = accRows[0];
-      if (!account) return sendSafeError(res, 404, 'Target account not found.');
+      if (!account || !branchAllowed(ctx, account.branchId)) {
+        return sendSafeError(res, 404, 'Target account not found.');
+      }
 
       await db
         .update(darajaStaging)
@@ -1977,7 +2252,7 @@ async function startServer() {
 
   app.get('/api/admin/owner/exceptions', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requirePrivilegedStaff(req, res);
+      const ctx = await requirePrivilegedStaff(req, res, 'owner:dashboard');
       if (!ctx) return;
 
       const [
@@ -2035,6 +2310,506 @@ async function startServer() {
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load Owner Exceptions Dashboard.', err);
+    }
+  });
+
+  // ==================== DIGITAL FORMS, SIGNATURES & ASSISTED ONBOARDING ====================
+  const SIGNER_ROLES = new Set(['parent', 'guardian', 'adult_swimmer']);
+  const SIGN_INPUT_TYPES = new Set(['pen', 'touch', 'mouse', 'unknown']);
+  const FORM_LOCKED_STATUSES = ['rejected', 'closed', 'suspended'];
+
+  async function loadFormsContext(accountId: number) {
+    const account = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
+    if (!account) return null;
+    const swimmers = await db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, accountId));
+    const signed = await db
+      .select({
+        id: crmSignedForms.id,
+        swimmerId: crmSignedForms.swimmerId,
+        formType: crmSignedForms.formType,
+        templateVersion: crmSignedForms.templateVersion,
+        signerName: crmSignedForms.signerName,
+        signerRole: crmSignedForms.signerRole,
+        captureMethod: crmSignedForms.captureMethod,
+        assistedByEmail: crmSignedForms.assistedByEmail,
+        signedAt: crmSignedForms.signedAt,
+        contentHash: crmSignedForms.contentHash,
+      })
+      .from(crmSignedForms)
+      .where(and(eq(crmSignedForms.accountId, accountId), eq(crmSignedForms.status, 'signed')));
+    const required: Array<{ formType: FormType; swimmerId: number | null; signed: (typeof signed)[number] | null }> = [];
+    required.push({
+      formType: 'registration',
+      swimmerId: null,
+      signed: signed.find((f) => f.formType === 'registration') ?? null,
+    });
+    for (const sw of swimmers) {
+      for (const ft of ['medical', 'consent_agreement'] as FormType[]) {
+        required.push({ formType: ft, swimmerId: sw.id, signed: signed.find((f) => f.formType === ft && f.swimmerId === sw.id) ?? null });
+      }
+    }
+    return { account, swimmers, required };
+  }
+
+  function missingFormLabels(ctxForms: NonNullable<Awaited<ReturnType<typeof loadFormsContext>>>): string[] {
+    return ctxForms.required
+      .filter((r) => !r.signed)
+      .map((r) => {
+        const sw = ctxForms.swimmers.find((s) => s.id === r.swimmerId);
+        return `${FORM_TEMPLATES[r.formType].title}${sw ? ` — ${sw.firstName} ${sw.lastName}` : ''}`;
+      });
+  }
+
+  interface SignFormInput {
+    account: typeof crmAccounts.$inferSelect;
+    formType: unknown;
+    swimmerId: unknown;
+    data: unknown;
+    signerName: unknown;
+    signerRole: unknown;
+    signatureImage: unknown;
+    signatureInputType: unknown;
+    capture: { method: 'self' | 'assisted'; uid: string; email: string; presenceConfirmed: boolean };
+  }
+
+  async function signForm(input: SignFormInput): Promise<{ error: { status: number; message: string } } | { form: typeof crmSignedForms.$inferSelect }> {
+    const fail = (status: number, message: string) => ({ error: { status, message } });
+    const { account } = input;
+    if (FORM_LOCKED_STATUSES.includes(account.onboardingStatus)) {
+      return fail(409, `This account is ${account.onboardingStatus}; forms can no longer be signed.`);
+    }
+    if (typeof input.formType !== 'string' || !(input.formType in FORM_TEMPLATES)) {
+      return fail(400, 'Unknown form type.');
+    }
+    const template = FORM_TEMPLATES[input.formType as FormType];
+
+    const accSwimmers = await db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, account.id));
+    let swimmer: (typeof accSwimmers)[number] | null = null;
+    if (template.scope === 'swimmer') {
+      swimmer = accSwimmers.find((s) => s.id === Number(input.swimmerId)) ?? null;
+      if (!swimmer) return fail(400, 'Choose a swimmer on this account for this form.');
+    } else if (input.swimmerId !== null && input.swimmerId !== undefined) {
+      return fail(400, 'This form belongs to the family account, not a single swimmer.');
+    }
+
+    const signerName = typeof input.signerName === 'string' ? input.signerName.trim() : '';
+    if (signerName.length < 3 || signerName.length > 120) return fail(400, 'Type the signer\'s full name.');
+    const signerRole = typeof input.signerRole === 'string' ? input.signerRole : '';
+    if (!SIGNER_ROLES.has(signerRole)) return fail(400, 'Choose who is signing.');
+
+    // Minors are signed for by a parent/guardian; adults sign for themselves.
+    const minors = (swimmer ? [swimmer] : accSwimmers).filter((s) => {
+      const a = ageOn(s.dob);
+      return a !== null && a < 18;
+    });
+    if (signerRole === 'adult_swimmer' && minors.length > 0) {
+      return fail(400, 'A swimmer under 18 must be signed for by a parent or legal guardian.');
+    }
+    if (swimmer && minors.length === 0 && signerRole !== 'adult_swimmer') {
+      return fail(400, 'A swimmer aged 18 or over signs their own form.');
+    }
+
+    // Keep only known, visible fields (no arbitrary keys stored), trimmed and length-limited.
+    const raw = (input.data && typeof input.data === 'object' ? input.data : {}) as Record<string, unknown>;
+    const clean: Record<string, unknown> = {};
+    for (const section of template.sections) {
+      for (const f of section.fields) {
+        if (f.type === 'statement' || !isVisible(f, raw)) continue;
+        const v = raw[f.key];
+        if (v !== undefined && v !== null) clean[f.key] = String(v).trim().slice(0, 2000);
+      }
+    }
+    clean['__ack'] = Array.isArray(raw['__ack']) ? (raw['__ack'] as unknown[]).map((x) => x === true) : [];
+    const problems = validateFormData(template, clean);
+    if (problems.length > 0) return fail(400, problems[0]!);
+
+    const sig = input.signatureImage;
+    if (
+      typeof sig !== 'string' ||
+      !/^data:image\/png;base64,[A-Za-z0-9+/=]+$/.test(sig) ||
+      sig.length < 1500 ||
+      sig.length > 400_000
+    ) {
+      return fail(400, 'A drawn signature is required.');
+    }
+    const inputType = typeof input.signatureInputType === 'string' && SIGN_INPUT_TYPES.has(input.signatureInputType)
+      ? input.signatureInputType
+      : 'unknown';
+    if (input.capture.method === 'assisted' && !input.capture.presenceConfirmed) {
+      return fail(400, 'Confirm that the signer was present and signed on this device.');
+    }
+
+    const contentHash = createHash('sha256')
+      .update(
+        canonicalJson({
+          formType: template.type,
+          version: template.version,
+          accountId: account.id,
+          swimmerId: swimmer?.id ?? null,
+          data: clean,
+          signerName,
+          signerRole,
+          signature: createHash('sha256').update(sig).digest('hex'),
+        }),
+      )
+      .digest('hex');
+
+    const saved = await db.transaction(async (tx) => {
+      await tx
+        .update(crmSignedForms)
+        .set({ status: 'superseded' })
+        .where(
+          and(
+            eq(crmSignedForms.accountId, account.id),
+            eq(crmSignedForms.formType, template.type),
+            eq(crmSignedForms.status, 'signed'),
+            swimmer ? eq(crmSignedForms.swimmerId, swimmer.id) : isNull(crmSignedForms.swimmerId),
+          ),
+        );
+      const inserted = await tx
+        .insert(crmSignedForms)
+        .values({
+          accountId: account.id,
+          swimmerId: swimmer?.id ?? null,
+          formType: template.type,
+          templateVersion: template.version,
+          status: 'signed',
+          formDataJson: clean,
+          signerName,
+          signerRole,
+          signatureImage: sig,
+          signatureInputType: inputType,
+          contentHash,
+          captureMethod: input.capture.method,
+          assistedByUid: input.capture.method === 'assisted' ? input.capture.uid : '',
+          assistedByEmail: input.capture.method === 'assisted' ? input.capture.email : '',
+          presenceConfirmed: input.capture.presenceConfirmed,
+        })
+        .returning();
+
+      // Keep the restricted medical record in step with the signed medical form.
+      if (template.type === 'medical' && swimmer) {
+        const yesLabels = template.sections[0]!.fields
+          .filter((f) => f.type === 'yesno' && clean[f.key] === 'Yes')
+          .map((f) => f.label);
+        const allergies =
+          clean['hasAllergies'] === 'Yes'
+            ? [clean['allergyFood'], clean['allergyMedication'], clean['allergyOther']].filter(Boolean).join('; ') || 'Reported (see signed form)'
+            : 'None reported';
+        const medRow = {
+          allergies,
+          conditions: yesLabels.length ? yesLabels.join('; ') : 'None reported',
+          medications: clean['onMedication'] === 'Yes' ? String(clean['medName'] ?? 'Reported') : 'None',
+          doctorName: '',
+          doctorPhone: '',
+          notes: String(clean['emInstructions'] ?? ''),
+          updatedAt: new Date(),
+        };
+        const existing = await tx.select().from(crmSwimmerMedicalInfo).where(eq(crmSwimmerMedicalInfo.swimmerId, swimmer.id));
+        if (existing[0]) {
+          await tx.update(crmSwimmerMedicalInfo).set({ ...medRow, doctorName: existing[0].doctorName, doctorPhone: existing[0].doctorPhone }).where(eq(crmSwimmerMedicalInfo.swimmerId, swimmer.id));
+        } else {
+          await tx.insert(crmSwimmerMedicalInfo).values({ swimmerId: swimmer.id, ...medRow });
+        }
+      }
+
+      await tx.insert(opsAuditLogs).values({
+        actorUid: input.capture.uid,
+        actorEmail: input.capture.email,
+        action: input.capture.method === 'assisted' ? 'FORM_SIGNED_ASSISTED' : 'FORM_SIGNED',
+        targetType: 'crm_signed_forms',
+        targetId: String(inserted[0]!.id),
+        details: `${template.title} v${template.version} for account ${account.accountCode}${swimmer ? ` / swimmer ${swimmer.id}` : ''}; signer ${signerName} (${signerRole}); input ${inputType}; hash ${contentHash.slice(0, 16)}`,
+      });
+      return inserted[0]!;
+    });
+    return { form: saved };
+  }
+
+  async function ownAccount(uid: string) {
+    const ctx = await getUserContext(uid);
+    if (!ctx) return null;
+    const acc = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id)))[0];
+    return acc ? { ctx, account: acc } : null;
+  }
+
+  // ---- Parent: list, sign, view ----
+  app.get('/api/parent/forms', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      const data = await loadFormsContext(own.account.id);
+      res.json({
+        account: { id: data!.account.id, accountCode: data!.account.accountCode, guardianName: data!.account.guardianName, guardianPhone: data!.account.guardianPhone, guardianEmail: data!.account.guardianEmail, emergencyContactName: data!.account.emergencyContactName, emergencyContactPhone: data!.account.emergencyContactPhone, onboardingStatus: data!.account.onboardingStatus },
+        swimmers: data!.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
+        required: data!.required,
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load your documents.', err);
+    }
+  });
+
+  app.post('/api/parent/forms/sign', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      const b = req.body as Record<string, unknown>;
+      const result = await signForm({
+        account: own.account,
+        formType: b['formType'],
+        swimmerId: b['swimmerId'] ?? null,
+        data: b['data'],
+        signerName: b['signerName'],
+        signerRole: b['signerRole'],
+        signatureImage: b['signatureImage'],
+        signatureInputType: b['signatureInputType'],
+        capture: { method: 'self', uid: req.user!.uid, email: own.ctx.user.email, presenceConfirmed: true },
+      });
+      if ('error' in result) return sendSafeError(res, result.error.status, result.error.message);
+      res.json({ ok: true, formId: result.form.id, contentHash: result.form.contentHash });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to save the signed form.', err);
+    }
+  });
+
+  app.get('/api/parent/forms/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      const form = (await db.select().from(crmSignedForms).where(eq(crmSignedForms.id, Number(req.params['id']))))[0];
+      if (!form || form.accountId !== own.account.id) return sendSafeError(res, 404, 'Form not found.');
+      const swimmer = form.swimmerId ? (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, form.swimmerId)))[0] : null;
+      res.json({ form, swimmer: swimmer ? { id: swimmer.id, firstName: swimmer.firstName, lastName: swimmer.lastName, dob: swimmer.dob } : null, account: { accountCode: own.account.accountCode } });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load the form.', err);
+    }
+  });
+
+  // ---- Admin: view a family's documents ----
+  app.get('/api/admin/forms/:accountId', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:clients');
+      if (!ctx) return;
+      const data = await loadFormsContext(Number(req.params['accountId']));
+      if (!data || !branchAllowed(ctx, data.account.branchId)) return sendSafeError(res, 404, 'Account not found.');
+      res.json({
+        account: data.account,
+        swimmers: data.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
+        required: data.required,
+        missing: missingFormLabels(data),
+        canViewMedical: roleHasCapability(ctx.active.role, 'admin:medical_view'),
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load the family\'s documents.', err);
+    }
+  });
+
+  app.get('/api/admin/forms/view/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:clients');
+      if (!ctx) return;
+      const form = (await db.select().from(crmSignedForms).where(eq(crmSignedForms.id, Number(req.params['id']))))[0];
+      const account = form ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, form.accountId)))[0] : undefined;
+      if (!form || !account || !branchAllowed(ctx, account.branchId)) return sendSafeError(res, 404, 'Form not found.');
+      if (form.formType === 'medical') {
+        if (!roleHasCapability(ctx.active.role, 'admin:medical_view')) {
+          return sendSafeError(res, 403, 'Your role cannot view medical forms.');
+        }
+        await db.insert(opsAuditLogs).values({
+          actorUid: req.user!.uid,
+          actorEmail: ctx.user.email,
+          action: 'VIEW_SIGNED_MEDICAL_FORM',
+          targetType: 'crm_signed_forms',
+          targetId: String(form.id),
+          details: `Viewed signed medical form for account ${account.accountCode} as ${ctx.active.role}`,
+        });
+      }
+      const swimmer = form.swimmerId ? (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, form.swimmerId)))[0] : null;
+      res.json({ form, swimmer: swimmer ? { id: swimmer.id, firstName: swimmer.firstName, lastName: swimmer.lastName, dob: swimmer.dob } : null, account: { accountCode: account.accountCode } });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load the form.', err);
+    }
+  });
+
+  // ---- Admin-assisted onboarding ----
+  async function assistedAccount(req: AuthRequest, res: Response, accountId: number) {
+    const ctx = await requirePrivilegedStaff(req, res, 'admin:assisted_onboard');
+    if (!ctx) return null;
+    const account = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
+    if (!account || !branchAllowed(ctx, account.branchId)) {
+      sendSafeError(res, 404, 'Account not found.');
+      return null;
+    }
+    // Staff may only edit accounts that were opened as assisted onboardings, and only before review.
+    if (!account.assistedByEmail) {
+      sendSafeError(res, 403, 'Only accounts opened through assisted onboarding can be completed by staff.');
+      return null;
+    }
+    if (!['draft', 'info_requested'].includes(account.onboardingStatus)) {
+      sendSafeError(res, 409, `This account is "${account.onboardingStatus}" and can no longer be edited here.`);
+      return null;
+    }
+    return { ctx, account };
+  }
+
+  app.post('/api/admin/assisted/accounts', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:assisted_onboard');
+      if (!ctx) return;
+      const b = req.body as Record<string, unknown>;
+      const guardianName = String(b['guardianName'] ?? '').trim();
+      const guardianPhone = String(b['guardianPhone'] ?? '').trim();
+      const guardianEmail = String(b['guardianEmail'] ?? '').trim().toLowerCase();
+      if (guardianName.length < 3 || guardianPhone.length < 7 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(guardianEmail)) {
+        return sendSafeError(res, 400, 'Guardian name, phone and a valid email are required.');
+      }
+      const branchId = (await resolveValidBranchId(b['branchId'], false)) ?? 1;
+      if (!branchAllowed(ctx, branchId)) return sendSafeError(res, 403, 'You cannot open accounts at that branch.');
+
+      const existingUser = (await db.select().from(users).where(eq(users.email, guardianEmail)))[0];
+      if (existingUser) {
+        const has = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, existingUser.id)))[0];
+        if (has) return sendSafeError(res, 409, `This email already has account ${has.accountCode}. Open it instead.`);
+      }
+      // A placeholder user is created now and claimed automatically when the parent later
+      // signs in with this verified email address.
+      const owner =
+        existingUser ??
+        (await db.insert(users).values({ uid: `pending:${guardianEmail}`, email: guardianEmail, displayName: guardianName }).returning())[0]!;
+      const programmeId = Number(b['preferredProgrammeId']) || null;
+      const packageId = Number(b['preferredPackageId']) || null;
+      const inserted = await db
+        .insert(crmAccounts)
+        .values({
+          ownerUserId: owner.id,
+          branchId,
+          accountCode: `OA-${Math.floor(1200 + Math.random() * 8700)}`,
+          guardianName,
+          guardianPhone,
+          guardianEmail,
+          whatsappNumber: String(b['whatsappNumber'] ?? guardianPhone).trim() || guardianPhone,
+          emergencyContactName: '',
+          emergencyContactPhone: '',
+          onboardingStatus: 'draft',
+          preferredProgrammeId: programmeId,
+          preferredPackageId: packageId,
+          assistedByEmail: ctx.user.email,
+        })
+        .returning();
+      await db.insert(commsPreferences).values({ accountId: inserted[0]!.id, preferredChannel: 'whatsapp' });
+      await db.insert(opsAuditLogs).values({
+        actorUid: req.user!.uid,
+        actorEmail: ctx.user.email,
+        action: 'ASSISTED_ACCOUNT_OPENED',
+        targetType: 'crm_accounts',
+        targetId: String(inserted[0]!.id),
+        details: `Opened assisted onboarding for ${guardianEmail} at branch ${branchId}`,
+      });
+      res.json({ account: inserted[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to open the assisted account.', err);
+    }
+  });
+
+  app.post('/api/admin/assisted/accounts/:id/swimmers', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const found = await assistedAccount(req, res, Number(req.params['id']));
+      if (!found) return;
+      const b = req.body as Record<string, unknown>;
+      const firstName = String(b['firstName'] ?? '').trim();
+      const lastName = String(b['lastName'] ?? '').trim();
+      const dob = String(b['dob'] ?? '').trim();
+      const age = ageOn(dob);
+      if (!firstName || !lastName || age === null || age < 1 || age > 100) {
+        return sendSafeError(res, 400, 'Swimmer first name, last name and a valid date of birth are required.');
+      }
+      const existing = await db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, found.account.id));
+      if (existing.length >= 10) return sendSafeError(res, 400, 'An account can hold up to 10 swimmers.');
+      if (existing.some((s) => s.firstName.toLowerCase() === firstName.toLowerCase() && s.dob === dob)) {
+        return sendSafeError(res, 409, 'This swimmer is already on the account.');
+      }
+      const inserted = await db
+        .insert(crmSwimmers)
+        .values({ accountId: found.account.id, firstName, lastName, dob, gender: String(b['gender'] ?? '').trim(), swimCloudUrl: String(b['swimCloudUrl'] ?? '').trim(), enrolmentStatus: 'pending' })
+        .returning();
+      await db.insert(opsAuditLogs).values({
+        actorUid: req.user!.uid,
+        actorEmail: found.ctx.user.email,
+        action: 'ASSISTED_SWIMMER_ADDED',
+        targetType: 'crm_swimmers',
+        targetId: String(inserted[0]!.id),
+        details: `Added swimmer to assisted account ${found.account.accountCode}`,
+      });
+      res.json({ swimmer: inserted[0] });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to add the swimmer.', err);
+    }
+  });
+
+  app.post('/api/admin/assisted/forms/sign', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const b = req.body as Record<string, unknown>;
+      const found = await assistedAccount(req, res, Number(b['accountId']));
+      if (!found) return;
+      const result = await signForm({
+        account: found.account,
+        formType: b['formType'],
+        swimmerId: b['swimmerId'] ?? null,
+        data: b['data'],
+        signerName: b['signerName'],
+        signerRole: b['signerRole'],
+        signatureImage: b['signatureImage'],
+        signatureInputType: b['signatureInputType'],
+        capture: { method: 'assisted', uid: req.user!.uid, email: found.ctx.user.email, presenceConfirmed: b['presenceConfirmed'] === true },
+      });
+      if ('error' in result) return sendSafeError(res, result.error.status, result.error.message);
+      res.json({ ok: true, formId: result.form.id, contentHash: result.form.contentHash });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to save the signed form.', err);
+    }
+  });
+
+  app.post('/api/admin/assisted/accounts/:id/submit', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const found = await assistedAccount(req, res, Number(req.params['id']));
+      if (!found) return;
+      const data = await loadFormsContext(found.account.id);
+      if (!data || data.swimmers.length === 0) {
+        return sendSafeError(res, 400, 'Add at least one swimmer before submitting.');
+      }
+      const missing = missingFormLabels(data);
+      if (missing.length > 0) {
+        return sendSafeError(res, 409, `Signed documents are still missing: ${missing.join('; ')}.`);
+      }
+      const reg = (await db.select().from(crmSignedForms).where(and(eq(crmSignedForms.accountId, found.account.id), eq(crmSignedForms.formType, 'registration'), eq(crmSignedForms.status, 'signed'))))[0]!;
+      const rd = reg.formDataJson;
+      await db
+        .update(crmAccounts)
+        .set({
+          onboardingStatus: 'pending_approval',
+          submittedAt: new Date(),
+          emergencyContactName: String(rd['ecName'] ?? ''),
+          emergencyContactPhone: String(rd['ecPhone'] ?? ''),
+        })
+        .where(eq(crmAccounts.id, found.account.id));
+      await db.insert(crmConsents).values({
+        accountId: found.account.id,
+        safeguardingAccepted: true,
+        dataPrivacyAccepted: true,
+        photoMediaOptIn: false,
+        signedByName: reg.signerName,
+      });
+      await db.insert(opsAuditLogs).values({
+        actorUid: req.user!.uid,
+        actorEmail: found.ctx.user.email,
+        action: 'ASSISTED_ACCOUNT_SUBMITTED',
+        targetType: 'crm_accounts',
+        targetId: String(found.account.id),
+        details: `Submitted assisted onboarding for approval; all ${data.required.length} required documents signed`,
+      });
+      res.json({ ok: true, onboardingStatus: 'pending_approval' });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to submit the assisted onboarding.', err);
     }
   });
 

@@ -32,6 +32,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   parent: ['parent:read', 'parent:write', 'shop:order', 'events:register'],
   coach: ['coach:read', 'coach:attendance', 'coach:assess'],
   branch_finance_admin: [
+    'admin:assisted_onboard',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -47,6 +48,8 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   general_manager: [
+    'admin:account_approve',
+    'admin:assisted_onboard',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -63,6 +66,8 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   ],
   owner: [
     'owner:dashboard',
+    'admin:account_approve',
+    'admin:assisted_onboard',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -89,6 +94,8 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'coach:read',
     'coach:attendance',
     'coach:assess',
+    'admin:account_approve',
+    'admin:assisted_onboard',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -107,7 +114,9 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   ],
 };
 
-const SUPERADMIN_EMAIL = (process.env['SUPERADMIN_EMAIL'] || 'cyrilkibet19@gmail.com').toLowerCase();
+// No hardcoded default: the superadmin address must be supplied via environment config.
+const SUPERADMIN_EMAIL = (process.env['SUPERADMIN_EMAIL'] ?? '').trim().toLowerCase();
+const SEED_DEMO_DATA = process.env['NODE_ENV'] !== 'production' || process.env['SEED_DEMO_DATA'] === 'true';
 
 let seedPromise: Promise<void> | null = null;
 
@@ -297,6 +306,10 @@ async function runSeed(): Promise<void> {
   const grpTadpoles = groups[0]!;
   const grpRigel = groups[1]!;
   const grpSenior = groups[2]!;
+
+  // Production safety: only reference data is seeded. Demo households, invoices and payments load
+  // only outside production or with SEED_DEMO_DATA=true.
+  if (!SEED_DEMO_DATA) return;
 
   // 5. Demo System Users
   const systemUsers = await db
@@ -1008,7 +1021,12 @@ async function runSeed(): Promise<void> {
   });
 }
 
-export async function bootstrapUserAccount(uid: string, email: string, displayName: string) {
+export async function bootstrapUserAccount(
+  uid: string,
+  email: string,
+  displayName: string,
+  emailVerified = false,
+) {
   await ensureSeeded();
 
   const normalizedEmail = email.trim().toLowerCase();
@@ -1017,6 +1035,9 @@ export async function bootstrapUserAccount(uid: string, email: string, displayNa
   // Claim pre-delegated user row if Superadmin delegated a role to this email before first sign-in
   const pendingUid = `pending:${normalizedEmail}`;
   const pendingRows = await db.select().from(users).where(eq(users.uid, pendingUid));
+  if (pendingRows[0] && !emailVerified) {
+    throw new Error('EMAIL_NOT_VERIFIED');
+  }
   if (pendingRows[0]) {
     await db
       .update(users)
@@ -1041,7 +1062,8 @@ export async function bootstrapUserAccount(uid: string, email: string, displayNa
 
   const branches = await db.select().from(coreBranches);
   const karen = branches[0]!;
-  const isDefaultSuperadmin = normalizedEmail === SUPERADMIN_EMAIL;
+  const isDefaultSuperadmin =
+    emailVerified && SUPERADMIN_EMAIL !== '' && normalizedEmail === SUPERADMIN_EMAIL;
 
   if (existingMemberships.length === 0) {
     const initialRole = isDefaultSuperadmin ? 'superadmin' : 'parent';
@@ -1062,47 +1084,29 @@ export async function bootstrapUserAccount(uid: string, email: string, displayNa
       .from(crmAccounts)
       .where(eq(crmAccounts.ownerUserId, user.id));
 
-    if (ownedAccounts.length === 0) {
-      // Attach the sample Njoroge household account if it's still on seed-parent-njoroge OR create a fresh account
-      const njorogeAcc = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.accountCode, 'OA-1042'));
-
-      if (njorogeAcc[0]) {
-        const seedUser = await db
-          .select()
-          .from(users)
-          .where(eq(users.uid, 'seed-parent-njoroge'));
-        if (seedUser[0] && njorogeAcc[0].ownerUserId === seedUser[0].id) {
-          await db
-            .update(crmAccounts)
-            .set({ ownerUserId: user.id, guardianEmail: email })
-            .where(eq(crmAccounts.id, njorogeAcc[0].id));
-        } else {
-          const code = `OA-${1100 + user.id}`;
-          const newAcc = await db
-            .insert(crmAccounts)
-            .values({
-              ownerUserId: user.id,
-              branchId: karen.id,
-              accountCode: code,
-              guardianName: displayName || email.split('@')[0] || 'Parent Guardian',
-              guardianPhone: '+254 700 000 000',
-              guardianEmail: email,
-              whatsappNumber: '+254 700 000 000',
-              emergencyContactName: 'Emergency Contact',
-              emergencyContactPhone: '+254 711 000 000',
-              onboardingStatus: 'draft',
-              otpVerified: false,
-            })
-            .returning();
-          await db.insert(commsPreferences).values({
-            accountId: newAcc[0]!.id,
-            preferredChannel: 'whatsapp',
-          });
-        }
-      }
+    if (ownedAccounts.length === 0 && initialRole === 'parent') {
+      // Every new parent gets a fresh, empty household account. Never attach existing or sample data.
+      const code = `OA-${1100 + user.id}`;
+      const newAcc = await db
+        .insert(crmAccounts)
+        .values({
+          ownerUserId: user.id,
+          branchId: karen.id,
+          accountCode: code,
+          guardianName: displayName || email.split('@')[0] || 'Parent Guardian',
+          guardianPhone: '',
+          guardianEmail: email,
+          whatsappNumber: '',
+          emergencyContactName: '',
+          emergencyContactPhone: '',
+          onboardingStatus: 'draft',
+          otpVerified: false,
+        })
+        .returning();
+      await db.insert(commsPreferences).values({
+        accountId: newAcc[0]!.id,
+        preferredChannel: 'whatsapp',
+      });
     }
   } else if (
     isDefaultSuperadmin &&
