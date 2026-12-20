@@ -5,6 +5,7 @@ import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest, ProductVisual } from '../components/BrandMark';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
+import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
 interface PublicCatalog {
   branches: Array<{
@@ -189,17 +190,55 @@ export default function PublicLanding() {
         </div>
       </section>
 
-      {/* Programmes */}
+      {/* Squad Structure & Development Pathway */}
       <section id="programmes" className="max-w-7xl mx-auto w-full px-6 py-16">
         <div className="max-w-2xl">
-          <h2 className="font-display text-3xl font-bold text-[#0B1F3A] tracking-tight">
-            Progressive Aquatic Pathways
+          <div className="text-xs font-semibold tracking-wider text-[#0284C7]">THE ORION PATHWAY</div>
+          <h2 className="mt-1 font-display text-3xl font-bold text-[#0B1F3A] tracking-tight">
+            Three squads. One journey.
           </h2>
-          <p className="mt-2 text-sm text-slate-600">
-            Swimmers are matched to lane groups by skill assessment rather than age alone, with a
-            minimum commitment of three coached sessions weekly.
-          </p>
+          <p className="mt-2 text-sm text-slate-600 leading-relaxed">{PATHWAY_PHILOSOPHY}</p>
         </div>
+
+        <ol className="relative mt-10 grid gap-6 lg:grid-cols-3">
+          <div
+            aria-hidden
+            className="pointer-events-none absolute left-0 right-0 top-[19px] hidden h-px bg-gradient-to-r from-transparent via-[#0284C7]/40 to-transparent lg:block"
+          />
+          {PATHWAY_SQUADS.map((sq) => (
+            <li
+              key={sq.key}
+              className="relative rounded-2xl border border-slate-200 bg-white p-6 pt-8 shadow-sm"
+            >
+              <span className="absolute -top-3 left-6 inline-flex h-10 items-center gap-2 rounded-full bg-[#00010c] px-4 font-mono-num text-xs font-bold text-cyan-300 ring-4 ring-white">
+                <span aria-hidden>&#10022;</span> {sq.step}
+              </span>
+              <div className="text-xs font-semibold tracking-wider text-[#0284C7]">
+                {sq.tag.toUpperCase()}
+              </div>
+              <h3 className="mt-1 font-display text-2xl font-bold text-[#0B1F3A]">{sq.name}</h3>
+              <p className="mt-3 text-sm leading-relaxed text-slate-700">{sq.focus}.</p>
+              <p className="mt-2 text-sm text-slate-500">{sq.summary}</p>
+              {sq.levels && (
+                <div className="mt-4 flex flex-wrap gap-2">
+                  {sq.levels.map((l) => (
+                    <span
+                      key={l}
+                      className="rounded-full border border-[#0284C7]/30 bg-sky-50 px-3 py-1 text-xs font-semibold text-[#0B1F3A]"
+                    >
+                      {l}
+                    </span>
+                  ))}
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+
+        <h3 className="mt-14 font-display text-xl font-bold text-[#0B1F3A]">Where to join</h3>
+        <p className="mt-1 text-sm text-slate-600">
+          Swimmers are placed by assessment rather than age alone. Fees and ages shown per branch.
+        </p>
 
         <div className="mt-8">
           <TrainingScheduleCard />
@@ -214,13 +253,14 @@ export default function PublicLanding() {
               <div>
                 <div className="flex items-center justify-between gap-4 text-xs text-slate-500">
                   <span>
-                    0{idx + 1}. {prog.level} · {prog.ageRange}
+                    {squadForProgramme(prog.name)?.tag ?? `0${idx + 1}`} · {prog.level} · {prog.ageRange}
                   </span>
                   <span className="font-mono-num font-semibold text-[#0284C7]">
                     KES {prog.monthlyFeeKes.toLocaleString()}/mo
                   </span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A]">{prog.name}</h3>
+                <p className="mt-0.5 text-xs font-medium text-slate-500">{catalog?.branches.find((b) => b.id === prog.branchId)?.name}</p>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">{prog.description}</p>
               </div>
               <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
