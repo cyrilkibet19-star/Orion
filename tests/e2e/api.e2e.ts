@@ -351,6 +351,126 @@ async function main() {
     assert.deepEqual(tiers, [3600, 7200, 10800, 14400, 18000]);
   });
 
+  // ------------------------------------------------------------------ admin configuration
+  const gm = await mkStaff('gm1', 'general_manager', null);
+  await t('configuration needs the right role; client host cannot reach it', async () => {
+    const tiers = [{ sessionsPerWeek: 1, monthlyFeeKes: 4000 }];
+    assert.equal((await call(coachK, 'PUT', '/api/admin/config/fees', { tiers })).status, 403);
+    assert.equal((await call(adminK, 'PUT', '/api/admin/config/fees', { tiers })).status, 403);
+    assert.equal((await call(p1.who, 'PUT', '/api/admin/config/fees', { tiers })).status, 403);
+    assert.equal((await call(owner1, 'GET', '/api/admin/config', undefined, CLIENT_HOST)).status, 404);
+    const cfg = await call(adminK, 'GET', '/api/admin/config');
+    assert.equal(cfg.status, 200);
+    assert.equal(cfg.json.can.pricing, false);
+    assert.equal(cfg.json.can.poolCharges, true);
+  });
+  await t('fee tiers: validated, applied to every programme, audited, used by billing', async () => {
+    for (const bad of [
+      [{ sessionsPerWeek: 1, monthlyFeeKes: 0 }],
+      [{ sessionsPerWeek: 8, monthlyFeeKes: 5000 }],
+      [{ sessionsPerWeek: 1, monthlyFeeKes: 5000 }, { sessionsPerWeek: 1, monthlyFeeKes: 6000 }],
+      [{ sessionsPerWeek: 1, monthlyFeeKes: 12.5 }],
+      [],
+    ]) assert.equal((await call(owner1, 'PUT', '/api/admin/config/fees', { tiers: bad })).status, 400);
+    const ok = await call(gm, 'PUT', '/api/admin/config/fees', { tiers: [
+      { sessionsPerWeek: 1, monthlyFeeKes: 4000 }, { sessionsPerWeek: 2, monthlyFeeKes: 7600 }, { sessionsPerWeek: 3, monthlyFeeKes: 11000 },
+    ] });
+    assert.equal(ok.status, 200, JSON.stringify(ok.json));
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    const prices = [...new Set(cat.json.packages.map((x: any) => x.priceKes))].sort((a: any, b: any) => a - b);
+    assert.deepEqual(prices, [4000, 7600, 11000]);
+    const progCount = (await db.query('select count(*)::int c from academy_programmes')).rows[0].c;
+    assert.equal(cat.json.packages.length, progCount * 3, 'every programme gets every tier');
+    const run = await call(owner1, 'POST', '/api/admin/finance/runs', { action: 'generate_drafts', billingMonth: '2027-02' });
+    assert.equal(run.status, 200);
+    const inv = (await db.query("select amount_kes from billing_invoices where account_id=$1 and billing_month='2027-02'", [p1.acc])).rows[0];
+    assert.equal(inv.amount_kes, 2 * 7600);
+    const aud = (await db.query("select count(*)::int c from ops_audit_logs where action='FEE_TIERS_UPDATED'")).rows[0].c;
+    assert.ok(aud >= 1);
+  });
+  await t('recommended sessions per week is configurable and public', async () => {
+    assert.equal((await call(adminK, 'PUT', '/api/admin/config/settings', { recommendedSessionsPerWeek: 4 })).status, 403);
+    assert.equal((await call(owner1, 'PUT', '/api/admin/config/settings', { recommendedSessionsPerWeek: 0 })).status, 400);
+    assert.equal((await call(owner1, 'PUT', '/api/admin/config/settings', { recommendedSessionsPerWeek: 4 })).status, 200);
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.equal(cat.json.settings.recommendedSessionsPerWeek, 4);
+    await call(owner1, 'PUT', '/api/admin/config/settings', { recommendedSessionsPerWeek: 3 });
+  });
+  await t('venues: only org-wide admins add/deactivate; new venue gets squads, fees; inactive venues disappear', async () => {
+    const body = { code: 'NGONG', name: 'Ngong Road', location: 'Ngong Rd, Nairobi', poolSpec: '25m, 6 lanes' };
+    assert.equal((await call(adminK, 'POST', '/api/admin/config/venues', body)).status, 403);
+    assert.equal((await call(owner1, 'POST', '/api/admin/config/venues', { ...body, code: 'x' })).status, 400);
+    const made = await call(owner1, 'POST', '/api/admin/config/venues', body);
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    assert.equal((await call(owner1, 'POST', '/api/admin/config/venues', body)).status, 409);
+    const vid = made.json.venue.id;
+    const progs = (await db.query('select id from academy_programmes where branch_id=$1', [vid])).rows;
+    assert.equal(progs.length, 3, 'three standard squads');
+    const pk = (await db.query('select count(*)::int c from academy_packages where programme_id=$1 and active', [progs[0].id])).rows[0].c;
+    assert.equal(pk, 3, 'current fee tiers copied');
+    let cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(cat.json.branches.some((b: any) => b.code === 'NGONG'));
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/config/venues/${vid}`, { active: false })).status, 200);
+    cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(!cat.json.branches.some((b: any) => b.code === 'NGONG'));
+    assert.ok(!cat.json.programmes.some((p: any) => p.branchId === vid));
+    const slot = await call(owner1, 'POST', '/api/staff/slots', { branchId: vid, programmeId: progs[0].id, title: 'x', dayOfWeek: 2, startTime: '16:00', endTime: '17:00', laneFrom: 1, laneTo: 1, capacity: 5, effectiveFrom: addDays(today, 1) });
+    assert.equal(slot.status, 400);
+  });
+  await t('pool charges: venue admin manages own venue only; shown publicly; audited', async () => {
+    const mk = (branchId: number) => call(adminK, 'POST', '/api/admin/config/pool-charges', { branchId, name: 'Pool entry', amountKes: 500, basis: 'per_session', note: 'Pay at gate' });
+    assert.equal((await mk(rongai)).status, 403);
+    assert.equal((await call(coachK, 'POST', '/api/admin/config/pool-charges', { branchId: karen, name: 'x', amountKes: 1, basis: 'once' })).status, 403);
+    assert.equal((await call(adminK, 'POST', '/api/admin/config/pool-charges', { branchId: karen, name: 'Pool entry', amountKes: -5, basis: 'per_session' })).status, 400);
+    assert.equal((await call(adminK, 'POST', '/api/admin/config/pool-charges', { branchId: karen, name: 'Pool entry', amountKes: 5, basis: 'weekly' })).status, 400);
+    const made = await mk(karen);
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    const id = made.json.charge.id;
+    const other = await call(owner1, 'POST', '/api/admin/config/pool-charges', { branchId: rongai, name: 'Lane hire', amountKes: 1200, basis: 'per_month' });
+    assert.equal((await call(adminK, 'PATCH', `/api/admin/config/pool-charges/${other.json.charge.id}`, { amountKes: 1 })).status, 404);
+    assert.equal((await call(adminK, 'PATCH', `/api/admin/config/pool-charges/${id}`, { amountKes: 600 })).status, 200);
+    const mine = await call(adminK, 'GET', '/api/admin/config');
+    assert.ok(mine.json.poolCharges.every((c: any) => c.branchId === karen));
+    let cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.equal(cat.json.poolCharges.find((c: any) => c.id === id).amountKes, 600);
+    await call(adminK, 'PATCH', `/api/admin/config/pool-charges/${id}`, { active: false });
+    cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(!cat.json.poolCharges.some((c: any) => c.id === id));
+    const aud = (await db.query("select count(*)::int c from ops_audit_logs where action in ('POOL_CHARGE_CREATED','POOL_CHARGE_UPDATED')")).rows[0].c;
+    assert.ok(aud >= 4);
+    // pool charges never touch receivables
+    const inv = (await db.query("select count(*)::int c from billing_invoices where description ilike '%Pool entry%'")).rows[0].c;
+    assert.equal(inv, 0);
+  });
+  await t('products: add, price, stock, remove; removed products cannot be bought', async () => {
+    const prod = { sku: 'cap-test', name: 'Test Cap', category: 'Accessories', description: 'Silicone cap', priceKes: 900, imageUrl: '/assets/x.png', sizes: ['One size'] };
+    assert.equal((await call(adminK, 'POST', '/api/admin/shop/products', prod)).status, 403);
+    assert.equal((await call(owner1, 'POST', '/api/admin/shop/products', { ...prod, imageUrl: 'javascript:alert(1)' })).status, 400);
+    assert.equal((await call(owner1, 'POST', '/api/admin/shop/products', { ...prod, priceKes: -1 })).status, 400);
+    const made = await call(owner1, 'POST', '/api/admin/shop/products', prod);
+    assert.equal(made.status, 201, JSON.stringify(made.json));
+    assert.equal(made.json.product.sku, 'CAP-TEST');
+    assert.equal((await call(owner1, 'POST', '/api/admin/shop/products', prod)).status, 409);
+    const id = made.json.product.id;
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/shop/products/${id}`, { priceKes: 1000 })).status, 200);
+    // stock: venue admin only at own venue
+    assert.equal((await call(adminK, 'PUT', `/api/admin/shop/products/${id}/stock`, { size: 'One size', branchId: rongai, qty: 5 })).status, 403);
+    assert.equal((await call(adminK, 'PUT', `/api/admin/shop/products/${id}/stock`, { size: 'One size', branchId: karen, qty: 5 })).status, 200);
+    assert.equal((await call(adminK, 'PUT', `/api/admin/shop/products/${id}/stock`, { size: 'Huge', branchId: karen, qty: 5 })).status, 400);
+    let cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.equal(cat.json.products.find((x: any) => x.id === id).priceKes, 1000);
+    const buy = () => call(p1.who, 'POST', '/api/parent/shop/checkout', { branchId: karen, items: [{ productId: id, size: 'One size', swimmerId: p1.ids[0], qty: 1 }] }, CLIENT_HOST);
+    const first = await buy();
+    assert.equal(first.status, 200, JSON.stringify(first.json));
+    assert.equal(first.json.order?.totalKes ?? first.json.totalKes, 1000, 'charged the new price');
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/shop/products/${id}`, { active: false })).status, 200);
+    cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(!cat.json.products.some((x: any) => x.id === id));
+    assert.equal((await buy()).status, 400, 'removed product cannot be bought');
+    const aud = (await db.query("select action from ops_audit_logs where target_type='commerce_products' and target_id=$1", [String(id)])).rows.map((r: any) => r.action);
+    assert.ok(aud.includes('PRODUCT_CREATED') && aud.includes('PRODUCT_REMOVED') && aud.includes('PRODUCT_STOCK_SET'));
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   await db.end();
   process.exit(failed ? 1 : 0);

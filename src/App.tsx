@@ -39,6 +39,7 @@ const SuperadminConsole = lazy(() => import('./pages/admin/SuperadminConsole'));
 const AdminFamilyDocuments = lazy(() => import('./pages/admin/AdminFamilyDocuments'));
 const AdminAssistedOnboarding = lazy(() => import('./pages/admin/AdminAssistedOnboarding'));
 const AdminPaymentSettings = lazy(() => import('./pages/admin/AdminPaymentSettings'));
+const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
 const AdminToday = lazy(() => import('./pages/admin/AdminToday'));
 
 // Shared by coaches and admins
@@ -293,6 +294,7 @@ export default function App() {
               <Route path="/admin/assessments" element={adminPage(<AdminAssessments />)} />
               <Route path="/admin/training" element={adminPage(<AdminTraining />)} />
               <Route path="/admin/finance/payment-settings" element={adminPage(<AdminPaymentSettings />)} />
+              <Route path="/admin/settings" element={adminPage(<AdminSettings />)} />
               <Route path="/admin/finance/runs" element={adminPage(<AdminBillingRuns />)} />
               <Route path="/admin/finance/verify" element={adminPage(<AdminPaymentVerify />)} />
               <Route path="/admin/finance/daraja" element={adminPage(<AdminDaraja />)} />

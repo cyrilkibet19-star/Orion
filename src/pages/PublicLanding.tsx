@@ -5,10 +5,13 @@ import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest, ProductVisual } from '../components/BrandMark';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
-import { FEE_TIERS, SESSION_RATE_KES } from '../shared/fees';
+import { WEEKS_PER_MONTH } from '../shared/fees';
+import { POOL_BASIS_LABEL, type PoolChargeBasis } from '../shared/config';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
 interface PublicCatalog {
+  packages: Array<{ programmeId: number; priceKes: number; sessionsIncluded: number }>;
+  poolCharges: Array<{ id: number; branchId: number; name: string; amountKes: number; basis: string; note: string }>;
   branches: Array<{
     id: number;
     code: string;
@@ -56,6 +59,17 @@ export default function PublicLanding() {
       .then((d) => setCatalog(d))
       .catch(() => {});
   }, []);
+
+  // Fee tiers come from the live packages that admins configure; defaults only until they load.
+  const tiers = (() => {
+    const m = new Map<number, number>();
+    for (const p of catalog?.packages ?? []) {
+      if (p.sessionsIncluded % WEEKS_PER_MONTH === 0) m.set(p.sessionsIncluded / WEEKS_PER_MONTH, p.priceKes);
+    }
+    const list = [...m.entries()].sort((a, b) => a[0] - b[0]).map(([n, fee]) => ({ sessionsPerWeek: n, monthlyFeeKes: fee, label: n === 1 ? '1 session' : `${n} sessions` }));
+    return catalog ? list : [];
+  })();
+  const cheapest = tiers[0]?.monthlyFeeKes;
 
   const handlePortalEnter = async () => {
     if (firebaseUser && session) {
@@ -236,31 +250,31 @@ export default function PublicLanding() {
           ))}
         </ol>
 
-        <div id="fees" className="mt-14 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
-          <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+        {tiers.length > 0 && (
+          <div id="fees" className="mt-14 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
             <div>
               <h3 className="font-display text-xl font-bold text-[#0B1F3A]">Training fees</h3>
               <p className="mt-1 text-sm text-slate-600">
-                One simple rate for every squad: Rubber Ducks, Development I, Development II and
+                One simple set of fees for every squad: Rubber Ducks, Development I, Development II and
                 Constellation. All fees in Kenya Shillings (KES).
               </p>
             </div>
-            <div className="font-mono-num text-sm font-semibold text-[#0284C7]">
-              KES {SESSION_RATE_KES.toLocaleString()} per weekly session
-            </div>
-          </div>
-          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
-            {FEE_TIERS.map((t) => (
-              <div key={t.sessionsPerWeek} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                <div className="text-xs font-semibold text-slate-500">{t.label} / week</div>
-                <div className="mt-1 font-mono-num text-lg font-bold text-[#0B1F3A]">
-                  KES {t.monthlyFeeKes.toLocaleString()}
+            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              {tiers.map((t) => (
+                <div key={t.sessionsPerWeek} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                  <div className="text-xs font-semibold text-slate-500">{t.label} / week</div>
+                  <div className="mt-1 font-mono-num text-lg font-bold text-[#0B1F3A]">
+                    KES {t.monthlyFeeKes.toLocaleString()}
+                  </div>
+                  <div className="text-xs text-slate-500">per month</div>
                 </div>
-                <div className="text-xs text-slate-500">per month</div>
-              </div>
-            ))}
+              ))}
+            </div>
+            <p className="mt-4 text-xs text-slate-500">
+              Pool charges are separate and paid directly to the venue (see Branches below).
+            </p>
           </div>
-        </div>
+        )}
 
         <h3 className="mt-14 font-display text-xl font-bold text-[#0B1F3A]">Where to join</h3>
         <p className="mt-1 text-sm text-slate-600">
@@ -283,7 +297,7 @@ export default function PublicLanding() {
                     {squadForProgramme(prog.name)?.tag ?? `0${idx + 1}`} · {prog.level} · {prog.ageRange}
                   </span>
                   <span className="font-mono-num font-semibold text-[#0284C7]">
-                    from KES {FEE_TIERS[0]!.monthlyFeeKes.toLocaleString()}/mo
+                    {cheapest ? `from KES ${cheapest.toLocaleString()}/mo` : ''}
                   </span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A]">{prog.name}</h3>
@@ -291,7 +305,7 @@ export default function PublicLanding() {
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">{prog.description}</p>
               </div>
               <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                <span>1–5 coached sessions / week</span>
+                <span>{tiers.length > 0 ? `${tiers[0]!.sessionsPerWeek}–${tiers[tiers.length - 1]!.sessionsPerWeek} coached sessions / week` : ''}</span>
                 <button
                   type="button"
                   onClick={handlePortalEnter}
@@ -359,6 +373,19 @@ export default function PublicLanding() {
                       {b.location}
                     </p>
                     <p className="mt-2 text-xs text-slate-600">{b.poolSpec}</p>
+                    {(catalog?.poolCharges ?? []).filter((c) => c.branchId === b.id).length > 0 && (
+                      <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2">
+                        <div className="text-[11px] font-semibold text-slate-500">Pool charges, paid directly to the venue</div>
+                        {(catalog?.poolCharges ?? []).filter((c) => c.branchId === b.id).map((c) => (
+                          <div key={c.id} className="mt-1 flex items-baseline justify-between gap-3 text-xs text-slate-700">
+                            <span>{c.name}{c.note ? <span className="text-slate-400"> · {c.note}</span> : null}</span>
+                            <span className="font-mono-num font-semibold text-[#0B1F3A] whitespace-nowrap">
+                              KES {c.amountKes.toLocaleString()} {POOL_BASIS_LABEL[c.basis as PoolChargeBasis] ?? ''}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                   <span className="font-mono-num text-xs font-semibold text-slate-500">{b.code}</span>
                 </div>

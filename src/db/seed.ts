@@ -41,6 +41,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'calendar:edit',
   ],
   branch_finance_admin: [
+    'config:pool_charges',
     'ops:slots_manage',
     'finance:payment_settings',
     'ops:slots_view',
@@ -63,6 +64,9 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   general_manager: [
+    'config:pricing',
+    'config:pool_charges',
+    'shop:manage_catalog',
     'ops:slots_manage',
     'finance:payment_settings',
     'ops:slots_view',
@@ -86,6 +90,10 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:verify',
   ],
   owner: [
+    'config:venues',
+    'config:pricing',
+    'config:pool_charges',
+    'shop:manage_catalog',
     'ops:slots_manage',
     'finance:payment_settings',
     'finance:payment_approve',
@@ -113,6 +121,10 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   superadmin: [
+    'config:venues',
+    'config:pricing',
+    'config:pool_charges',
+    'shop:manage_catalog',
     'ops:slots_manage',
     'finance:payment_settings',
     'finance:payment_approve',

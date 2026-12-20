@@ -62,6 +62,7 @@ export const academyPackages = pgTable('academy_packages', {
   billingCycle: text('billing_cycle').notNull().default('Monthly'),
   priceKes: integer('price_kes').notNull(),
   sessionsIncluded: integer('sessions_included').notNull().default(8),
+  active: boolean('active').notNull().default(true),
 });
 
 export const trainingGroups = pgTable('training_groups', {
@@ -301,6 +302,7 @@ export const commerceProducts = pgTable('commerce_products', {
   priceKes: integer('price_kes').notNull(),
   imageUrl: text('image_url').notNull(),
   variantsJson: jsonb('variants_json').$type<ProductVariantStock[]>().notNull().default([]),
+  active: boolean('active').notNull().default(true),
 });
 
 export interface OrderLineItem {
@@ -561,5 +563,31 @@ export const opsCalendarEvents = pgTable('ops_calendar_events', {
   createdByEmail: text('created_by_email').notNull().default(''),
   updatedByEmail: text('updated_by_email').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+/** Organisation-wide settings (key/value), editable by authorised admins and audited. */
+export const orgSettings = pgTable('org_settings', {
+  key: text('key').primaryKey(),
+  value: jsonb('value').$type<unknown>().notNull(),
+  updatedByEmail: text('updated_by_email').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+/**
+ * Pool (venue) charges that apply at a venue. They are paid directly to the venue and are
+ * NEVER part of Orion receivables; this table only tells families what applies.
+ */
+export const billingVenueRates = pgTable('billing_venue_rates', {
+  id: serial('id').primaryKey(),
+  branchId: integer('branch_id')
+    .references(() => coreBranches.id)
+    .notNull(),
+  name: text('name').notNull(),
+  amountKes: integer('amount_kes').notNull(),
+  basis: text('basis').notNull().default('per_session'), // per_session | per_month | per_swimmer_month | once
+  note: text('note').notNull().default(''),
+  active: boolean('active').notNull().default(true),
+  updatedByEmail: text('updated_by_email').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });

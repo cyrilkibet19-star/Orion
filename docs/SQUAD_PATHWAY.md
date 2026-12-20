@@ -21,7 +21,9 @@
 ## 3. To be defined by the Head Coach (not invented here)
 Entry criteria and assessment standards per squad, promotion criteria between squads and between Development I and II, age bands, training volume and sessions per week per squad, coach ratios, competition expectations, and parent communication at each transition. Existing seed values (ages 4–7 / 8–12 / 11–17, 3–5 sessions a week) are placeholders.
 
-## 4. Training fees
+## 4. Training fees (configurable)
+The table below is the starting configuration. Owners/general managers change it under **Settings → Fees**; `src/shared/fees.ts` holds only the defaults used to seed a fresh database.
+
 Flat **KES 3,600 per weekly session**, identical for every squad and branch (`src/shared/fees.ts`):
 
 | Sessions / week | Monthly fee (KES) |
@@ -33,5 +35,5 @@ Flat **KES 3,600 per weekly session**, identical for every squad and branch (`sr
 | 5 | 18,000 |
 
 - Each programme carries the five tiers as `academy_packages`. Billing runs charge the account's chosen package **per swimmer**. The package is stored per account, so all swimmers on one account are billed at the same tier; use an approved price override for exceptions. (Per-swimmer tiers would need a schema change.)
-- Existing databases: `db/migrations/2026-12-fee-structure.sql` (idempotent). It does not alter issued invoices.
+- Existing databases: run `npx drizzle-kit push` (adds the new tables/columns), then `db/migrations/2026-12-fee-structure.sql` (idempotent). It does not alter issued invoices.
 - Pool/venue charges remain separate and are never part of Orion tuition.

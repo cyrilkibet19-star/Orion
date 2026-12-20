@@ -73,6 +73,20 @@ Staff pages must not be reachable from the public client site, yet must share th
 
 Reconciliation consequence: a Till has no account reference, so payments are matched by the parent-submitted M-Pesa confirmation code (verified by finance admin). Daraja C2B `BillRefNumber` matching only works for Paybill. Duplicate M-Pesa refs are blocked by a unique index.
 
+## 5b. Admin-configurable settings
+
+Everything below is editable by admins in the staff portal (`/admin/settings`, `/admin/shop`, `/admin/slots`), validated in `src/shared/config.ts`, and audited in `ops_audit_logs`. Nothing is hard-coded on the public site: it reads `GET /api/public/catalog`.
+
+| Setting | Where | Who (capability) | Notes |
+|---|---|---|---|
+| Fee tiers (sessions/week → KES/month) | Settings → Fees | owner, general manager, superadmin (`config:pricing`) | One price per tier, applied to every programme (`academy_packages`). Removed tiers are hidden from new sign-ups; issued invoices never change. |
+| Recommended sessions per week | Settings → Fees | `config:pricing` | `org_settings`. A recommendation, never a requirement. |
+| Venues | Settings → Venues | owner, superadmin (`config:venues`) | New venue is created with the three standard squads and current fee tiers. Deactivating hides it publicly and blocks new slots; history is kept. |
+| Pool charges | Settings → Pool charges | org-wide roles; venue admins for their own venue (`config:pool_charges`) | `billing_venue_rates`. Shown to families. Paid to the venue; **never** part of Orion receivables. Per-account charge generation is not built. |
+| Training days/times | Slots | `ops:slots_manage` | Public schedule and the sign-up day picker read active slots. |
+| Products: add / price / remove | Shop | org-wide roles (`shop:manage_catalog`) | Remove is a soft delete (`active=false`), past orders are kept. Checkout always charges the current DB price. |
+| Product stock | Shop | `admin:shop`, own venue only | Per size per venue. |
+
 ## 6. Slots (all venues, all programmes)
 
 `ops_slots`: recurring weekly pool time per venue + programme (day, start/end, lanes, capacity, validity dates, status).

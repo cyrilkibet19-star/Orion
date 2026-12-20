@@ -1,3 +1,4 @@
+import { validateFeeTiers, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
 import { FEE_TIERS, monthlyFeeKes, SESSION_RATE_KES } from '../src/shared/fees.ts';
 // Run with: npm run test:logic
 import assert from 'node:assert/strict';
@@ -181,5 +182,29 @@ check('fee tiers: KES 3,600 per weekly session, 1-5 sessions, invalid rejected',
   assert.deepEqual(FEE_TIERS.map((t) => t.monthlyFeeKes), [3600, 7200, 10800, 14400, 18000]);
   assert.equal(SESSION_RATE_KES, 3600);
   for (const bad of [0, 6, 2.5, -1]) assert.throws(() => monthlyFeeKes(bad));
+});
+check('config validation: fee tiers', () => {
+  assert.equal(validateFeeTiers([{ sessionsPerWeek: 2, monthlyFeeKes: 7000 }, { sessionsPerWeek: 1, monthlyFeeKes: 3500 }]).ok, true);
+  const ok = validateFeeTiers([{ sessionsPerWeek: 2, monthlyFeeKes: 7000 }, { sessionsPerWeek: 1, monthlyFeeKes: 3500 }]);
+  assert.ok(ok.ok && ok.value[0]!.sessionsPerWeek === 1, 'sorted');
+  for (const bad of [[], [{ sessionsPerWeek: 0, monthlyFeeKes: 1 }], [{ sessionsPerWeek: 8, monthlyFeeKes: 1 }], [{ sessionsPerWeek: 1, monthlyFeeKes: -1 }], [{ sessionsPerWeek: 1, monthlyFeeKes: 1.5 }], [{ sessionsPerWeek: 1, monthlyFeeKes: 1 }, { sessionsPerWeek: 1, monthlyFeeKes: 2 }], 'x', null])
+    assert.equal(validateFeeTiers(bad).ok, false);
+  assert.equal(validateSettings({ recommendedSessionsPerWeek: 3 }).ok, true);
+  assert.equal(validateSettings({ recommendedSessionsPerWeek: 9 }).ok, false);
+});
+check('config validation: venue, pool charge, product', () => {
+  assert.equal(validateVenue({ code: 'ngong', name: 'Ngong', location: 'Ngong Rd', poolSpec: '25m' }).ok, true);
+  assert.equal(validateVenue({ code: '1x', name: 'Ngong', location: 'Ngong Rd', poolSpec: '25m' }).ok, false);
+  assert.equal(validatePoolCharge({ name: 'Entry', amountKes: 500, basis: 'per_session' }).ok, true);
+  assert.equal(validatePoolCharge({ name: 'Entry', amountKes: -1, basis: 'per_session' }).ok, false);
+  assert.equal(validatePoolCharge({ name: 'Entry', amountKes: 5, basis: 'daily' }).ok, false);
+  assert.equal(validatePoolCharge({ amountKes: 600 }, true).ok, true);
+  const p = { sku: 'cap-1', name: 'Cap', category: 'Acc', description: '', priceKes: 900, imageUrl: '/assets/a.png', sizes: ['One size'] };
+  assert.equal(validateProduct(p).ok, true);
+  assert.equal(validateProduct({ ...p, imageUrl: 'javascript:alert(1)' }).ok, false);
+  assert.equal(validateProduct({ ...p, imageUrl: 'http://insecure.example/x.png' }).ok, false);
+  assert.equal(validateProduct({ ...p, sizes: ['S', 'S'] }).ok, false);
+  assert.equal(validateProduct({ ...p, priceKes: 1.5 }).ok, false);
+  assert.equal(validateProduct({ priceKes: 100 }, true).ok, true);
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

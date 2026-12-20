@@ -103,6 +103,16 @@
 | GET | `/api/admin/payment-channels` | Admin (MFA, venue-scoped) | `finance:payment_settings` | Staff host only |
 | POST | `/api/admin/payment-channels` | Admin (MFA, venue-scoped) | `finance:payment_settings` | Staff host only |
 | POST | `/api/admin/payment-channels/:id/decide` | Admin (MFA, venue-scoped) | `finance:payment_approve` | Staff host only |
+| GET | `/api/admin/config` | Coach or admin (venue-scoped) | `admin:inbox` | Staff host only |
+| PUT | `/api/admin/config/fees` | Coach or admin (venue-scoped) | `config:pricing` | Staff host only |
+| PUT | `/api/admin/config/settings` | Coach or admin (venue-scoped) | `config:pricing` | Staff host only |
+| POST | `/api/admin/config/venues` | Coach or admin (venue-scoped) | `config:venues` | Staff host only |
+| PATCH | `/api/admin/config/venues/:id` | Coach or admin (venue-scoped) | `config:venues` | Staff host only |
+| POST | `/api/admin/config/pool-charges` | Coach or admin (venue-scoped) | `config:pool_charges` | Staff host only |
+| PATCH | `/api/admin/config/pool-charges/:id` | Coach or admin (venue-scoped) | `config:pool_charges` | Staff host only |
+| POST | `/api/admin/shop/products` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
+| PATCH | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
+| PUT | `/api/admin/shop/products/:id/stock` | Coach or admin (venue-scoped) | `admin:shop` | Staff host only |
 
 ## Superadmin
 
@@ -144,6 +154,9 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `coach:assess` |  | ✓ |  |  |  | ✓ |
 | `coach:attendance` |  | ✓ |  |  |  | ✓ |
 | `coach:read` |  | ✓ |  |  |  | ✓ |
+| `config:pool_charges` |  |  | ✓ | ✓ | ✓ | ✓ |
+| `config:pricing` |  |  |  | ✓ | ✓ | ✓ |
+| `config:venues` |  |  |  |  | ✓ | ✓ |
 | `events:register` | ✓ |  |  |  |  | ✓ |
 | `finance:daraja` |  |  | ✓ |  | ✓ | ✓ |
 | `finance:payment_approve` |  |  |  |  | ✓ | ✓ |
@@ -156,5 +169,6 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `owner:dashboard` |  |  |  |  | ✓ | ✓ |
 | `parent:read` | ✓ |  |  |  |  | ✓ |
 | `parent:write` | ✓ |  |  |  |  | ✓ |
+| `shop:manage_catalog` |  |  |  | ✓ | ✓ | ✓ |
 | `shop:order` | ✓ |  |  |  |  | ✓ |
 | `superadmin:all` |  |  |  |  |  | ✓ |

@@ -1,4 +1,5 @@
-import { monthlyFeeKes } from './src/shared/fees.ts';
+import { PATHWAY_SQUADS, squadForProgramme } from './src/shared/pathway.ts';
+import { monthlyFeeKes, WEEKS_PER_MONTH } from './src/shared/fees.ts';
 import 'dotenv/config';
 import express, { type Response } from 'express';
 import path from 'path';
@@ -39,7 +40,16 @@ import {
   trainingGroups,
   trainingSessions,
   users,
+  orgSettings,
+  billingVenueRates,
 } from './src/db/schema.ts';
+import {
+  validateFeeTiers,
+  validateSettings,
+  validateVenue,
+  validatePoolCharge,
+  validateProduct,
+} from './src/shared/config.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { validatePaymentChannel } from './src/shared/paymentChannel.ts';
@@ -126,6 +136,14 @@ async function getUserContext(uid: string) {
 
 const BILLABLE_STATUSES = ['approved', 'active'];
 
+const DEFAULT_ORG_SETTINGS = { recommendedSessionsPerWeek: 3 };
+async function loadOrgSettings(): Promise<{ recommendedSessionsPerWeek: number }> {
+  const rows = await db.select().from(orgSettings).where(eq(orgSettings.key, 'training'));
+  const v = rows[0]?.value as { recommendedSessionsPerWeek?: unknown } | undefined;
+  const n = v?.recommendedSessionsPerWeek;
+  return { recommendedSessionsPerWeek: typeof n === 'number' && Number.isInteger(n) ? n : DEFAULT_ORG_SETTINGS.recommendedSessionsPerWeek };
+}
+
 /**
  * Monthly tuition base for an account: the chosen package (sessions per week x KES 3,600) per swimmer.
  * The package is stored per account, so all swimmers on one account are billed at that tier; use an
@@ -203,14 +221,32 @@ async function startServer() {
   app.get('/api/public/catalog', async (_req, res) => {
     try {
       await ensureSeeded();
-      const [branches, programmes, packages, products, events] = await Promise.all([
-        db.select().from(coreBranches).orderBy(asc(coreBranches.id)),
+      const [branches, programmes, packages, products, events, rates, slots, settings] = await Promise.all([
+        db.select().from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id)),
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
-        db.select().from(academyPackages).orderBy(asc(academyPackages.id)),
-        db.select().from(commerceProducts).orderBy(asc(commerceProducts.id)),
+        db.select().from(academyPackages).where(eq(academyPackages.active, true)).orderBy(asc(academyPackages.id)),
+        db.select().from(commerceProducts).where(eq(commerceProducts.active, true)).orderBy(asc(commerceProducts.id)),
         db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)),
+        db.select().from(billingVenueRates).where(eq(billingVenueRates.active, true)).orderBy(asc(billingVenueRates.id)),
+        db.select().from(opsSlots).where(eq(opsSlots.status, 'active')),
+        loadOrgSettings(),
       ]);
-      res.json({ branches, programmes, packages, products, events });
+      const live = new Set(branches.map((b) => b.id));
+      const today = todayInNairobi();
+      // Public schedule: only the facts a visitor needs (no lanes, coaches or capacity).
+      const schedule = slots
+        .filter((x) => live.has(x.branchId) && x.effectiveFrom <= addDays(today, 60) && (!x.effectiveTo || x.effectiveTo >= today))
+        .map((x) => ({ id: x.id, branchId: x.branchId, programmeId: x.programmeId, title: x.title, dayOfWeek: x.dayOfWeek, startTime: x.startTime, endTime: x.endTime }));
+      res.json({
+        branches,
+        programmes: programmes.filter((p) => live.has(p.branchId)),
+        packages,
+        products,
+        events,
+        poolCharges: rates.filter((r) => live.has(r.branchId)),
+        schedule,
+        settings,
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Unable to load academy catalog.', err);
     }
@@ -706,7 +742,7 @@ async function startServer() {
       const branch = branchRows[0];
       if (!branch) return sendSafeError(res, 400, 'Invalid branch selected.');
 
-      const allProducts = await db.select().from(commerceProducts);
+      const allProducts = await db.select().from(commerceProducts).where(eq(commerceProducts.active, true));
       const swimmers = await db
         .select()
         .from(crmSwimmers)
@@ -3202,6 +3238,8 @@ async function startServer() {
       if (!programme || programme.branchId !== branchId) {
         return sendSafeError(res, 400, 'That programme is not offered at this venue.');
       }
+      const slotBranch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
+      if (!slotBranch?.active) return sendSafeError(res, 400, 'That venue is not active.');
       const clash = await slotConflictsWith(candidate);
       if (clash.length) {
         return sendSafeError(res, 409, `Lane clash with "${clash[0]!.title}" (${clash[0]!.startTime}-${clash[0]!.endTime}, lanes ${clash[0]!.laneFrom}-${clash[0]!.laneTo}).`);
@@ -3709,6 +3747,281 @@ async function startServer() {
       res.json({ event: updated[0] });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to update calendar event.', err);
+    }
+  });
+
+  // ==================== ADMIN CONFIGURATION (fees, venues, pool charges, products, settings) ====================
+  // All of these are 404 on the client surface (they live under /api/admin) and need MFA'd staff.
+
+  app.get('/api/admin/config', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'admin:inbox');
+      if (!ctx) return;
+      const [branches, packages, rates, settings, programmes] = await Promise.all([
+        db.select().from(coreBranches).orderBy(asc(coreBranches.id)),
+        db.select().from(academyPackages).orderBy(asc(academyPackages.id)),
+        db.select().from(billingVenueRates).orderBy(asc(billingVenueRates.id)),
+        loadOrgSettings(),
+        db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
+      ]);
+      const tiers = new Map<number, number>();
+      for (const p of packages) {
+        if (p.active && p.sessionsIncluded % WEEKS_PER_MONTH === 0) tiers.set(p.sessionsIncluded / WEEKS_PER_MONTH, p.priceKes);
+      }
+      res.json({
+        feeTiers: [...tiers.entries()].sort((a, b) => a[0] - b[0]).map(([sessionsPerWeek, monthlyFeeKes]) => ({ sessionsPerWeek, monthlyFeeKes })),
+        settings,
+        branches,
+        programmes,
+        poolCharges: ctx.scopeBranchId === null ? rates : rates.filter((r) => r.branchId === ctx.scopeBranchId),
+        can: {
+          pricing: roleHasCapability(ctx.active.role, 'config:pricing'),
+          venues: roleHasCapability(ctx.active.role, 'config:venues'),
+          poolCharges: roleHasCapability(ctx.active.role, 'config:pool_charges'),
+          catalog: roleHasCapability(ctx.active.role, 'shop:manage_catalog'),
+        },
+        scopeBranchId: ctx.scopeBranchId,
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to load configuration.', err);
+    }
+  });
+
+  // Fee tiers: one price per sessions-per-week, applied to every programme.
+  app.put('/api/admin/config/fees', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:pricing');
+      if (!ctx) return;
+      const v = validateFeeTiers((req.body as { tiers?: unknown })?.tiers);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const before = await db.select().from(academyPackages);
+      const programmes = await db.select().from(academyProgrammes);
+      await db.transaction(async (tx) => {
+        const keep = new Set(v.value.map((t) => t.sessionsPerWeek * WEEKS_PER_MONTH));
+        for (const prog of programmes) {
+          for (const t of v.value) {
+            const inc = t.sessionsPerWeek * WEEKS_PER_MONTH;
+            const label = `${t.sessionsPerWeek} ${t.sessionsPerWeek === 1 ? 'session' : 'sessions'} / week`;
+            const existing = before.find((p) => p.programmeId === prog.id && p.sessionsIncluded === inc);
+            if (existing) {
+              await tx.update(academyPackages).set({ priceKes: t.monthlyFeeKes, name: label, active: true }).where(eq(academyPackages.id, existing.id));
+            } else {
+              await tx.insert(academyPackages).values({ programmeId: prog.id, name: label, billingCycle: 'Monthly', priceKes: t.monthlyFeeKes, sessionsIncluded: inc, active: true });
+            }
+          }
+          // Tiers no longer offered are hidden from new sign-ups; existing accounts keep their package.
+          for (const p of before.filter((x) => x.programmeId === prog.id && !keep.has(x.sessionsIncluded))) {
+            await tx.update(academyPackages).set({ active: false }).where(eq(academyPackages.id, p.id));
+          }
+        }
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'FEE_TIERS_UPDATED', 'academy_packages', 'all',
+          `Fee tiers set to ${v.value.map((t) => `${t.sessionsPerWeek}/wk=KES ${t.monthlyFeeKes}`).join(', ')}. Issued invoices are unchanged.`));
+      });
+      res.json({ ok: true, tiers: v.value });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to save fees.', err);
+    }
+  });
+
+  app.put('/api/admin/config/settings', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:pricing');
+      if (!ctx) return;
+      const v = validateSettings(req.body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      await db.insert(orgSettings).values({ key: 'training', value: v.value, updatedByEmail: ctx.user.email })
+        .onConflictDoUpdate({ target: orgSettings.key, set: { value: v.value, updatedByEmail: ctx.user.email, updatedAt: new Date() } });
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'ORG_SETTINGS_UPDATED', 'org_settings', 'training', `Recommended sessions per week set to ${v.value.recommendedSessionsPerWeek}`));
+      res.json({ ok: true, settings: v.value });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to save settings.', err);
+    }
+  });
+
+  // Venues (branches): org-wide roles with config:venues only.
+  app.post('/api/admin/config/venues', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:venues');
+      if (!ctx) return;
+      if (!ctx.orgWide) return sendSafeError(res, 403, 'Only organisation-wide roles can add venues.');
+      const v = validateVenue(req.body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const dup = await db.select().from(coreBranches).where(eq(coreBranches.code, v.value.code!));
+      if (dup[0]) return sendSafeError(res, 409, 'A venue with that code already exists.');
+      const row = (await db.insert(coreBranches).values({
+        code: v.value.code!, name: v.value.name!, location: v.value.location!, poolSpec: v.value.poolSpec!, active: true,
+      }).returning())[0]!;
+      // A new venue starts with the three standard squads and the current fee tiers, copied from
+      // an existing venue, so slots, sign-up and billing work there straight away.
+      const existingProgs = await db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id));
+      const existingPkgs = await db.select().from(academyPackages).where(eq(academyPackages.active, true));
+      for (const sq of PATHWAY_SQUADS) {
+        const tpl = existingProgs.find((p) => squadForProgramme(p.name)?.key === sq.key);
+        const prog = (await db.insert(academyProgrammes).values({
+          branchId: row.id, name: sq.programmeName, level: tpl?.level ?? sq.name, ageRange: tpl?.ageRange ?? '',
+          description: tpl?.description ?? sq.focus, monthlyFeeKes: tpl?.monthlyFeeKes ?? 0, sessionsPerWeek: tpl?.sessionsPerWeek ?? 3,
+        }).returning())[0]!;
+        const tplPkgs = tpl ? existingPkgs.filter((k) => k.programmeId === tpl.id) : [];
+        for (const k of tplPkgs) {
+          await db.insert(academyPackages).values({ programmeId: prog.id, name: k.name, billingCycle: k.billingCycle, priceKes: k.priceKes, sessionsIncluded: k.sessionsIncluded, active: true });
+        }
+      }
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'VENUE_CREATED', 'core_branches', row.id, `Venue ${row.code} (${row.name}) created with the standard squads`));
+      res.status(201).json({ venue: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to add venue.', err);
+    }
+  });
+
+  app.patch('/api/admin/config/venues/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:venues');
+      if (!ctx) return;
+      if (!ctx.orgWide) return sendSafeError(res, 403, 'Only organisation-wide roles can edit venues.');
+      const id = Number(req.params['id']);
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const v = validateVenue({ ...body, code: undefined }, true);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const patch: Record<string, unknown> = { ...v.value };
+      delete patch['code']; // codes key stock and are never edited
+      if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
+      if (Object.keys(patch).length === 0) return sendSafeError(res, 400, 'Nothing to change.');
+      const row = (await db.update(coreBranches).set(patch).where(eq(coreBranches.id, id)).returning())[0];
+      if (!row) return sendSafeError(res, 404, 'Venue not found.');
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'VENUE_UPDATED', 'core_branches', id, `Venue ${row.code} updated: ${Object.keys(patch).join(', ')}${patch['active'] === false ? ' (deactivated)' : ''}`));
+      res.json({ venue: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to update venue.', err);
+    }
+  });
+
+  // Pool charges (paid to the venue; never part of Orion receivables).
+  app.post('/api/admin/config/pool-charges', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:pool_charges');
+      if (!ctx) return;
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const branchId = Number(body['branchId']);
+      if (!Number.isInteger(branchId) || (ctx.scopeBranchId !== null && branchId !== ctx.scopeBranchId)) {
+        return sendSafeError(res, 403, 'You can only manage pool charges for your own venue.');
+      }
+      const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
+      if (!branch) return sendSafeError(res, 400, 'Unknown venue.');
+      const v = validatePoolCharge(body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const row = (await db.insert(billingVenueRates).values({ branchId, ...(v.value as Required<typeof v.value>), updatedByEmail: ctx.user.email }).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'POOL_CHARGE_CREATED', 'billing_venue_rates', row.id, `${branch.code}: ${row.name} KES ${row.amountKes} ${row.basis}`));
+      res.status(201).json({ charge: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to add pool charge.', err);
+    }
+  });
+
+  app.patch('/api/admin/config/pool-charges/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'config:pool_charges');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const cur = (await db.select().from(billingVenueRates).where(eq(billingVenueRates.id, id)))[0];
+      if (!cur || (ctx.scopeBranchId !== null && cur.branchId !== ctx.scopeBranchId)) return sendSafeError(res, 404, 'Pool charge not found.');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const v = validatePoolCharge(body, true);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const patch: Record<string, unknown> = { ...v.value, updatedByEmail: ctx.user.email, updatedAt: new Date() };
+      if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
+      const row = (await db.update(billingVenueRates).set(patch).where(eq(billingVenueRates.id, id)).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'POOL_CHARGE_UPDATED', 'billing_venue_rates', id, `Was ${cur.name} KES ${cur.amountKes} ${cur.basis} active=${cur.active}; now ${row.name} KES ${row.amountKes} ${row.basis} active=${row.active}`));
+      res.json({ charge: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to update pool charge.', err);
+    }
+  });
+
+  // Products: add / edit / price / remove (soft) are catalogue-wide; stock is per venue.
+  function variantsFrom(sizes: string[], branchCodes: string[], previous: Array<{ size: string; stockByBranch: Record<string, number> }> = []) {
+    return sizes.map((size) => {
+      const prev = previous.find((p) => p.size === size);
+      const stockByBranch: Record<string, number> = {};
+      for (const c of branchCodes) stockByBranch[c] = prev?.stockByBranch[c] ?? 0;
+      return { size, stockByBranch };
+    });
+  }
+
+  app.post('/api/admin/shop/products', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'shop:manage_catalog');
+      if (!ctx) return;
+      if (!ctx.orgWide) return sendSafeError(res, 403, 'Only organisation-wide roles manage the product catalogue.');
+      const v = validateProduct(req.body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const p = v.value as Required<typeof v.value>;
+      const dup = await db.select().from(commerceProducts).where(eq(commerceProducts.sku, p.sku));
+      if (dup[0]) return sendSafeError(res, 409, 'A product with that SKU already exists.');
+      const codes = (await db.select().from(coreBranches)).map((b) => b.code);
+      const row = (await db.insert(commerceProducts).values({
+        sku: p.sku, name: p.name, category: p.category, description: p.description, priceKes: p.priceKes,
+        imageUrl: p.imageUrl, variantsJson: variantsFrom(p.sizes, codes), active: true,
+      }).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_CREATED', 'commerce_products', row.id, `${row.sku} ${row.name} KES ${row.priceKes}`));
+      res.status(201).json({ product: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to add product.', err);
+    }
+  });
+
+  app.patch('/api/admin/shop/products/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'shop:manage_catalog');
+      if (!ctx) return;
+      if (!ctx.orgWide) return sendSafeError(res, 403, 'Only organisation-wide roles manage the product catalogue.');
+      const id = Number(req.params['id']);
+      const cur = (await db.select().from(commerceProducts).where(eq(commerceProducts.id, id)))[0];
+      if (!cur) return sendSafeError(res, 404, 'Product not found.');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const v = validateProduct({ ...body, sku: undefined }, true);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const { sizes, ...rest } = v.value as Record<string, unknown> & { sizes?: string[] };
+      const patch: Record<string, unknown> = { ...rest };
+      delete patch['sku'];
+      if (sizes) {
+        const codes = (await db.select().from(coreBranches)).map((b) => b.code);
+        patch['variantsJson'] = variantsFrom(sizes, codes, cur.variantsJson);
+      }
+      if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
+      if (Object.keys(patch).length === 0) return sendSafeError(res, 400, 'Nothing to change.');
+      const row = (await db.update(commerceProducts).set(patch).where(eq(commerceProducts.id, id)).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, row.active ? 'PRODUCT_UPDATED' : 'PRODUCT_REMOVED', 'commerce_products', id,
+        `${cur.sku}: price ${cur.priceKes} -> ${row.priceKes}; active ${cur.active} -> ${row.active}`));
+      res.json({ product: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to update product.', err);
+    }
+  });
+
+  // Stock for one size at one venue. Venue-scoped admins can only change their own venue.
+  app.put('/api/admin/shop/products/:id/stock', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireStaffScope(req, res, 'admin:shop');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const { size, branchId, qty } = (req.body ?? {}) as { size?: string; branchId?: number; qty?: number };
+      if (typeof size !== 'string' || !Number.isInteger(qty) || (qty as number) < 0 || (qty as number) > 100000 || !Number.isInteger(branchId)) {
+        return sendSafeError(res, 400, 'Provide size, venue and a whole-number quantity (0 or more).');
+      }
+      if (ctx.scopeBranchId !== null && branchId !== ctx.scopeBranchId) return sendSafeError(res, 403, 'You can only change stock at your own venue.');
+      const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId as number)))[0];
+      const cur = (await db.select().from(commerceProducts).where(eq(commerceProducts.id, id)))[0];
+      if (!branch || !cur) return sendSafeError(res, 404, 'Product or venue not found.');
+      const variants = cur.variantsJson.map((x) => ({ ...x, stockByBranch: { ...x.stockByBranch } }));
+      const vi = variants.find((x) => x.size === size);
+      if (!vi) return sendSafeError(res, 400, 'Unknown size for this product.');
+      const was = vi.stockByBranch[branch.code] ?? 0;
+      vi.stockByBranch[branch.code] = qty as number;
+      await db.update(commerceProducts).set({ variantsJson: variants }).where(eq(commerceProducts.id, id));
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_STOCK_SET', 'commerce_products', id, `${cur.sku} ${size} @ ${branch.code}: ${was} -> ${qty}`));
+      res.json({ ok: true });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to update stock.', err);
     }
   });
 

@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Check, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useAuth } from '../../lib/authContext';
-import { WEEKLY_TRAINING_SLOTS } from '../../components/TrainingScheduleCard';
+import { trainingDays, type PublicSlot } from '../../lib/catalog';
 
 const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v1';
 
@@ -50,6 +50,8 @@ interface CatalogData {
     ageRange: string;
     monthlyFeeKes: number;
   }>;
+  schedule?: PublicSlot[];
+  settings?: { recommendedSessionsPerWeek: number };
   packages: Array<{
     id: number;
     programmeId: number;
@@ -107,7 +109,7 @@ export default function ParentOnboarding() {
       branchId: 1,
       preferredProgrammeId: 1,
       preferredPackageId: 1,
-      preferredTrainingDays: ['Monday', 'Thursday', 'Saturday'],
+      preferredTrainingDays: [],
       safeguardingAccepted: false,
       dataPrivacyAccepted: false,
       photoMediaOptIn: false, // Unchecked by default per spec
@@ -222,6 +224,9 @@ export default function ParentOnboarding() {
     (pk) => !selectedProg || pk.programmeId === selectedProg.id,
   );
   const selectedPkg = availablePackages.find((pk) => pk.id === draft.preferredPackageId) ?? availablePackages[0];
+
+  const recommendedSessions = catalog?.settings?.recommendedSessionsPerWeek ?? 3;
+  const dayChoices = trainingDays(catalog?.schedule ?? [], draft.branchId);
 
   const statusToStageIdx: Record<string, number> = {
     pending_approval: 1,
@@ -582,19 +587,22 @@ export default function ParentOnboarding() {
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="text-xs font-semibold text-[#0B1F3A]">
-                    Important: Training Commitment (Minimum 3 Sessions / Week)
+                    Training days (recommended: {recommendedSessions} sessions / week)
                   </div>
                   <p className="text-xs text-slate-600 mt-0.5">
-                    Select at least 3 weekly slots to fast-track conditioning, technique, and
-                    competition readiness.
+                    Pick the days that suit your family. {recommendedSessions} sessions a week is
+                    recommended for the fastest progress, but you can start with fewer.
                   </p>
                 </div>
                 <span className="font-mono-num text-xs font-semibold text-[#0284C7]">
-                  {(draft.preferredTrainingDays ?? []).length} / 3+ selected
+                  {(draft.preferredTrainingDays ?? []).length} selected
                 </span>
               </div>
               <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
-                {WEEKLY_TRAINING_SLOTS.map((slot) => {
+                {dayChoices.length === 0 && (
+                  <p className="col-span-full text-xs text-slate-500">Training days will be confirmed by your coach.</p>
+                )}
+                {dayChoices.map((slot) => {
                   const selected = (draft.preferredTrainingDays ?? []).includes(slot.day);
                   return (
                     <button

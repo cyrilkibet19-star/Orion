@@ -153,5 +153,19 @@ DO $$ BEGIN
       AND audience IN ('everyone','staff') AND status IN ('active','cancelled') AND end_date >= start_date);
     CREATE INDEX IF NOT EXISTS idx_calendar_dates ON ops_calendar_events (start_date, end_date);
   END IF;
+  IF to_regclass('billing_venue_rates') IS NOT NULL THEN
+    ALTER TABLE billing_venue_rates DROP CONSTRAINT IF EXISTS chk_venue_rate_values;
+    ALTER TABLE billing_venue_rates ADD CONSTRAINT chk_venue_rate_values CHECK (
+      amount_kes >= 0 AND basis IN ('per_session','per_month','per_swimmer_month','once'));
+    CREATE INDEX IF NOT EXISTS idx_venue_rates_branch ON billing_venue_rates (branch_id) WHERE active;
+  END IF;
+  IF to_regclass('academy_packages') IS NOT NULL THEN
+    ALTER TABLE academy_packages DROP CONSTRAINT IF EXISTS chk_package_values;
+    ALTER TABLE academy_packages ADD CONSTRAINT chk_package_values CHECK (price_kes > 0 AND sessions_included > 0);
+  END IF;
+  IF to_regclass('commerce_products') IS NOT NULL THEN
+    ALTER TABLE commerce_products DROP CONSTRAINT IF EXISTS chk_product_price;
+    ALTER TABLE commerce_products ADD CONSTRAINT chk_product_price CHECK (price_kes >= 0);
+  END IF;
 END $$;
 COMMIT;
