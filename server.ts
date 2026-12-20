@@ -127,7 +127,7 @@ async function getUserContext(uid: string) {
 const BILLABLE_STATUSES = ['approved', 'active'];
 
 /**
- * Monthly tuition base for an account: the chosen package (sessions per week x KES 3,500) per swimmer.
+ * Monthly tuition base for an account: the chosen package (sessions per week x KES 3,600) per swimmer.
  * The package is stored per account, so all swimmers on one account are billed at that tier; use an
  * approved price override for exceptions. Falls back to the programme default.
  */

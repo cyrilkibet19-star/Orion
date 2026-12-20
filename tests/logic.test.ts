@@ -177,9 +177,9 @@ check('feed is sorted by date then time', () => {
 });
 
 
-check('fee tiers: KES 3,500 per weekly session, 1-5 sessions, invalid rejected', () => {
-  assert.deepEqual(FEE_TIERS.map((t) => t.monthlyFeeKes), [3500, 7000, 10500, 14000, 17500]);
-  assert.equal(SESSION_RATE_KES, 3500);
+check('fee tiers: KES 3,600 per weekly session, 1-5 sessions, invalid rejected', () => {
+  assert.deepEqual(FEE_TIERS.map((t) => t.monthlyFeeKes), [3600, 7200, 10800, 14400, 18000]);
+  assert.equal(SESSION_RATE_KES, 3600);
   for (const bad of [0, 6, 2.5, -1]) assert.throws(() => monthlyFeeKes(bad));
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

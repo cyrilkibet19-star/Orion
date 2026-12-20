@@ -336,19 +336,19 @@ async function main() {
   });
 
   // ------------------------------------------------------------------ fees
-  await t('tuition invoices use sessions per week x KES 3,500 per swimmer', async () => {
+  await t('tuition invoices use sessions per week x KES 3,600 per swimmer', async () => {
     const pkg = async (n: number) =>
-      (await db.query('select id from academy_packages where programme_id=$1 and price_kes=$2', [progKaren, n * 3500])).rows[0].id as number;
+      (await db.query('select id from academy_packages where programme_id=$1 and price_kes=$2', [progKaren, n * 3600])).rows[0].id as number;
     await db.query('update crm_accounts set preferred_programme_id=$2, preferred_package_id=$3 where id=$1', [p1.acc, progKaren, await pkg(2)]);
     await db.query('update crm_accounts set preferred_programme_id=$2, preferred_package_id=$3 where id=$1', [p2.acc, progKaren, await pkg(5)]);
     const run = await call(owner1, 'POST', '/api/admin/finance/runs', { action: 'generate_drafts', billingMonth: '2027-01' });
     assert.equal(run.status, 200, JSON.stringify(run.json));
     const amt = async (acc: number) =>
       (await db.query("select amount_kes from billing_invoices where account_id=$1 and billing_month='2027-01'", [acc])).rows[0]?.amount_kes as number;
-    assert.equal(await amt(p1.acc), 2 * 7000, '2 swimmers x 2 sessions');
-    assert.equal(await amt(p2.acc), 4 * 17500, '4 swimmers x 5 sessions');
+    assert.equal(await amt(p1.acc), 2 * 7200, '2 swimmers x 2 sessions');
+    assert.equal(await amt(p2.acc), 4 * 18000, '4 swimmers x 5 sessions');
     const tiers = (await db.query('select distinct price_kes from academy_packages order by 1')).rows.map((r: any) => r.price_kes);
-    assert.deepEqual(tiers, [3500, 7000, 10500, 14000, 17500]);
+    assert.deepEqual(tiers, [3600, 7200, 10800, 14400, 18000]);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

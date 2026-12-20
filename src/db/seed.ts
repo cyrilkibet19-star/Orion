@@ -249,7 +249,7 @@ async function runSeed(): Promise<void> {
   const progClinic = programmes[3]!;
 
   // 3. Packages
-  // Same five tiers (1-5 sessions a week) for every programme; flat KES 3,500 per weekly session.
+  // Same five tiers (1-5 sessions a week) for every programme; flat KES 3,600 per weekly session.
   const packages = await db
     .insert(academyPackages)
     .values(
@@ -744,8 +744,8 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-12',
         category: 'tuition',
         description: 'December Tuition — Zuri (Development I) & Jabari (Rubber Ducks)',
-        amountKes: 21000,
-        paidKes: 10500,
+        amountKes: 21600,
+        paidKes: 10800,
         status: 'partially_paid',
         dueDate: '2026-12-10',
       },
@@ -756,8 +756,8 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-11',
         category: 'tuition',
         description: 'November Tuition — Njoroge Household',
-        amountKes: 21000,
-        paidKes: 21000,
+        amountKes: 21600,
+        paidKes: 21600,
         status: 'paid',
         dueDate: '2026-11-10',
       },
@@ -768,7 +768,7 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-12',
         category: 'tuition',
         description: 'Initial Assessment & Squad Registration — Aarav Shah',
-        amountKes: 17500,
+        amountKes: 18000,
         paidKes: 0,
         status: 'issued',
         dueDate: '2026-12-20',
@@ -781,11 +781,11 @@ async function runSeed(): Promise<void> {
       accountId: accNjoroge.id,
       branchId: karen.id,
       mpesaRef: 'UK49Q2M81P',
-      amountKes: 10500,
+      amountKes: 10800,
       payerPhone: '254722418902',
       paidAtText: '2026-12-03 09:42',
       rawSmsText:
-        'UK49Q2M81P Confirmed. Ksh10,500.00 sent to ORION AQUATICS for account OA-1042 on 3/12/26 at 9:42 AM.',
+        'UK49Q2M81P Confirmed. Ksh10,800.00 sent to ORION AQUATICS for account OA-1042 on 3/12/26 at 9:42 AM.',
       evidenceNote: 'Part payment for Zuri Dec tuition',
       status: 'verified',
       duplicateWarning: false,
@@ -797,11 +797,11 @@ async function runSeed(): Promise<void> {
       accountId: accNjoroge.id,
       branchId: karen.id,
       mpesaRef: 'UL16T7R42C',
-      amountKes: 10500,
+      amountKes: 10800,
       payerPhone: '254722418902',
       paidAtText: '2026-12-16 08:15',
       rawSmsText:
-        'UL16T7R42C Confirmed. Ksh10,500.00 sent to ORION AQUATICS for account OA-1042 on 16/12/26 at 8:15 AM.',
+        'UL16T7R42C Confirmed. Ksh10,800.00 sent to ORION AQUATICS for account OA-1042 on 16/12/26 at 8:15 AM.',
       evidenceNote: 'Balance for Jabari Dec tuition',
       status: 'pending',
       duplicateWarning: false,
@@ -811,10 +811,10 @@ async function runSeed(): Promise<void> {
       accountId: accShah.id,
       branchId: rongai.id,
       mpesaRef: 'UL16T7R42C', // Intentional duplicate M-Pesa ref for workbench verification demo
-      amountKes: 17500,
+      amountKes: 18000,
       payerPhone: '254734902114',
       paidAtText: '2026-12-16 09:05',
-      rawSmsText: 'UL16T7R42C Confirmed. Ksh17,500.00 paid to ORION AQUATICS',
+      rawSmsText: 'UL16T7R42C Confirmed. Ksh18,000.00 paid to ORION AQUATICS',
       evidenceNote: 'Duplicate of an earlier claim for the same M-Pesa reference — rejected (one live claim per reference).',
       status: 'rejected',
       duplicateWarning: true,
@@ -1028,7 +1028,7 @@ async function runSeed(): Promise<void> {
     {
       transId: 'UL15K9W21B',
       transType: 'C2B',
-      transAmountKes: 10500,
+      transAmountKes: 10800,
       msisdn: '254722418902',
       billRefNumber: 'ZURI-DEC',
       transTime: '2026-12-15 14:22:10',
@@ -1037,7 +1037,7 @@ async function runSeed(): Promise<void> {
     {
       transId: 'UL16P3N88M',
       transType: 'STK',
-      transAmountKes: 17500,
+      transAmountKes: 18000,
       msisdn: '254734902114',
       billRefNumber: 'SHAH-SQUAD',
       transTime: '2026-12-16 07:48:03',

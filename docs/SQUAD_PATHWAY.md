@@ -22,15 +22,15 @@
 Entry criteria and assessment standards per squad, promotion criteria between squads and between Development I and II, age bands, training volume and sessions per week per squad, coach ratios, competition expectations, and parent communication at each transition. Existing seed values (ages 4–7 / 8–12 / 11–17, 3–5 sessions a week) are placeholders.
 
 ## 4. Training fees
-Flat **KES 3,500 per weekly session**, identical for every squad and branch (`src/shared/fees.ts`):
+Flat **KES 3,600 per weekly session**, identical for every squad and branch (`src/shared/fees.ts`):
 
 | Sessions / week | Monthly fee (KES) |
 |---|---|
-| 1 | 3,500 |
-| 2 | 7,000 |
-| 3 | 10,500 |
-| 4 | 14,000 |
-| 5 | 17,500 |
+| 1 | 3,600 |
+| 2 | 7,200 |
+| 3 | 10,800 |
+| 4 | 14,400 |
+| 5 | 18,000 |
 
 - Each programme carries the five tiers as `academy_packages`. Billing runs charge the account's chosen package **per swimmer**. The package is stored per account, so all swimmers on one account are billed at the same tier; use an approved price override for exceptions. (Per-swimmer tiers would need a schema change.)
 - Existing databases: `db/migrations/2026-12-fee-structure.sql` (idempotent). It does not alter issued invoices.

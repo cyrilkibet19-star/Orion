@@ -542,7 +542,7 @@ export default function ParentOnboarding() {
                   <div className="text-xs text-slate-500">{p.level} · {p.ageRange}</div>
                   <div className="mt-1 font-semibold text-[#0B1F3A]">{p.name}</div>
                   <div className="mt-1 font-mono-num text-xs font-semibold text-[#0284C7]">
-                    Fees from KES 3,500/mo — you choose sessions per week next
+                    Fees from KES 3,600/mo — you choose sessions per week next
                   </div>
                 </button>
               ))}

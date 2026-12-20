@@ -1,5 +1,5 @@
 /** ORION AQUATICS training fees (KES). One flat rate per weekly session, the same for every squad and branch. */
-export const SESSION_RATE_KES = 3500;
+export const SESSION_RATE_KES = 3600;
 export const MIN_SESSIONS = 1;
 export const MAX_SESSIONS = 5;
 /** Coached sessions included per month for each weekly session. */
