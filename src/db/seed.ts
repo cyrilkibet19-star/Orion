@@ -1,3 +1,4 @@
+import { FEE_TIERS, monthlyFeeKes } from '../shared/fees.ts';
 import { count, eq } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
@@ -206,7 +207,7 @@ async function runSeed(): Promise<void> {
         ageRange: '4–7 yrs',
         description:
           'Water confidence, safety and fundamental swimming skills. The starting point of the Orion journey.',
-        monthlyFeeKes: 8500,
+        monthlyFeeKes: monthlyFeeKes(3),
         sessionsPerWeek: 3,
       },
       {
@@ -216,7 +217,7 @@ async function runSeed(): Promise<void> {
         ageRange: '8–12 yrs',
         description:
           'Technical mastery, stroke development and preparation for competitive swimming, across Development I and Development II.',
-        monthlyFeeKes: 11500,
+        monthlyFeeKes: monthlyFeeKes(3),
         sessionsPerWeek: 3,
       },
       {
@@ -226,7 +227,7 @@ async function runSeed(): Promise<void> {
         ageRange: '11–17 yrs',
         description:
           'High-performance training, competitive excellence and long-term athlete development.',
-        monthlyFeeKes: 15000,
+        monthlyFeeKes: monthlyFeeKes(5),
         sessionsPerWeek: 5,
       },
       {
@@ -236,7 +237,7 @@ async function runSeed(): Promise<void> {
         ageRange: '8–12 yrs',
         description:
           'Technical mastery, stroke development and preparation for competitive swimming.',
-        monthlyFeeKes: 10500,
+        monthlyFeeKes: monthlyFeeKes(3),
         sessionsPerWeek: 3,
       },
     ])
@@ -248,39 +249,24 @@ async function runSeed(): Promise<void> {
   const progClinic = programmes[3]!;
 
   // 3. Packages
+  // Same five tiers (1-5 sessions a week) for every programme; flat KES 3,500 per weekly session.
   const packages = await db
     .insert(academyPackages)
-    .values([
-      {
-        programmeId: progTadpoles.id,
-        name: 'Rubber Ducks 3x Weekly',
-        billingCycle: 'Monthly',
-        priceKes: 8500,
-        sessionsIncluded: 12,
-      },
-      {
-        programmeId: progDev.id,
-        name: 'Development 3x Weekly',
-        billingCycle: 'Monthly',
-        priceKes: 11500,
-        sessionsIncluded: 12,
-      },
-      {
-        programmeId: progComp.id,
-        name: 'Constellation Full Squad (5x)',
-        billingCycle: 'Monthly',
-        priceKes: 15000,
-        sessionsIncluded: 20,
-      },
-      {
-        programmeId: progClinic.id,
-        name: 'Development Rongai 3x Weekly',
-        billingCycle: 'Monthly',
-        priceKes: 10500,
-        sessionsIncluded: 12,
-      },
-    ])
+    .values(
+      programmes.flatMap((prog) =>
+        FEE_TIERS.map((t) => ({
+          programmeId: prog.id,
+          name: `${t.label} / week`,
+          billingCycle: 'Monthly',
+          priceKes: t.monthlyFeeKes,
+          sessionsIncluded: t.sessionsPerMonth,
+        })),
+      ),
+    )
     .returning();
+  /** Package for a programme at n sessions a week. */
+  const pkgFor = (prog: { id: number }, n: number) =>
+    packages.find((x) => x.programmeId === prog.id && x.priceKes === monthlyFeeKes(n))!;
 
   // 4. Training Groups
   const groups = await db
@@ -405,7 +391,7 @@ async function runSeed(): Promise<void> {
         emergencyContactPhone: '+254 733 512 110',
         onboardingStatus: 'placed',
         preferredProgrammeId: progDev.id,
-        preferredPackageId: packages[1]!.id,
+        preferredPackageId: pkgFor(progDev, 3).id,
         otpVerified: true,
         submittedAt: hoursAgo(420),
       },
@@ -421,7 +407,7 @@ async function runSeed(): Promise<void> {
         emergencyContactPhone: '+254 711 204 590',
         onboardingStatus: 'pending_approval',
         preferredProgrammeId: progTadpoles.id,
-        preferredPackageId: packages[0]!.id,
+        preferredPackageId: pkgFor(progTadpoles, 3).id,
         otpVerified: true,
         submittedAt: hoursAgo(68), // Overdue (>48h) approval KPI
       },
@@ -437,7 +423,7 @@ async function runSeed(): Promise<void> {
         emergencyContactPhone: '+254 720 650 320',
         onboardingStatus: 'approved',
         preferredProgrammeId: progComp.id,
-        preferredPackageId: packages[2]!.id,
+        preferredPackageId: pkgFor(progComp, 5).id,
         otpVerified: true,
         submittedAt: hoursAgo(26),
       },
@@ -454,7 +440,7 @@ async function runSeed(): Promise<void> {
         onboardingStatus: 'pending_approval',
         subscriptionPaused: true,
         preferredProgrammeId: progDev.id,
-        preferredPackageId: packages[1]!.id,
+        preferredPackageId: pkgFor(progDev, 3).id,
         otpVerified: true,
         submittedAt: hoursAgo(14),
       },
@@ -758,8 +744,8 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-12',
         category: 'tuition',
         description: 'December Tuition — Zuri (Development I) & Jabari (Rubber Ducks)',
-        amountKes: 20000,
-        paidKes: 11500,
+        amountKes: 21000,
+        paidKes: 10500,
         status: 'partially_paid',
         dueDate: '2026-12-10',
       },
@@ -770,8 +756,8 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-11',
         category: 'tuition',
         description: 'November Tuition — Njoroge Household',
-        amountKes: 20000,
-        paidKes: 20000,
+        amountKes: 21000,
+        paidKes: 21000,
         status: 'paid',
         dueDate: '2026-11-10',
       },
@@ -782,7 +768,7 @@ async function runSeed(): Promise<void> {
         billingMonth: '2026-12',
         category: 'tuition',
         description: 'Initial Assessment & Squad Registration — Aarav Shah',
-        amountKes: 15000,
+        amountKes: 17500,
         paidKes: 0,
         status: 'issued',
         dueDate: '2026-12-20',
@@ -795,11 +781,11 @@ async function runSeed(): Promise<void> {
       accountId: accNjoroge.id,
       branchId: karen.id,
       mpesaRef: 'UK49Q2M81P',
-      amountKes: 11500,
+      amountKes: 10500,
       payerPhone: '254722418902',
       paidAtText: '2026-12-03 09:42',
       rawSmsText:
-        'UK49Q2M81P Confirmed. Ksh11,500.00 sent to ORION AQUATICS for account OA-1042 on 3/12/26 at 9:42 AM.',
+        'UK49Q2M81P Confirmed. Ksh10,500.00 sent to ORION AQUATICS for account OA-1042 on 3/12/26 at 9:42 AM.',
       evidenceNote: 'Part payment for Zuri Dec tuition',
       status: 'verified',
       duplicateWarning: false,
@@ -811,11 +797,11 @@ async function runSeed(): Promise<void> {
       accountId: accNjoroge.id,
       branchId: karen.id,
       mpesaRef: 'UL16T7R42C',
-      amountKes: 8500,
+      amountKes: 10500,
       payerPhone: '254722418902',
       paidAtText: '2026-12-16 08:15',
       rawSmsText:
-        'UL16T7R42C Confirmed. Ksh8,500.00 sent to ORION AQUATICS for account OA-1042 on 16/12/26 at 8:15 AM.',
+        'UL16T7R42C Confirmed. Ksh10,500.00 sent to ORION AQUATICS for account OA-1042 on 16/12/26 at 8:15 AM.',
       evidenceNote: 'Balance for Jabari Dec tuition',
       status: 'pending',
       duplicateWarning: false,
@@ -825,10 +811,10 @@ async function runSeed(): Promise<void> {
       accountId: accShah.id,
       branchId: rongai.id,
       mpesaRef: 'UL16T7R42C', // Intentional duplicate M-Pesa ref for workbench verification demo
-      amountKes: 15000,
+      amountKes: 17500,
       payerPhone: '254734902114',
       paidAtText: '2026-12-16 09:05',
-      rawSmsText: 'UL16T7R42C Confirmed. Ksh15,000.00 paid to ORION AQUATICS',
+      rawSmsText: 'UL16T7R42C Confirmed. Ksh17,500.00 paid to ORION AQUATICS',
       evidenceNote: 'Duplicate of an earlier claim for the same M-Pesa reference — rejected (one live claim per reference).',
       status: 'rejected',
       duplicateWarning: true,
@@ -1042,7 +1028,7 @@ async function runSeed(): Promise<void> {
     {
       transId: 'UL15K9W21B',
       transType: 'C2B',
-      transAmountKes: 8500,
+      transAmountKes: 10500,
       msisdn: '254722418902',
       billRefNumber: 'ZURI-DEC',
       transTime: '2026-12-15 14:22:10',
@@ -1051,7 +1037,7 @@ async function runSeed(): Promise<void> {
     {
       transId: 'UL16P3N88M',
       transType: 'STK',
-      transAmountKes: 15000,
+      transAmountKes: 17500,
       msisdn: '254734902114',
       billRefNumber: 'SHAH-SQUAD',
       transTime: '2026-12-16 07:48:03',

@@ -5,6 +5,7 @@ import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest, ProductVisual } from '../components/BrandMark';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
+import { FEE_TIERS, SESSION_RATE_KES } from '../shared/fees';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
 interface PublicCatalog {
@@ -235,9 +236,35 @@ export default function PublicLanding() {
           ))}
         </ol>
 
+        <div id="fees" className="mt-14 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
+          <div className="flex flex-col gap-1 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <h3 className="font-display text-xl font-bold text-[#0B1F3A]">Training fees</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                One simple rate for every squad: Rubber Ducks, Development I, Development II and
+                Constellation. All fees in Kenya Shillings (KES).
+              </p>
+            </div>
+            <div className="font-mono-num text-sm font-semibold text-[#0284C7]">
+              KES {SESSION_RATE_KES.toLocaleString()} per weekly session
+            </div>
+          </div>
+          <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+            {FEE_TIERS.map((t) => (
+              <div key={t.sessionsPerWeek} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
+                <div className="text-xs font-semibold text-slate-500">{t.label} / week</div>
+                <div className="mt-1 font-mono-num text-lg font-bold text-[#0B1F3A]">
+                  KES {t.monthlyFeeKes.toLocaleString()}
+                </div>
+                <div className="text-xs text-slate-500">per month</div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <h3 className="mt-14 font-display text-xl font-bold text-[#0B1F3A]">Where to join</h3>
         <p className="mt-1 text-sm text-slate-600">
-          Swimmers are placed by assessment rather than age alone. Fees and ages shown per branch.
+          Swimmers are placed by assessment rather than age alone. Ages shown per branch.
         </p>
 
         <div className="mt-8">
@@ -256,7 +283,7 @@ export default function PublicLanding() {
                     {squadForProgramme(prog.name)?.tag ?? `0${idx + 1}`} · {prog.level} · {prog.ageRange}
                   </span>
                   <span className="font-mono-num font-semibold text-[#0284C7]">
-                    KES {prog.monthlyFeeKes.toLocaleString()}/mo
+                    from KES {FEE_TIERS[0]!.monthlyFeeKes.toLocaleString()}/mo
                   </span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A]">{prog.name}</h3>
@@ -264,7 +291,7 @@ export default function PublicLanding() {
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">{prog.description}</p>
               </div>
               <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                <span>{prog.sessionsPerWeek} coached sessions / week</span>
+                <span>1–5 coached sessions / week</span>
                 <button
                   type="button"
                   onClick={handlePortalEnter}

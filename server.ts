@@ -1,3 +1,4 @@
+import { monthlyFeeKes } from './src/shared/fees.ts';
 import 'dotenv/config';
 import express, { type Response } from 'express';
 import path from 'path';
@@ -124,6 +125,22 @@ async function getUserContext(uid: string) {
 }
 
 const BILLABLE_STATUSES = ['approved', 'active'];
+
+/**
+ * Monthly tuition base for an account: the chosen package (sessions per week x KES 3,500) per swimmer.
+ * The package is stored per account, so all swimmers on one account are billed at that tier; use an
+ * approved price override for exceptions. Falls back to the programme default.
+ */
+function tuitionBaseKes(
+  acc: { preferredPackageId: number | null },
+  prog: { monthlyFeeKes: number } | undefined,
+  packages: Array<{ id: number; priceKes: number }>,
+  swimmerCount: number,
+): number {
+  const pkg = packages.find((p) => p.id === acc.preferredPackageId);
+  const perSwimmer = pkg?.priceKes ?? prog?.monthlyFeeKes ?? monthlyFeeKes(3);
+  return perSwimmer * Math.max(1, swimmerCount);
+}
 const BILLING_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
 function sendSafeError(res: Response, status: number, message: string, err?: unknown) {
@@ -1646,12 +1663,13 @@ async function startServer() {
       const ctx = await requirePrivilegedStaff(req, res, 'finance:runs');
       if (!ctx) return;
 
-      const [allAccounts, swimmers, programmes, overrides, allInvoices] = await Promise.all([
+      const [allAccounts, swimmers, programmes, overrides, allInvoices, packages] = await Promise.all([
         db.select().from(crmAccounts),
         db.select().from(crmSwimmers),
         db.select().from(academyProgrammes),
         db.select().from(billingPriceOverrides),
         db.select().from(billingInvoices).orderBy(desc(billingInvoices.id)),
+        db.select().from(academyPackages),
       ]);
       const accounts = allAccounts.filter((a) => branchAllowed(ctx, a.branchId));
       const invoices = allInvoices.filter((i) => branchAllowed(ctx, i.branchId));
@@ -1660,7 +1678,7 @@ async function startServer() {
       const preview = accounts.map((acc) => {
         const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
         const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
-        const baseKes = (prog?.monthlyFeeKes ?? 10000) * Math.max(1, accSwimmers.length);
+        const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
         const accOverrides = overrides.filter((o) => o.accountId === acc.id);
         const activeOverride = accOverrides.find((o) => o.status === 'approved');
         const expiredOverride = accOverrides.find((o) => o.status === 'expired');
@@ -1717,6 +1735,7 @@ async function startServer() {
         const accounts = (await db.select().from(crmAccounts)).filter((a) => branchAllowed(ctx, a.branchId));
         const swimmers = await db.select().from(crmSwimmers);
         const programmes = await db.select().from(academyProgrammes);
+        const packages = await db.select().from(academyPackages);
         const overrides = await db.select().from(billingPriceOverrides);
 
         let createdCount = 0;
@@ -1732,7 +1751,7 @@ async function startServer() {
 
           const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
           const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
-          const baseKes = (prog?.monthlyFeeKes ?? 10000) * Math.max(1, accSwimmers.length);
+          const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
           const activeOverride = overrides.find((o) => o.accountId === acc.id && o.status === 'approved');
           const discountKes = activeOverride ? Math.round((baseKes * activeOverride.discountPercent) / 100) : 0;
           const amountKes = Math.max(0, baseKes - discountKes);

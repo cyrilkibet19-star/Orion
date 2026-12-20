@@ -1,3 +1,4 @@
+import { FEE_TIERS, monthlyFeeKes, SESSION_RATE_KES } from '../src/shared/fees.ts';
 // Run with: npm run test:logic
 import assert from 'node:assert/strict';
 import { buildPaymentInstructions, validatePaymentChannel } from '../src/shared/paymentChannel.ts';
@@ -175,4 +176,10 @@ check('feed is sorted by date then time', () => {
   assert.deepEqual(keys, [...keys].sort());
 });
 
+
+check('fee tiers: KES 3,500 per weekly session, 1-5 sessions, invalid rejected', () => {
+  assert.deepEqual(FEE_TIERS.map((t) => t.monthlyFeeKes), [3500, 7000, 10500, 14000, 17500]);
+  assert.equal(SESSION_RATE_KES, 3500);
+  for (const bad of [0, 6, 2.5, -1]) assert.throws(() => monthlyFeeKes(bad));
+});
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

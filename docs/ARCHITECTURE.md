@@ -63,6 +63,8 @@ Staff pages must not be reachable from the public client site, yet must share th
 - **Payments staging:** `daraja_staging` (no live Daraja webhook exists in this repo)
 - **Operations (new):** `ops_slots`, `ops_slot_bookings`, `ops_attendance_log`, `ops_calendar_events`; `ops_audit_logs`
 
+**Tuition pricing:** flat KES 3,500 per weekly session (1–5 sessions), see `src/shared/fees.ts` and `SQUAD_PATHWAY.md`. Billing runs use the account's package × swimmers.
+
 **Rule:** pool (venue) charges never join to Orion receivables; they are paid directly to the venue.
 
 ## 5. Payments: Buy Goods Till or Paybill (configurable)
