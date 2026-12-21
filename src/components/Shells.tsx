@@ -91,6 +91,7 @@ const SUPERADMIN_JUMP_GROUPS = [
     label: 'Finance, Shop & Comms',
     items: [
       { path: '/admin/finance/payment-settings', label: 'Finance · Payment Settings' },
+      { path: '/superadmin/users', label: 'Superadmin · Users' },
       { path: '/admin/settings', label: 'Admin · Settings (fees, venues, pool charges)' },
       { path: '/admin/finance/runs', label: 'Finance · Billing Runs' },
       { path: '/admin/finance/verify', label: 'Finance · Payment Verify' },
@@ -387,6 +388,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
       label: 'Finance',
       items: [
         { to: '/admin/finance/payment-settings', label: 'Payment Settings', icon: Landmark, show: isSuperadmin || has('finance:payment_settings') },
+        { to: '/superadmin/users', label: 'Users', icon: Users, show: isSuperadmin },
         { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontal, show: isSuperadmin || has('config:pricing') || has('config:venues') || has('config:pool_charges') },
         { to: '/admin/finance/runs', label: 'Billing Runs', icon: Receipt, show: isSuperadmin || has('finance:runs') || true },
         { to: '/admin/finance/verify', label: 'Payment Verify', icon: CheckCircle2, show: isSuperadmin || has('finance:verify') || true },

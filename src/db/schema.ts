@@ -16,6 +16,10 @@ export const users = pgTable('users', {
   displayName: text('display_name').notNull().default(''),
   mfaVerifiedAt: timestamp('mfa_verified_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
+  // active | disabled | deleted. Anything but 'active' is refused on every authenticated request.
+  status: text('status').notNull().default('active'),
+  statusReason: text('status_reason').notNull().default(''),
+  statusChangedAt: timestamp('status_changed_at'),
 });
 
 export const coreBranches = pgTable('core_branches', {

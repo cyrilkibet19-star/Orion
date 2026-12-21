@@ -52,6 +52,7 @@ import {
 } from './src/shared/config.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
+import { adminAuth } from './src/lib/firebase-admin.ts';
 import { validatePaymentChannel } from './src/shared/paymentChannel.ts';
 import {
   ATTENDANCE_STATUSES,
@@ -4037,6 +4038,10 @@ async function startServer() {
       sendSafeError(res, 403, 'Superadmin role required for delegation.');
       return null;
     }
+    if (!mfaSatisfied(req.user, ctx.user.mfaVerifiedAt)) {
+      sendSafeError(res, 403, 'MFA verification required for superadmin actions.');
+      return null;
+    }
     return { ...ctx, active };
   }
 
@@ -4195,6 +4200,183 @@ async function startServer() {
       res.json({ ok: true });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to revoke delegation.', err);
+    }
+  });
+
+  // ---- Users directory: list, change role, deactivate/reactivate, delete (superadmin only) ----
+  async function firebaseUserAction(uid: string, action: 'disable' | 'enable' | 'delete'): Promise<'ok' | 'skipped' | 'failed'> {
+    if (uid.startsWith('pending:') || uid.startsWith('deleted:')) return 'skipped';
+    const a = adminAuth as unknown as Record<string, ((...args: unknown[]) => Promise<unknown>) | undefined>;
+    try {
+      if (action === 'delete') {
+        if (typeof a['deleteUser'] !== 'function') return 'skipped';
+        await a['deleteUser'](uid);
+      } else {
+        if (typeof a['updateUser'] !== 'function') return 'skipped';
+        await a['updateUser'](uid, { disabled: action === 'disable' });
+        if (action === 'disable' && typeof a['revokeRefreshTokens'] === 'function') await a['revokeRefreshTokens'](uid);
+      }
+      return 'ok';
+    } catch (err) {
+      console.error(`Firebase ${action} failed for a user:`, err instanceof Error ? err.message : err);
+      return 'failed';
+    }
+  }
+
+  async function activeSuperadminIds(): Promise<number[]> {
+    const rows = await db
+      .select({ userId: coreMemberships.userId })
+      .from(coreMemberships)
+      .innerJoin(users, eq(users.id, coreMemberships.userId))
+      .where(and(eq(coreMemberships.role, 'superadmin'), eq(coreMemberships.isActive, true), eq(users.status, 'active')));
+    return [...new Set(rows.map((r) => r.userId))];
+  }
+
+  app.get('/api/superadmin/users', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireSuperadmin(req, res);
+      if (!ctx) return;
+      const [allUsers, mems, branches, accounts] = await Promise.all([
+        db.select().from(users).orderBy(desc(users.id)),
+        db.select().from(coreMemberships),
+        db.select().from(coreBranches),
+        db.select().from(crmAccounts),
+      ]);
+      const q = String(req.query['q'] ?? '').trim().toLowerCase();
+      const roleF = String(req.query['role'] ?? '');
+      const statusF = String(req.query['status'] ?? '');
+      const rows = allUsers.map((u) => {
+        const ms = mems.filter((m) => m.userId === u.id);
+        const active = ms.find((m) => m.isActive);
+        const acc = accounts.find((a) => a.ownerUserId === u.id);
+        const pending = u.uid.startsWith('pending:');
+        return {
+          id: u.id,
+          email: u.email,
+          displayName: u.displayName,
+          status: u.status === 'active' && pending ? 'invited' : u.status,
+          statusReason: u.statusReason,
+          createdAt: u.createdAt,
+          isSelf: u.id === ctx.user.id,
+          activeRole: active?.role ?? null,
+          branchName: active ? (branches.find((b) => b.id === active.branchId)?.name ?? 'All venues') : null,
+          roles: ms.map((m) => ({ id: m.id, role: m.role, branchId: m.branchId, isActive: m.isActive })),
+          accountCode: acc?.accountCode ?? null,
+          onboardingStatus: acc?.onboardingStatus ?? null,
+        };
+      }).filter((r) =>
+        (!q || r.email.toLowerCase().includes(q) || r.displayName.toLowerCase().includes(q) || (r.accountCode ?? '').toLowerCase().includes(q)) &&
+        (!roleF || r.roles.some((m) => m.role === roleF && m.isActive)) &&
+        (!statusF || r.status === statusF),
+      );
+      res.json({ users: rows.slice(0, 500), total: rows.length, branches, roles: Object.keys(ROLE_CAPABILITIES) });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to load users.', err);
+    }
+  });
+
+  app.patch('/api/superadmin/users/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireSuperadmin(req, res);
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const target = (await db.select().from(users).where(eq(users.id, id)))[0];
+      if (!target) return sendSafeError(res, 404, 'User not found.');
+      if (target.status === 'deleted') return sendSafeError(res, 409, 'That account has been deleted.');
+      const body = (req.body ?? {}) as { action?: string; reason?: string; role?: string; branchId?: number | null };
+      const reason = String(body.reason ?? '').trim().slice(0, 300);
+      if (target.id === ctx.user.id) return sendSafeError(res, 400, 'You cannot change your own account here. Ask another superadmin.');
+      const targetIsSuper = (await activeSuperadminIds()).includes(target.id);
+      const othersLeft = (await activeSuperadminIds()).filter((x) => x !== target.id).length;
+
+      if (body.action === 'deactivate') {
+        if (reason.length < 3) return sendSafeError(res, 400, 'Give a reason (at least 3 characters).');
+        if (targetIsSuper && othersLeft === 0) return sendSafeError(res, 400, 'This is the last active superadmin and cannot be deactivated.');
+        await db.update(users).set({ status: 'disabled', statusReason: reason, statusChangedAt: new Date() }).where(eq(users.id, id));
+        const fb = await firebaseUserAction(target.uid, 'disable');
+        await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'USER_DEACTIVATED', 'users', id, `${target.email}: ${reason} (identity provider: ${fb})`));
+        return res.json({ ok: true, identityProvider: fb });
+      }
+      if (body.action === 'reactivate') {
+        await db.update(users).set({ status: 'active', statusReason: '', statusChangedAt: new Date() }).where(eq(users.id, id));
+        const fb = await firebaseUserAction(target.uid, 'enable');
+        await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'USER_REACTIVATED', 'users', id, `${target.email} (identity provider: ${fb})`));
+        return res.json({ ok: true, identityProvider: fb });
+      }
+      if (body.action === 'set_role') {
+        const role = String(body.role ?? '');
+        if (!ROLE_CAPABILITIES[role] || role === 'parent') return sendSafeError(res, 400, 'Choose a staff role.');
+        if (targetIsSuper && role !== 'superadmin' && othersLeft === 0) return sendSafeError(res, 400, 'This is the last active superadmin; their role cannot be changed.');
+        let branchId: number | null = null;
+        if (!ORG_WIDE_ROLES.has(role)) {
+          const bid = Number(body.branchId);
+          const b = Number.isInteger(bid) && bid > 0 ? (await db.select().from(coreBranches).where(eq(coreBranches.id, bid)))[0] : undefined;
+          if (!b || !b.active) return sendSafeError(res, 400, 'This role needs an active venue.');
+          branchId = b.id;
+        }
+        await db.update(coreMemberships).set({ isActive: false }).where(eq(coreMemberships.userId, id));
+        const existing = (await db.select().from(coreMemberships).where(and(eq(coreMemberships.userId, id), eq(coreMemberships.role, role))))[0];
+        if (existing) await db.update(coreMemberships).set({ branchId, capabilities: ROLE_CAPABILITIES[role]!, isActive: true }).where(eq(coreMemberships.id, existing.id));
+        else await db.insert(coreMemberships).values({ userId: id, branchId, role, capabilities: ROLE_CAPABILITIES[role]!, isActive: true });
+        await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'USER_ROLE_CHANGED', 'users', id, `${target.email} -> ${role} (${branchId ?? 'all venues'})`));
+        return res.json({ ok: true });
+      }
+      return sendSafeError(res, 400, 'Unknown action.');
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to update user.', err);
+    }
+  });
+
+  // Delete = anonymise. Money, signed forms and audit history must survive, so the person is
+  // removed (identity, contact details, sign-in) and the records are kept without a name.
+  app.delete('/api/superadmin/users/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requireSuperadmin(req, res);
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      const target = (await db.select().from(users).where(eq(users.id, id)))[0];
+      if (!target) return sendSafeError(res, 404, 'User not found.');
+      if (target.status === 'deleted') return sendSafeError(res, 409, 'That account is already deleted.');
+      if (target.id === ctx.user.id) return sendSafeError(res, 400, 'You cannot delete your own account.');
+      const body = (req.body ?? {}) as { confirmEmail?: string; reason?: string; acknowledgeBalance?: boolean };
+      if (String(body.confirmEmail ?? '').trim().toLowerCase() !== target.email.trim().toLowerCase()) {
+        return sendSafeError(res, 400, 'Type the user\'s email address exactly to confirm deletion.');
+      }
+      const reason = String(body.reason ?? '').trim().slice(0, 300);
+      if (reason.length < 3) return sendSafeError(res, 400, 'Give a reason (at least 3 characters).');
+      const supers = await activeSuperadminIds();
+      if (supers.includes(target.id) && supers.filter((x) => x !== target.id).length === 0) {
+        return sendSafeError(res, 400, 'This is the last active superadmin and cannot be deleted.');
+      }
+      const accts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, id));
+      let owing = 0;
+      for (const a of accts) {
+        const inv = await db.select().from(billingInvoices).where(eq(billingInvoices.accountId, a.id));
+        owing += inv.filter((i) => i.status === 'issued' || i.status === 'partially_paid').reduce((sum, i) => sum + Math.max(0, i.amountKes - i.paidKes), 0);
+      }
+      if (owing > 0 && !body.acknowledgeBalance) {
+        return res.status(409).json({ error: `This family still owes KES ${owing.toLocaleString()}. Confirm to delete anyway; the invoices are kept.`, owingKes: owing, needsAcknowledgement: true });
+      }
+      const oldUid = target.uid;
+      await db.transaction(async (tx) => {
+        await tx.update(coreMemberships).set({ isActive: false }).where(eq(coreMemberships.userId, id));
+        for (const a of accts) {
+          await tx.update(crmAccounts).set({
+            guardianName: 'Deleted user', guardianPhone: '', guardianEmail: '', whatsappNumber: '',
+            emergencyContactName: '', emergencyContactPhone: '', onboardingStatus: 'closed',
+          }).where(eq(crmAccounts.id, a.id));
+        }
+        await tx.update(users).set({
+          uid: `deleted:${id}`, email: `deleted-${id}@deleted.invalid`, displayName: 'Deleted user',
+          status: 'deleted', statusReason: reason, statusChangedAt: new Date(), mfaVerifiedAt: null,
+        }).where(eq(users.id, id));
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'USER_DELETED', 'users', id,
+          `${target.email} anonymised. Reason: ${reason}. Accounts closed: ${accts.length}. Outstanding KES ${owing} kept on invoices.`));
+      });
+      const fb = await firebaseUserAction(oldUid, 'delete');
+      res.json({ ok: true, identityProvider: fb, accountsClosed: accts.length });
+    } catch (err) {
+      sendSafeError(res, 500, 'Unable to delete user.', err);
     }
   });
 

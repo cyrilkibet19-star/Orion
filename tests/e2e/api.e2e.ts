@@ -66,6 +66,7 @@ async function main() {
   const adminK = await mkStaff('adminkaren', 'branch_finance_admin', karen);
   const owner1 = await mkStaff('owner1', 'owner', null);
   const owner2 = await mkStaff('owner2', 'owner', null);
+  const sup = await mkStaff('super1', 'superadmin', null);
   const noMfaAdmin = { ...(await mkStaff('nomfa', 'general_manager', null)), mfa: false };
 
   // Parent households with approved accounts and swimmers
@@ -469,6 +470,74 @@ async function main() {
     assert.equal((await buy()).status, 400, 'removed product cannot be bought');
     const aud = (await db.query("select action from ops_audit_logs where target_type='commerce_products' and target_id=$1", [String(id)])).rows.map((r: any) => r.action);
     assert.ok(aud.includes('PRODUCT_CREATED') && aud.includes('PRODUCT_REMOVED') && aud.includes('PRODUCT_STOCK_SET'));
+  });
+
+  // ------------------------------------------------------------------ users directory
+  await t('users directory: superadmin only, needs MFA, client host 404', async () => {
+    assert.equal((await call(owner1, 'GET', '/api/superadmin/users')).status, 403);
+    assert.equal((await call(adminK, 'GET', '/api/superadmin/users')).status, 403);
+    assert.equal((await call(p1.who, 'GET', '/api/superadmin/users')).status, 403);
+    assert.equal((await call(sup, 'GET', '/api/superadmin/users', undefined, CLIENT_HOST)).status, 404);
+    const noMfa = await call({ ...sup, mfa: false }, 'GET', '/api/superadmin/users');
+    assert.equal(noMfa.status, 403);
+    const list = await call(sup, 'GET', '/api/superadmin/users?q=owner');
+    assert.equal(list.status, 200);
+    assert.ok(list.json.users.length >= 1);
+  });
+  await t('deactivate locks the user out at once; reactivate restores; guards hold', async () => {
+    const victim = await mkStaff('victim1', 'coach', karen);
+    const vid = (await db.query('select id from users where uid=$1', [victim.uid])).rows[0].id;
+    assert.equal((await call(victim, 'GET', '/api/coach/workspace')).status, 200);
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${vid}`, { action: 'deactivate' })).status, 400, 'reason required');
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${vid}`, { action: 'deactivate', reason: 'left the club' })).status, 200);
+    const locked = await call(victim, 'GET', '/api/coach/workspace');
+    assert.equal(locked.status, 403);
+    assert.equal(locked.json.code, 'ACCOUNT_DISABLED');
+    assert.equal((await call(victim, 'POST', '/api/auth/bootstrap')).status, 403);
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${vid}`, { action: 'reactivate' })).status, 200);
+    assert.equal((await call(victim, 'GET', '/api/coach/workspace')).status, 200);
+    const selfId = (await db.query('select id from users where uid=$1', [sup.uid])).rows[0].id;
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${selfId}`, { action: 'deactivate', reason: 'oops oops' })).status, 400, 'not self');
+    assert.equal((await call(sup, 'DELETE', `/api/superadmin/users/${selfId}`, { confirmEmail: sup.email, reason: 'oops oops' })).status, 400, 'not self');
+  });
+  await t('change role moves venue/role and is audited; parent role cannot be assigned', async () => {
+    const u = await mkStaff('mover1', 'coach', karen);
+    const uid = (await db.query('select id from users where uid=$1', [u.uid])).rows[0].id;
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${uid}`, { action: 'set_role', role: 'parent' })).status, 400);
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${uid}`, { action: 'set_role', role: 'branch_finance_admin' })).status, 400, 'venue required');
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${uid}`, { action: 'set_role', role: 'branch_finance_admin', branchId: rongai })).status, 200);
+    const m = (await db.query('select role, branch_id from core_memberships where user_id=$1 and is_active', [uid])).rows;
+    assert.deepEqual(m.map((r: any) => [r.role, r.branch_id]), [['branch_finance_admin', rongai]]);
+    assert.equal((await call(u, 'GET', '/api/admin/config')).status, 200);
+    assert.ok((await db.query("select 1 from ops_audit_logs where action='USER_ROLE_CHANGED'")).rowCount! >= 1);
+  });
+  await t('delete anonymises the person, keeps invoices; needs typed email and acknowledgement of debt', async () => {
+    const parent = await mkParent('del1', ['Zed']);
+    const pid = (await db.query('select id from users where uid=$1', [parent.who.uid])).rows[0].id;
+    await db.query("insert into billing_invoices (account_id, branch_id, invoice_number, billing_month, description, amount_kes, paid_kes, status, due_date) values ($1,$2,'INV-DEL-1','2027-03','Tuition',5000,1000,'issued','2027-03-10')", [parent.acc, karen]);
+    const email = (await db.query('select email from users where id=$1', [pid])).rows[0].email as string;
+    assert.equal((await call(sup, 'DELETE', `/api/superadmin/users/${pid}`, { confirmEmail: 'nope', reason: 'requested by family' })).status, 400, 'wrong email');
+    const first = await call(sup, 'DELETE', `/api/superadmin/users/${pid}`, { confirmEmail: email, reason: 'requested by family' });
+    assert.equal(first.status, 409);
+    assert.equal(first.json.owingKes, 4000);
+    const done = await call(sup, 'DELETE', `/api/superadmin/users/${pid}`, { confirmEmail: email, reason: 'requested by family', acknowledgeBalance: true });
+    assert.equal(done.status, 200, JSON.stringify(done.json));
+    const u = (await db.query('select email, display_name, status from users where id=$1', [pid])).rows[0];
+    assert.equal(u.status, 'deleted');
+    assert.ok(!u.email.includes('del1'));
+    const acc = (await db.query('select guardian_name, guardian_email, onboarding_status from crm_accounts where id=$1', [parent.acc])).rows[0];
+    assert.deepEqual([acc.guardian_name, acc.guardian_email, acc.onboarding_status], ['Deleted user', '', 'closed']);
+    assert.equal((await db.query("select count(*)::int c from billing_invoices where invoice_number='INV-DEL-1'")).rows[0].c, 1, 'invoice kept');
+    assert.notEqual((await call(parent.who, 'GET', '/api/parent/payment-channel')).status, 200, 'old sign-in no longer works for that household');
+    assert.equal((await call(sup, 'DELETE', `/api/superadmin/users/${pid}`, { confirmEmail: email, reason: 'again again' })).status, 409);
+    assert.ok((await db.query("select 1 from ops_audit_logs where action='USER_DELETED'")).rowCount! >= 1);
+  });
+  await t('a superadmin can deactivate another superadmin, who is then locked out', async () => {
+    const other = await mkStaff('sup2', 'superadmin', null);
+    const oid = (await db.query('select id from users where uid=$1', [other.uid])).rows[0].id;
+    assert.equal((await call(other, 'GET', '/api/superadmin/users')).status, 200);
+    assert.equal((await call(sup, 'PATCH', `/api/superadmin/users/${oid}`, { action: 'deactivate', reason: 'rotating admins' })).status, 200);
+    assert.equal((await call(other, 'GET', '/api/superadmin/users')).status, 403);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

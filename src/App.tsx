@@ -36,6 +36,7 @@ const AdminEvents = lazy(() => import('./pages/admin/AdminEvents'));
 const AdminComms = lazy(() => import('./pages/admin/AdminComms'));
 const AdminSyncConflicts = lazy(() => import('./pages/admin/AdminSyncConflicts'));
 const SuperadminConsole = lazy(() => import('./pages/admin/SuperadminConsole'));
+const SuperadminUsers = lazy(() => import('./pages/admin/SuperadminUsers'));
 const AdminFamilyDocuments = lazy(() => import('./pages/admin/AdminFamilyDocuments'));
 const AdminAssistedOnboarding = lazy(() => import('./pages/admin/AdminAssistedOnboarding'));
 const AdminPaymentSettings = lazy(() => import('./pages/admin/AdminPaymentSettings'));
@@ -311,6 +312,19 @@ export default function App() {
                     <AuthGate>
                       <SuperadminGuard>
                         <SuperadminConsole />
+                      </SuperadminGuard>
+                    </AuthGate>
+                  </StaffSurface>
+                }
+              />
+
+              <Route
+                path="/superadmin/users"
+                element={
+                  <StaffSurface>
+                    <AuthGate>
+                      <SuperadminGuard>
+                        <SuperadminUsers />
                       </SuperadminGuard>
                     </AuthGate>
                   </StaffSurface>

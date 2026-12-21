@@ -1,6 +1,9 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { DecodedIdToken } from 'firebase-admin/auth';
+import { eq } from 'drizzle-orm';
 import { adminAuth } from '../lib/firebase-admin.ts';
+import { db } from '../db/index.ts';
+import { users } from '../db/schema.ts';
 
 export interface AuthRequest extends Request {
   user?: DecodedIdToken;
@@ -25,11 +28,23 @@ export const requireAuth = async (
 
   try {
     req.user = await adminAuth.verifyIdToken(token);
-    next();
-    return;
   } catch (error) {
     console.error('Error verifying Firebase ID token:', error);
     res.status(401).json({ error: 'Unauthorized: Invalid token' });
     return;
   }
+
+  // A deactivated or deleted account is locked out immediately, even while its token is still valid.
+  try {
+    const row = (await db.select({ status: users.status }).from(users).where(eq(users.uid, req.user.uid)))[0];
+    if (row && row.status !== 'active') {
+      res.status(403).json({ error: 'This account has been deactivated. Contact your administrator.', code: 'ACCOUNT_DISABLED' });
+      return;
+    }
+  } catch (error) {
+    console.error('Account status check failed:', error);
+    res.status(503).json({ error: 'Service temporarily unavailable.' });
+    return;
+  }
+  next();
 };

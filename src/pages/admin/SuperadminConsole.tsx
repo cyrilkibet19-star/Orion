@@ -364,6 +364,9 @@ export default function SuperadminConsole() {
             <Shield className="h-4 w-4" />
             <span>Superadmin Engineering &amp; Fine-Tuning Console</span>
           </div>
+          <Link to="/superadmin/users" className="mt-3 inline-block rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-semibold text-white hover:bg-sky-500">
+            Manage users →
+          </Link>
           <h1 className="mt-1.5 font-display text-2xl font-bold tracking-tight">
             All Portal Pages &amp; Route Directory
           </h1>

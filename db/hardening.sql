@@ -167,5 +167,9 @@ DO $$ BEGIN
     ALTER TABLE commerce_products DROP CONSTRAINT IF EXISTS chk_product_price;
     ALTER TABLE commerce_products ADD CONSTRAINT chk_product_price CHECK (price_kes >= 0);
   END IF;
+  IF to_regclass('users') IS NOT NULL THEN
+    ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_user_status;
+    ALTER TABLE users ADD CONSTRAINT chk_user_status CHECK (status IN ('active','disabled','deleted'));
+  END IF;
 END $$;
 COMMIT;

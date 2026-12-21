@@ -121,6 +121,9 @@
 | GET | `/api/superadmin/delegations` | Signed-in user |  | Staff host only |
 | POST | `/api/superadmin/delegations` | Signed-in user |  | Staff host only |
 | DELETE | `/api/superadmin/delegations/:id` | Signed-in user |  | Staff host only |
+| GET | `/api/superadmin/users` | Signed-in user |  | Staff host only |
+| PATCH | `/api/superadmin/users/:id` | Signed-in user |  | Staff host only |
+| DELETE | `/api/superadmin/users/:id` | Signed-in user |  | Staff host only |
 
 ## Other
 
