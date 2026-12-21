@@ -9,7 +9,7 @@ export interface PublicCatalogData {
   programmes: Array<{ id: number; branchId: number; name: string; level: string; ageRange: string; description: string; monthlyFeeKes: number; sessionsPerWeek: number }>;
   packages: Array<{ id: number; programmeId: number; name: string; billingCycle: string; priceKes: number; sessionsIncluded: number }>;
   products: Array<{ id: number; name: string; category: string; description: string; priceKes: number; imageUrl: string }>;
-  events: Array<{ id: number; title: string; eventType: string; eventDate: string; venue: string; feeKes: number }>;
+  events: Array<{ id: number; branchId: number; title: string; eventType: string; eventDate: string; venue: string; feeKes: number; minAge: number; maxAge: number; eligibleProgrammes: string; description: string; capacity: number; registeredCount: number }>;
   poolCharges: Array<{ id: number; branchId: number; name: string; amountKes: number; basis: string; note: string }>;
   schedule: PublicSlot[];
   settings: { recommendedSessionsPerWeek: number };

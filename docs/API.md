@@ -87,6 +87,7 @@
 | POST | `/api/admin/shop/orders/:id/fulfil` | Admin (MFA, venue-scoped) | `admin:shop` | Staff host only |
 | GET | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| PATCH | `/api/admin/events/:id` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | GET | `/api/admin/comms` | Admin (MFA, venue-scoped) | `admin:comms` | Staff host only |
 | POST | `/api/admin/comms/broadcast` | Admin (MFA, venue-scoped) | `admin:comms` | Staff host only |
 | GET | `/api/admin/attendance/conflicts` | Admin (MFA, venue-scoped) | `admin:conflicts` | Staff host only |

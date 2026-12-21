@@ -353,6 +353,9 @@ export const eventsGalas = pgTable('events_galas', {
   transportNotes: text('transport_notes').notNull().default(''),
   capacity: integer('capacity').notNull().default(40),
   registeredCount: integer('registered_count').notNull().default(0),
+  description: text('description').notNull().default(''),
+  // Soft remove: hidden from visitors and parents, kept for existing registrations and invoices.
+  active: boolean('active').notNull().default(true),
 });
 
 export const eventsRegistrations = pgTable('events_registrations', {

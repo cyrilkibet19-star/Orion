@@ -82,11 +82,12 @@ Everything below is editable by admins in the staff portal (`/admin/settings`, `
 |---|---|---|---|
 | Fee tiers (sessions/week → KES/month) | Settings → Fees | owner, general manager, superadmin (`config:pricing`) | One price per tier, applied to every programme (`academy_packages`). Removed tiers are hidden from new sign-ups; issued invoices never change. |
 | Recommended sessions per week | Settings → Fees | `config:pricing` | `org_settings`. A recommendation, never a requirement. |
-| Venues | Settings → Venues | owner, superadmin (`config:venues`) | New venue is created with the three standard squads and current fee tiers. Deactivating hides it publicly and blocks new slots; history is kept. |
+| Venues | Settings → Venues | owner, superadmin (`config:venues`) | Every squad runs at every venue (sign-up does not separate squads by branch). New venue is created with the three standard squads and current fee tiers. Deactivating hides it publicly and blocks new slots; history is kept. |
 | Pool charges | Settings → Pool charges | org-wide roles; venue admins for their own venue (`config:pool_charges`) | `billing_venue_rates`. Shown to families. Paid to the venue; **never** part of Orion receivables. Per-account charge generation is not built. |
 | Training days/times | Slots | `ops:slots_manage` | Public schedule and the sign-up day picker read active slots. |
 | Products: add / price / remove | Shop | org-wide roles (`shop:manage_catalog`) | Remove is a soft delete (`active=false`), past orders are kept. Checkout always charges the current DB price. |
 | Product stock | Shop | `admin:shop`, own venue only | Per size per venue. |
+| Events, galas & camps | Events | `admin:events`; venue admins for their own venue | Nothing is seeded: an event shows on the landing page, parent portal and calendar only once an admin adds it. Every card field is editable (title, type, date, venue, fee, capacity, ages, open-to squads, description, transport notes). Remove is soft (`active=false`, registrations and invoices kept) and reversible; past events are hidden publicly; registration refuses full, removed or past events. |
 
 ## 6. Slots (all venues, all programmes)
 

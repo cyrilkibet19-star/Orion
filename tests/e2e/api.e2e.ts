@@ -540,6 +540,82 @@ async function main() {
     assert.equal((await call(other, 'GET', '/api/superadmin/users')).status, 403);
   });
 
+  // ------------------------------------------------------------------ events + all squads everywhere
+  await t('every squad is offered at every venue, with the full fee tiers', async () => {
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    for (const b of cat.json.branches) {
+      const names = cat.json.programmes.filter((p: any) => p.branchId === b.id).map((p: any) => p.name).sort();
+      assert.deepEqual(names, ['Constellation Performance Squad', 'Development Squad', 'Rubber Ducks Foundation Squad'], `branch ${b.code}`);
+    }
+  });
+  const goodEvent = (branchId: number, over: Record<string, unknown> = {}) => ({
+    branchId, title: 'Nairobi Invitational Gala', eventType: 'gala', eventDate: '2099-03-14', venue: 'Kasarani Aquatic Complex',
+    eligibleProgrammes: 'All squads', minAge: 5, maxAge: 17, feeKes: 3500, capacity: 2, transportNotes: 'Bus 6:30', description: 'Open meet', ...over,
+  });
+  let evId = 0;
+  await t('no events appear until an admin adds one', async () => {
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.equal(cat.json.events.length, 0);
+  });
+  await t('admins add an event and it appears publicly with every field they set', async () => {
+    const r = await call(owner1, 'POST', '/api/admin/events', goodEvent(karen));
+    assert.equal(r.status, 201, JSON.stringify(r.json));
+    evId = r.json.event.id;
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    const e = cat.json.events.find((x: any) => x.id === evId);
+    assert.ok(e && e.description === 'Open meet' && e.feeKes === 3500 && e.maxAge === 17);
+  });
+  await t('event input is validated', async () => {
+    for (const bad of [{ eventDate: '2099-02-30' }, { minAge: 12, maxAge: 8 }, { feeKes: -5 }, { capacity: 0 }, { title: ' ' }, { eventType: 'party' }]) {
+      assert.equal((await call(owner1, 'POST', '/api/admin/events', goodEvent(karen, bad))).status, 400, JSON.stringify(bad));
+    }
+  });
+  await t('a venue admin manages only their own venue events', async () => {
+    assert.equal((await call(adminK, 'POST', '/api/admin/events', goodEvent(rongai))).status, 403);
+    const own = await call(adminK, 'POST', '/api/admin/events', goodEvent(karen, { title: 'Karen Fun Day', feeKes: 0 }));
+    assert.equal(own.status, 201);
+    const rongaiEv = await call(owner1, 'POST', '/api/admin/events', goodEvent(rongai, { title: 'Rongai Camp', eventType: 'camp' }));
+    assert.equal((await call(adminK, 'PATCH', `/api/admin/events/${rongaiEv.json.event.id}`, { title: 'Hijack' })).status, 404);
+    const list = await call(adminK, 'GET', '/api/admin/events');
+    assert.ok(!list.json.events.some((x: any) => x.title === 'Rongai Camp'));
+    const edit = await call(adminK, 'PATCH', `/api/admin/events/${own.json.event.id}`, { title: 'Karen Fun Day 2', feeKes: 500 });
+    assert.equal(edit.status, 200);
+    assert.equal(edit.json.event.feeKes, 500);
+  });
+  await t('parents can register until the event is full', async () => {
+    const swimmer = p1.ids[0];
+    const reg = await call(p1.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: swimmer, consentSigned: true }, CLIENT_HOST);
+    assert.equal(reg.status, 200, JSON.stringify(reg.json));
+    assert.equal((await call(p1.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: p1.ids[1], consentSigned: true }, CLIENT_HOST)).status, 200);
+    const full = await call(p2.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: p2.ids[0], consentSigned: true }, CLIENT_HOST);
+    assert.equal(full.status, 409);
+    const lower = await call(owner1, 'PATCH', `/api/admin/events/${evId}`, { capacity: 1 });
+    assert.equal(lower.status, 409, 'cannot drop capacity below registrations');
+    const move = await call(owner1, 'PATCH', `/api/admin/events/${evId}`, { branchId: rongai });
+    assert.equal(move.status, 409, 'cannot move a registered event to another venue');
+  });
+  await t('removing an event hides it everywhere but keeps registrations; restore brings it back', async () => {
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${evId}`, { active: false })).status, 200);
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(!cat.json.events.some((x: any) => x.id === evId));
+    assert.equal((await call(p2.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: p2.ids[0], consentSigned: true }, CLIENT_HOST)).status, 404);
+    assert.equal((await db.query('select count(*)::int c from events_registrations where event_id=$1', [evId])).rows[0].c, 2, 'registrations kept');
+    assert.ok((await call(owner1, 'GET', '/api/admin/events')).json.events.some((x: any) => x.id === evId && x.active === false));
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${evId}`, { active: true })).status, 200);
+    assert.ok((await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.some((x: any) => x.id === evId));
+    assert.ok((await db.query("select 1 from ops_audit_logs where action='EVENT_REMOVED'")).rowCount! >= 1);
+  });
+  await t('past events are not shown to visitors', async () => {
+    const past = await call(owner1, 'POST', '/api/admin/events', goodEvent(karen, { title: 'Old Gala', eventDate: '2020-01-01' }));
+    assert.equal(past.status, 201);
+    const cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(!cat.json.events.some((x: any) => x.title === 'Old Gala'));
+  });
+  await t('only staff with events permission can manage events', async () => {
+    assert.equal((await call(coachK, 'POST', '/api/admin/events', goodEvent(karen))).status, 403);
+    assert.notEqual((await call(p1.who, 'POST', '/api/admin/events', goodEvent(karen), CLIENT_HOST)).status, 201);
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   await db.end();
   process.exit(failed ? 1 : 0);

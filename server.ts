@@ -49,6 +49,7 @@ import {
   validateVenue,
   validatePoolCharge,
   validateProduct,
+  validateEvent,
 } from './src/shared/config.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
@@ -227,7 +228,7 @@ async function startServer() {
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
         db.select().from(academyPackages).where(eq(academyPackages.active, true)).orderBy(asc(academyPackages.id)),
         db.select().from(commerceProducts).where(eq(commerceProducts.active, true)).orderBy(asc(commerceProducts.id)),
-        db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)),
+        db.select().from(eventsGalas).where(eq(eventsGalas.active, true)).orderBy(asc(eventsGalas.eventDate)),
         db.select().from(billingVenueRates).where(eq(billingVenueRates.active, true)).orderBy(asc(billingVenueRates.id)),
         db.select().from(opsSlots).where(eq(opsSlots.status, 'active')),
         loadOrgSettings(),
@@ -243,7 +244,8 @@ async function startServer() {
         programmes: programmes.filter((p) => live.has(p.branchId)),
         packages,
         products,
-        events,
+        // Only events an admin added, still active and not yet past.
+        events: events.filter((e) => live.has(e.branchId) && e.eventDate >= today),
         poolCharges: rates.filter((r) => live.has(r.branchId)),
         schedule,
         settings,
@@ -858,7 +860,9 @@ async function startServer() {
 
       const eventRows = await db.select().from(eventsGalas).where(eq(eventsGalas.id, eventId));
       const event = eventRows[0];
-      if (!event) return sendSafeError(res, 404, 'Event not found.');
+      if (!event || !event.active) return sendSafeError(res, 404, 'Event not found.');
+      if (event.eventDate < todayInNairobi()) return sendSafeError(res, 400, 'This event has already taken place.');
+      if (event.registeredCount >= event.capacity) return sendSafeError(res, 409, 'This event is full.');
 
       const swimmerRows = await db
         .select()
@@ -2108,13 +2112,16 @@ async function startServer() {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
       if (!ctx) return;
-      const [events, registrations] = await Promise.all([
+      const [events, registrations, regAccounts] = await Promise.all([
         db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)),
         db.select().from(eventsRegistrations).orderBy(desc(eventsRegistrations.createdAt)),
+        db.select().from(crmAccounts),
       ]);
-      const regAccounts = await db.select().from(crmAccounts);
       const okAccts = new Set(regAccounts.filter((a) => branchAllowed(ctx, a.branchId)).map((a) => a.id));
-      res.json({ events, registrations: registrations.filter((r) => okAccts.has(r.accountId)) });
+      res.json({
+        events: events.filter((e) => branchAllowed(ctx, e.branchId)),
+        registrations: registrations.filter((r) => okAccts.has(r.accountId)),
+      });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load events admin.', err);
     }
@@ -2124,54 +2131,57 @@ async function startServer() {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
       if (!ctx) return;
-      const {
-        branchId,
-        title,
-        eventType,
-        eventDate,
-        venue,
-        eligibleProgrammes,
-        minAge,
-        maxAge,
-        feeKes,
-        transportNotes,
-        capacity,
-      } = req.body as {
-        branchId: number;
-        title: string;
-        eventType: string;
-        eventDate: string;
-        venue: string;
-        eligibleProgrammes: string;
-        minAge: number;
-        maxAge: number;
-        feeKes: number;
-        transportNotes: string;
-        capacity: number;
-      };
-
-      const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
-
-      const created = await db
-        .insert(eventsGalas)
-        .values({
-          branchId: safeBranchId,
-          title,
-          eventType,
-          eventDate,
-          venue,
-          eligibleProgrammes,
-          minAge: minAge || 5,
-          maxAge: maxAge || 18,
-          feeKes,
-          transportNotes: transportNotes || '',
-          capacity: capacity || 40,
-        })
-        .returning();
-
-      res.json({ event: created[0] });
+      const v = validateEvent(req.body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const e = v.value;
+      if (!branchAllowed(ctx, e.branchId)) return sendSafeError(res, 403, 'You can only add events for your own venue.');
+      const venueRow = (await db.select().from(coreBranches).where(eq(coreBranches.id, e.branchId!)))[0];
+      if (!venueRow || !venueRow.active) return sendSafeError(res, 400, 'Choose an active venue.');
+      const created = (await db.insert(eventsGalas).values({
+        branchId: e.branchId!, title: e.title!, eventType: e.eventType!, eventDate: e.eventDate!, venue: e.venue!,
+        eligibleProgrammes: e.eligibleProgrammes!, minAge: e.minAge!, maxAge: e.maxAge!, feeKes: e.feeKes!,
+        transportNotes: e.transportNotes ?? '', description: e.description ?? '', capacity: e.capacity!,
+      }).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'EVENT_CREATED', 'events_galas', created.id, `Event "${created.title}" added for ${created.eventDate}`));
+      res.status(201).json({ event: created });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to create event.', err);
+    }
+  });
+
+  // Edit any field, or remove/restore (soft: existing registrations and invoices are kept).
+  app.patch('/api/admin/events/:id', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
+      if (!ctx) return;
+      const id = Number(req.params['id']);
+      if (!Number.isInteger(id) || id < 1) return sendSafeError(res, 400, 'Invalid event.');
+      const cur = (await db.select().from(eventsGalas).where(eq(eventsGalas.id, id)))[0];
+      if (!cur || !branchAllowed(ctx, cur.branchId)) return sendSafeError(res, 404, 'Event not found.');
+      const body = (req.body ?? {}) as Record<string, unknown>;
+      const v = validateEvent(body, true);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const patch: Record<string, unknown> = { ...v.value };
+      if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
+      if (Object.keys(patch).length === 0) return sendSafeError(res, 400, 'Nothing to change.');
+      if (patch['branchId'] !== undefined && patch['branchId'] !== cur.branchId) {
+        if (cur.registeredCount > 0) return sendSafeError(res, 409, 'This event already has registrations, so its venue cannot be moved to another branch.');
+        if (!branchAllowed(ctx, patch['branchId'] as number)) return sendSafeError(res, 403, 'You can only use your own venue.');
+        const nb = (await db.select().from(coreBranches).where(eq(coreBranches.id, patch['branchId'] as number)))[0];
+        if (!nb || !nb.active) return sendSafeError(res, 400, 'Choose an active venue.');
+      }
+      const minAge = (patch['minAge'] as number | undefined) ?? cur.minAge;
+      const maxAge = (patch['maxAge'] as number | undefined) ?? cur.maxAge;
+      if (minAge > maxAge) return sendSafeError(res, 400, 'Minimum age cannot be above maximum age.');
+      if (patch['capacity'] !== undefined && (patch['capacity'] as number) < cur.registeredCount) {
+        return sendSafeError(res, 409, `${cur.registeredCount} swimmers are already registered, so capacity cannot go below that.`);
+      }
+      const row = (await db.update(eventsGalas).set(patch).where(eq(eventsGalas.id, id)).returning())[0]!;
+      const verb = patch['active'] === false ? 'removed' : patch['active'] === true ? 'restored' : 'updated';
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'EVENT_' + verb.toUpperCase(), 'events_galas', id, `Event "${row.title}" ${verb}: ${Object.keys(patch).join(', ')}`));
+      res.json({ event: row });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to update event.', err);
     }
   });
 
@@ -3652,7 +3662,7 @@ async function startServer() {
       const [events, slots, galas, branches] = await Promise.all([
         db.select().from(opsCalendarEvents),
         db.select().from(opsSlots),
-        db.select().from(eventsGalas),
+        db.select().from(eventsGalas).where(eq(eventsGalas.active, true)),
         db.select().from(coreBranches),
       ]);
       let visibleBranchIds: number[] | null = null;

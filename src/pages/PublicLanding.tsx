@@ -43,13 +43,29 @@ interface PublicCatalog {
     eventDate: string;
     venue: string;
     feeKes: number;
+    minAge: number;
+    maxAge: number;
+    eligibleProgrammes: string;
+    description: string;
   }>;
+}
+
+/** Every squad runs at every venue, so show each squad once. */
+function squadsOnce<T extends { name: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  return rows.filter((p) => {
+    const k = squadForProgramme(p.name)?.key ?? p.name;
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
 }
 
 export default function PublicLanding() {
   const { firebaseUser, session, signIn } = useAuth();
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState<PublicCatalog | null>(null);
+  const hasEvents = (catalog?.events ?? []).length > 0;
   const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
@@ -98,9 +114,11 @@ export default function PublicLanding() {
             <a href="#kit" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
               Team Kit
             </a>
-            <a href="#events" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
-              Galas
-            </a>
+            {hasEvents && (
+              <a href="#events" className="hover:text-white transition-colors whitespace-nowrap shrink-0">
+                Galas
+              </a>
+            )}
           </nav>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -222,7 +240,7 @@ export default function PublicLanding() {
         </div>
 
         <div className="mt-8 grid md:grid-cols-2 gap-6">
-          {(catalog?.programmes ?? []).map((prog, idx) => (
+          {squadsOnce(catalog?.programmes ?? []).map((prog, idx) => (
             <div
               key={prog.id}
               className="rounded-xl border border-slate-200 bg-white p-6 flex flex-col justify-between"
@@ -234,7 +252,6 @@ export default function PublicLanding() {
                   </span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A]">{prog.name}</h3>
-                <p className="mt-0.5 text-xs font-medium text-slate-500">{catalog?.branches.find((b) => b.id === prog.branchId)?.name}</p>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">{prog.description}</p>
               </div>
               <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-end text-xs text-slate-500">
@@ -278,7 +295,7 @@ export default function PublicLanding() {
       </section>
 
       {/* Branches & Galas */}
-      <section id="branches" className="max-w-7xl mx-auto w-full px-6 py-16 grid lg:grid-cols-2 gap-12">
+      <section id="branches" className={`max-w-7xl mx-auto w-full px-6 py-16 grid gap-12 ${hasEvents ? 'lg:grid-cols-2' : ''}`}>
         <div>
           <h2 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
             Academy Branches
@@ -315,7 +332,7 @@ export default function PublicLanding() {
           </div>
         </div>
 
-        <div id="events">
+        {hasEvents && (<div id="events">
           <h2 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
             Upcoming Galas &amp; Camps
           </h2>
@@ -328,10 +345,12 @@ export default function PublicLanding() {
                     {ev.eventDate} · {ev.venue}
                   </span>
                   <span className="font-mono-num font-semibold text-[#0B1F3A]">
-                    KES {ev.feeKes.toLocaleString()}
+                    {ev.feeKes === 0 ? 'Free' : `KES ${ev.feeKes.toLocaleString()}`}
                   </span>
                 </div>
                 <h3 className="mt-2 font-semibold text-[#0B1F3A]">{ev.title}</h3>
+                {ev.description && <p className="mt-1 text-sm text-slate-600">{ev.description}</p>}
+                <p className="mt-1 text-xs text-slate-500">Ages {ev.minAge}–{ev.maxAge} · {ev.eligibleProgrammes}</p>
                 <div className="mt-3 flex items-center justify-between text-xs">
                   <span className="text-slate-500 flex items-center gap-1">
                     <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
@@ -348,7 +367,7 @@ export default function PublicLanding() {
               </div>
             ))}
           </div>
-        </div>
+        </div>)}
       </section>
 
       <footer className="mt-auto border-t border-slate-200 bg-slate-50">

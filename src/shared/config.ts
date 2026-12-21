@@ -127,3 +127,58 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
   }
   return { ok: true, value: out };
 }
+
+export const EVENT_TYPES = ['gala', 'camp', 'clinic', 'other'] as const;
+export interface EventInput {
+  branchId: number; title: string; eventType: string; eventDate: string; venue: string;
+  eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number;
+  transportNotes: string; description: string; capacity: number;
+}
+const isRealDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
+
+/** Every field on an event card is admin-set. `partial` allows editing a subset. */
+export function validateEvent(input: unknown, partial = false): Result<Partial<EventInput>> {
+  const b = (input ?? {}) as Record<string, unknown>;
+  const out: Partial<EventInput> = {};
+  const has = (k: string) => !partial || b[k] !== undefined;
+  if (has('branchId')) {
+    if (!isInt(b['branchId']) || (b['branchId'] as number) < 1) return { ok: false, error: 'Choose a venue.' };
+    out.branchId = b['branchId'] as number;
+  }
+  for (const [k, label, max, min] of [['title', 'Title', 120, 2], ['venue', 'Venue', 160, 2], ['eligibleProgrammes', 'Eligible squads', 200, 2], ['transportNotes', 'Transport notes', 600, 0], ['description', 'Description', 600, 0]] as const) {
+    if (has(k)) {
+      const v = str(b[k], max);
+      if (v.length < min) return { ok: false, error: `${label} is required.` };
+      out[k] = v;
+    }
+  }
+  if (has('eventType')) {
+    const t = str(b['eventType'], 20);
+    if (!(EVENT_TYPES as readonly string[]).includes(t)) return { ok: false, error: 'Event type must be gala, camp, clinic or other.' };
+    out.eventType = t;
+  }
+  if (has('eventDate')) {
+    const d = str(b['eventDate'], 10);
+    if (!isRealDate(d)) return { ok: false, error: 'Enter a valid date.' };
+    out.eventDate = d;
+  }
+  if (has('feeKes')) {
+    const f = b['feeKes'];
+    if (!isInt(f) || f < 0 || f > MAX_FEE_KES) return { ok: false, error: 'Fee must be a whole number of KES (0 for free).' };
+    out.feeKes = f;
+  }
+  if (has('capacity')) {
+    const c = b['capacity'];
+    if (!isInt(c) || c < 1 || c > 5000) return { ok: false, error: 'Capacity must be a whole number from 1 to 5000.' };
+    out.capacity = c;
+  }
+  for (const k of ['minAge', 'maxAge'] as const) {
+    if (has(k)) {
+      const a = b[k];
+      if (!isInt(a) || a < 0 || a > 99) return { ok: false, error: 'Ages must be whole numbers from 0 to 99.' };
+      out[k] = a;
+    }
+  }
+  if (out.minAge !== undefined && out.maxAge !== undefined && out.minAge > out.maxAge) return { ok: false, error: 'Minimum age cannot be above maximum age.' };
+  return { ok: true, value: out };
+}

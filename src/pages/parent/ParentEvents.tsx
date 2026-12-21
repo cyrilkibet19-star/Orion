@@ -15,6 +15,7 @@ interface GalaEvent {
   transportNotes: string;
   capacity: number;
   registeredCount: number;
+  description?: string;
 }
 
 interface Swimmer {
@@ -106,6 +107,11 @@ export default function ParentEvents() {
         </div>
       )}
 
+      {events.length === 0 && (
+        <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-sm text-slate-600">
+          No galas or camps are open right now. New events appear here as soon as the academy publishes them.
+        </div>
+      )}
       <div className="grid md:grid-cols-2 gap-6">
         {events.map((ev) => {
           const evRegs = registrations.filter((r) => r.eventId === ev.id);
@@ -120,9 +126,10 @@ export default function ParentEvents() {
                   <h2 className="mt-1 font-display text-xl font-bold text-[#0B1F3A]">{ev.title}</h2>
                 </div>
                 <div className="font-mono-num text-base font-bold text-[#0284C7] shrink-0">
-                  KES {ev.feeKes.toLocaleString()}
+                  {ev.feeKes === 0 ? 'Free' : `KES ${ev.feeKes.toLocaleString()}`}
                 </div>
               </div>
+              {ev.description && <p className="text-sm text-slate-600">{ev.description}</p>}
 
               <div className="space-y-1.5 text-xs text-slate-600">
                 <div className="flex items-center gap-2">

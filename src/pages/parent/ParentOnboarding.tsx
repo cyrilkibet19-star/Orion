@@ -3,6 +3,7 @@ import { Check, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useAuth } from '../../lib/authContext';
 import { trainingDays, type PublicSlot } from '../../lib/catalog';
+import { squadForProgramme } from '../../shared/pathway';
 
 const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v1';
 
@@ -213,6 +214,24 @@ export default function ParentOnboarding() {
     } finally {
       setSubmitting(false);
     }
+  };
+
+  /** Pick a programme row and keep the package at the same weekly-session level. */
+  const withProgramme = (base: OnboardingDraft, progId: number): OnboardingDraft => {
+    const pkgs = catalog?.packages ?? [];
+    const cur = pkgs.find((k) => k.id === base.preferredPackageId);
+    const next = pkgs.filter((k) => k.programmeId === progId);
+    const match = (cur && next.find((k) => k.sessionsIncluded === cur.sessionsIncluded)) ?? next[0];
+    return { ...base, preferredProgrammeId: progId, preferredPackageId: match?.id ?? base.preferredPackageId };
+  };
+  /** Squads are the same at every branch: changing branch keeps the chosen squad. */
+  const switchBranch = (nb: number) => {
+    const progs = catalog?.programmes ?? [];
+    const cur = progs.find((p) => p.id === draft.preferredProgrammeId);
+    const key = cur ? squadForProgramme(cur.name)?.key : undefined;
+    const same = key ? progs.find((p) => p.branchId === nb && squadForProgramme(p.name)?.key === key) : undefined;
+    const moved = { ...draft, branchId: nb };
+    setDraft(same ? withProgramme(moved, same.id) : moved);
   };
 
   const branchProgrammes = (catalog?.programmes ?? []).filter(
@@ -522,7 +541,7 @@ export default function ParentOnboarding() {
               <label className="block text-xs font-medium text-slate-700">Preferred Branch</label>
               <select
                 value={draft.branchId}
-                onChange={(e) => setDraft({ ...draft, branchId: Number(e.target.value) })}
+                onChange={(e) => switchBranch(Number(e.target.value))}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2.5 text-sm"
               >
                 {(catalog?.branches ?? []).map((b) => (
@@ -537,7 +556,7 @@ export default function ParentOnboarding() {
                 <button
                   key={p.id}
                   type="button"
-                  onClick={() => setDraft({ ...draft, preferredProgrammeId: p.id })}
+                  onClick={() => setDraft(withProgramme(draft, p.id))}
                   className={`rounded-xl border p-4 text-left transition-colors ${
                     draft.preferredProgrammeId === p.id
                       ? 'border-[#0284C7] bg-sky-50/70'

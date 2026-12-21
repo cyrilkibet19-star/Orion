@@ -21,8 +21,6 @@ import {
   crmSwimmerMedicalInfo,
   crmSwimmers,
   darajaStaging,
-  eventsGalas,
-  eventsRegistrations,
   opsAuditLogs,
   trainingAttendance,
   trainingGroups,
@@ -249,6 +247,27 @@ async function runSeed(): Promise<void> {
         ageRange: '8–12 yrs',
         description:
           'Technical mastery, stroke development and preparation for competitive swimming.',
+        monthlyFeeKes: monthlyFeeKes(3),
+        sessionsPerWeek: 3,
+      },
+      // Every squad runs at every venue (kept after the originals so the indices above stay put).
+      {
+        branchId: karen.id,
+        name: 'Constellation Performance Squad',
+        level: 'Performance',
+        ageRange: '11–17 yrs',
+        description:
+          'High-performance training, competitive excellence and long-term athlete development.',
+        monthlyFeeKes: monthlyFeeKes(5),
+        sessionsPerWeek: 5,
+      },
+      {
+        branchId: rongai.id,
+        name: 'Rubber Ducks Foundation Squad',
+        level: 'Foundation',
+        ageRange: '4–7 yrs',
+        description:
+          'Water confidence, safety and fundamental swimming skills. The starting point of the Orion journey.',
         monthlyFeeKes: monthlyFeeKes(3),
         sessionsPerWeek: 3,
       },
@@ -951,49 +970,7 @@ async function runSeed(): Promise<void> {
     },
   ]);
 
-  // 15. Events & Galas
-  const galas = await db
-    .insert(eventsGalas)
-    .values([
-      {
-        branchId: rongai.id,
-        title: 'Nairobi Invitational Constellation Gala',
-        eventType: 'gala',
-        eventDate: '2027-01-24',
-        venue: 'Kasarani Aquatic Complex (50m)',
-        eligibleProgrammes: 'Development Squad, Constellation Performance Squad',
-        minAge: 8,
-        maxAge: 17,
-        feeKes: 3500,
-        transportNotes: 'Team coach departs Kerarapon (Karen) & Daxton Gardens (Ongata Rongai) branches at 06:30 AM. Parent marshals welcome.',
-        capacity: 60,
-        registeredCount: 18,
-      },
-      {
-        branchId: karen.id,
-        title: 'December Stroke & Turn Intensive Camp',
-        eventType: 'camp',
-        eventDate: '2026-12-21',
-        venue: 'Maasai Schools Swimming Pool, Kerarapon',
-        eligibleProgrammes: 'All Programmes',
-        minAge: 5,
-        maxAge: 16,
-        feeKes: 6500,
-        transportNotes: '3-day morning clinic (08:30–12:00). Healthy poolside hydration provided.',
-        capacity: 30,
-        registeredCount: 14,
-      },
-    ])
-    .returning();
-
-  await db.insert(eventsRegistrations).values({
-    eventId: galas[0]!.id,
-    accountId: accNjoroge.id,
-    swimmerId: zuri.id,
-    swimmerName: 'Zuri Njoroge',
-    consentSigned: true,
-    paymentStatus: 'paid',
-  });
+  // 15. Events & galas: none seeded. They appear only once an admin adds them.
 
   // 16. Comms Preferences & Broadcasts
   await db.insert(commsPreferences).values([
