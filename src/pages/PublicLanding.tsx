@@ -3,9 +3,8 @@ import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Calendar, MapPin, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
-import { OrionCrest, ProductVisual } from '../components/BrandMark';
+import { OrionCrest } from '../components/BrandMark';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
-import { WEEKS_PER_MONTH } from '../shared/fees';
 import { POOL_BASIS_LABEL, type PoolChargeBasis } from '../shared/config';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
@@ -59,17 +58,6 @@ export default function PublicLanding() {
       .then((d) => setCatalog(d))
       .catch(() => {});
   }, []);
-
-  // Fee tiers come from the live packages that admins configure; defaults only until they load.
-  const tiers = (() => {
-    const m = new Map<number, number>();
-    for (const p of catalog?.packages ?? []) {
-      if (p.sessionsIncluded % WEEKS_PER_MONTH === 0) m.set(p.sessionsIncluded / WEEKS_PER_MONTH, p.priceKes);
-    }
-    const list = [...m.entries()].sort((a, b) => a[0] - b[0]).map(([n, fee]) => ({ sessionsPerWeek: n, monthlyFeeKes: fee, label: n === 1 ? '1 session' : `${n} sessions` }));
-    return catalog ? list : [];
-  })();
-  const cheapest = tiers[0]?.monthlyFeeKes;
 
   const handlePortalEnter = async () => {
     if (firebaseUser && session) {
@@ -179,32 +167,6 @@ export default function PublicLanding() {
         </div>
       </section>
 
-      {/* 4-Column Structural Proof Strip */}
-      <section className="bg-slate-50 border-b border-slate-200">
-        <div className="max-w-7xl mx-auto px-6 py-8 grid grid-cols-2 lg:grid-cols-4 gap-6">
-          <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">02</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Academy Pool Branches</div>
-            <div className="text-xs text-slate-500">Kerarapon (Karen) &amp; Maasai Lodge (Ongata Rongai)</div>
-          </div>
-          <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">9-Point</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Mandatory Assessment</div>
-            <div className="text-xs text-slate-500">Assessed placement before squad entry</div>
-          </div>
-          <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">Small</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Coached Lane Groups</div>
-            <div className="text-xs text-slate-500">Ratio-capped so every swimmer is seen</div>
-          </div>
-          <div>
-            <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">M-Pesa</div>
-            <div className="mt-1 text-sm font-semibold text-slate-800">Simple Payments</div>
-            <div className="text-xs text-slate-500">Pay by M-Pesa and track it in your portal</div>
-          </div>
-        </div>
-      </section>
-
       {/* Squad Structure & Development Pathway */}
       <section id="programmes" className="max-w-7xl mx-auto w-full px-6 py-16">
         <div className="max-w-2xl">
@@ -250,35 +212,9 @@ export default function PublicLanding() {
           ))}
         </ol>
 
-        {tiers.length > 0 && (
-          <div id="fees" className="mt-14 rounded-2xl border border-slate-200 bg-white p-6 sm:p-8">
-            <div>
-              <h3 className="font-display text-xl font-bold text-[#0B1F3A]">Training fees</h3>
-              <p className="mt-1 text-sm text-slate-600">
-                One simple set of fees for every squad: Rubber Ducks, Development I, Development II and
-                Constellation. All fees in Kenya Shillings (KES).
-              </p>
-            </div>
-            <div className="mt-5 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
-              {tiers.map((t) => (
-                <div key={t.sessionsPerWeek} className="rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-                  <div className="text-xs font-semibold text-slate-500">{t.label} / week</div>
-                  <div className="mt-1 font-mono-num text-lg font-bold text-[#0B1F3A]">
-                    KES {t.monthlyFeeKes.toLocaleString()}
-                  </div>
-                  <div className="text-xs text-slate-500">per month</div>
-                </div>
-              ))}
-            </div>
-            <p className="mt-4 text-xs text-slate-500">
-              Pool charges are separate and paid directly to the venue (see Branches below).
-            </p>
-          </div>
-        )}
-
         <h3 className="mt-14 font-display text-xl font-bold text-[#0B1F3A]">Where to join</h3>
         <p className="mt-1 text-sm text-slate-600">
-          Swimmers are placed by assessment rather than age alone. Ages shown per branch.
+          Swimmers are placed by assessment rather than age alone.
         </p>
 
         <div className="mt-8">
@@ -296,16 +232,12 @@ export default function PublicLanding() {
                   <span>
                     {squadForProgramme(prog.name)?.tag ?? `0${idx + 1}`} · {prog.level} · {prog.ageRange}
                   </span>
-                  <span className="font-mono-num font-semibold text-[#0284C7]">
-                    {cheapest ? `from KES ${cheapest.toLocaleString()}/mo` : ''}
-                  </span>
                 </div>
                 <h3 className="mt-2 font-display text-xl font-bold text-[#0B1F3A]">{prog.name}</h3>
                 <p className="mt-0.5 text-xs font-medium text-slate-500">{catalog?.branches.find((b) => b.id === prog.branchId)?.name}</p>
                 <p className="mt-2 text-sm text-slate-600 leading-relaxed">{prog.description}</p>
               </div>
-              <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
-                <span>{tiers.length > 0 ? `${tiers[0]!.sessionsPerWeek}–${tiers[tiers.length - 1]!.sessionsPerWeek} coached sessions / week` : ''}</span>
+              <div className="mt-5 pt-4 border-t border-slate-100 flex items-center justify-end text-xs text-slate-500">
                 <button
                   type="button"
                   onClick={handlePortalEnter}
@@ -334,24 +266,13 @@ export default function PublicLanding() {
           </div>
           <div className="lg:col-span-6">
             <h2 className="font-display text-3xl font-bold text-[#0B1F3A] tracking-tight">
-              Official Orion Team Apparel &amp; Branch Kit
+              Official Orion Team Apparel
             </h2>
             <p className="mt-3 text-sm text-slate-600 leading-relaxed">
               Every custom-made squad jersey, competition cap, and training board is stocked per
               branch and assigned directly to your swimmer in the Parent Shop. Collection is unlocked
               once payment verification clears.
             </p>
-            <div className="mt-6 grid sm:grid-cols-2 gap-4">
-              {(catalog?.products ?? []).slice(0, 2).map((prod) => (
-                <div key={prod.id} className="rounded-xl border border-slate-200 bg-white p-4">
-                  <ProductVisual imageUrl={prod.imageUrl} alt={prod.name} className="h-32 rounded-lg" />
-                  <div className="mt-3 text-sm font-semibold text-[#0B1F3A] truncate">{prod.name}</div>
-                  <div className="mt-1 font-mono-num text-xs font-semibold text-[#0284C7]">
-                    KES {prod.priceKes.toLocaleString()}
-                  </div>
-                </div>
-              ))}
-            </div>
           </div>
         </div>
       </section>
