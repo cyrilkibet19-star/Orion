@@ -192,6 +192,32 @@ function surfaceOf(req: { headers: { host?: string } }): Surface {
 const STAFF_API_RE = /^\/api\/(staff|admin|superadmin|coach)(\/|$)/;
 const STAFF_PAGE_RE = /^\/(staff|admin|superadmin|coach)(\/|$)/;
 
+/**
+ * Every squad runs at every active venue. Self-heals databases created before that rule:
+ * any venue missing a squad gets it, with the fee tiers copied from an existing venue. Idempotent.
+ */
+async function ensureAllSquads(): Promise<void> {
+  await ensureSeeded();
+  const [branches, progs, pkgs] = await Promise.all([
+    db.select().from(coreBranches).where(eq(coreBranches.active, true)),
+    db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
+    db.select().from(academyPackages).where(eq(academyPackages.active, true)),
+  ]);
+  for (const sq of PATHWAY_SQUADS) {
+    const tpl = progs.find((p) => squadForProgramme(p.name)?.key === sq.key);
+    for (const b of branches) {
+      if (progs.some((p) => p.branchId === b.id && squadForProgramme(p.name)?.key === sq.key)) continue;
+      const row = (await db.insert(academyProgrammes).values({
+        branchId: b.id, name: sq.programmeName, level: tpl?.level ?? sq.name, ageRange: tpl?.ageRange ?? '',
+        description: tpl?.description ?? sq.focus, monthlyFeeKes: tpl?.monthlyFeeKes ?? 0, sessionsPerWeek: tpl?.sessionsPerWeek ?? 3,
+      }).returning())[0]!;
+      for (const k of tpl ? pkgs.filter((x) => x.programmeId === tpl.id) : []) {
+        await db.insert(academyPackages).values({ programmeId: row.id, name: k.name, billingCycle: k.billingCycle, priceKes: k.priceKes, sessionsIncluded: k.sessionsIncluded, active: true });
+      }
+    }
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -4405,6 +4431,8 @@ async function startServer() {
       res.sendFile(path.join(distPath, 'index.html'));
     });
   }
+
+  await ensureAllSquads().catch((err) => console.error('Could not ensure all squads at every venue:', err));
 
   const port = Number(process.env['PORT'] ?? 3000);
   app.listen(port, '0.0.0.0', () => {
