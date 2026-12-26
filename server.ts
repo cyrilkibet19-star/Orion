@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import { PATHWAY_SQUADS, squadForProgramme } from './src/shared/pathway.ts';
 import { monthlyFeeKes, WEEKS_PER_MONTH } from './src/shared/fees.ts';
 import 'dotenv/config';
@@ -51,6 +52,7 @@ import {
   validateProduct,
   validateEvent,
 } from './src/shared/config.ts';
+import { PRIVATE_PATH_RE, buildRobotsTxt, buildSitemap, cleanBaseUrl, renderIndexHtml, type SeoBranch } from './src/shared/seo.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
@@ -218,6 +220,20 @@ async function ensureAllSquads(): Promise<void> {
   }
 }
 
+// Absolute URLs for canonical/sitemap come only from CLIENT_URL, never from the Host header.
+const SEO_BASE = cleanBaseUrl(process.env['CLIENT_URL']);
+let seoBranchCache: { at: number; rows: SeoBranch[] } | null = null;
+async function seoBranches(): Promise<SeoBranch[]> {
+  if (seoBranchCache && Date.now() - seoBranchCache.at < 5 * 60_000) return seoBranchCache.rows;
+  try {
+    const rows = (await db.select({ name: coreBranches.name, location: coreBranches.location }).from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id)));
+    seoBranchCache = { at: Date.now(), rows };
+    return rows;
+  } catch {
+    return seoBranchCache?.rows ?? [];
+  }
+}
+
 async function startServer() {
   const app = express();
   app.disable('x-powered-by');
@@ -236,6 +252,12 @@ async function startServer() {
       return res.status(404).type('text/plain').send('Not found');
     }
     if (surface === 'staff' && req.method === 'GET' && req.path === '/') return res.redirect(302, '/staff');
+    next();
+  });
+  app.use((req, res, next) => {
+    if (PRIVATE_PATH_RE.test(req.path) || surfaceOf(req) === 'staff') {
+      res.setHeader('X-Robots-Tag', 'noindex, nofollow, noarchive');
+    }
     next();
   });
   app.use(express.json({ limit: '2mb' }));
@@ -4418,6 +4440,15 @@ async function startServer() {
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';
+  // ---- SEO: crawl rules, sitemap, and noindex for everything private ----
+  app.get('/robots.txt', (req, res) => {
+    res.type('text/plain').send(buildRobotsTxt(SEO_BASE, surfaceOf(req) !== 'staff'));
+  });
+  app.get('/sitemap.xml', (req, res) => {
+    if (!SEO_BASE || surfaceOf(req) === 'staff') return res.status(404).type('text/plain').send('Not found');
+    res.type('application/xml').send(buildSitemap(SEO_BASE, new Date().toISOString().slice(0, 10)));
+  });
+
   if (!isProd) {
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -4426,9 +4457,16 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
+    app.use(express.static(distPath, { index: false, maxAge: '1h' }));
+    let indexTemplate: string | null = null;
+    app.get('*', async (req, res) => {
+      if (indexTemplate === null) {
+        try { indexTemplate = fs.readFileSync(path.join(distPath, 'index.html'), 'utf8'); } catch { return res.status(404).type('text/plain').send('Not found'); }
+      }
+      const branches = await seoBranches();
+      res.type('html').send(renderIndexHtml(indexTemplate, {
+        base: SEO_BASE, path: req.path, indexable: surfaceOf(req) !== 'staff', branches,
+      }));
     });
   }
 

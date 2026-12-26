@@ -31,3 +31,10 @@ Re-run `drizzle-kit push` then `db/hardening.sql`. Take a backup first.
 
 ## Checks before release
 `npx tsc --noEmit && npx vite build && npm run test:logic && bash tests/e2e/run.sh` (the last needs a local Postgres and a `*_test` database).
+
+## SEO
+
+- Set `CLIENT_URL` to the public site address (for example `https://orionaquatics.co.ke`). Canonical links, the sitemap and social-share images are built from it and **only** from it. Without it the site still works, but there is no canonical, sitemap or absolute share image.
+- The server injects the page description, canonical URL, Open Graph/Twitter tags and schema.org structured data (organisation plus one location per active branch) into the page, so crawlers get them without running JavaScript.
+- `/robots.txt` and `/sitemap.xml` are served by the app. Portals (`/staff`, `/admin`, `/superadmin`, `/coach`, `/parent`) and `/api` are sent with `X-Robots-Tag: noindex`; the staff hostname is blocked entirely.
+- After going live: add the site in Google Search Console, submit `https://<your-site>/sitemap.xml`, and request indexing of the home page. Claim a Google Business Profile for each branch.

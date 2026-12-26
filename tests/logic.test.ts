@@ -16,6 +16,8 @@ import {
 } from '../src/shared/slots.ts';
 import { buildFeed, clampRange, validateCalendarEvent, type FeedInput } from '../src/shared/calendar.ts';
 
+import { buildRobotsTxt, buildSitemap, cleanBaseUrl, renderIndexHtml } from '../src/shared/seo.ts';
+
 let passed = 0;
 function check(name: string, fn: () => void) {
   try {
@@ -206,5 +208,46 @@ check('config validation: venue, pool charge, product', () => {
   assert.equal(validateProduct({ ...p, sizes: ['S', 'S'] }).ok, false);
   assert.equal(validateProduct({ ...p, priceKes: 1.5 }).ok, false);
   assert.equal(validateProduct({ priceKes: 100 }, true).ok, true);
+});
+
+const SHELL = '<html><head><title>t</title><!--SEO_HEAD--></head><body><div id="root"></div><!--SEO_BODY--></body></html>';
+check('seo: base URL accepts only http(s) origins', () => {
+  assert.equal(cleanBaseUrl('https://orion.example/path?x=1'), 'https://orion.example');
+  assert.equal(cleanBaseUrl('javascript:alert(1)'), null);
+  assert.equal(cleanBaseUrl(undefined), null);
+  assert.equal(cleanBaseUrl('not a url'), null);
+});
+check('seo: robots blocks private areas and points at the sitemap; staff host blocks everything', () => {
+  const r = buildRobotsTxt('https://orion.example', true);
+  for (const d of ['/admin', '/staff', '/superadmin', '/coach', '/parent', '/api/']) assert.ok(r.includes(`Disallow: ${d}`), d);
+  assert.ok(r.includes('Sitemap: https://orion.example/sitemap.xml'));
+  assert.equal(buildRobotsTxt('https://orion.example', false), 'User-agent: *\nDisallow: /\n');
+});
+check('seo: sitemap lists only public pages', () => {
+  const x = buildSitemap('https://orion.example', '2026-12-26');
+  assert.ok(x.includes('<loc>https://orion.example/</loc>'));
+  assert.ok(!x.includes('/admin') && !x.includes('/parent'));
+});
+check('seo: landing gets canonical, description, structured data and a no-JS fallback', () => {
+  const h = renderIndexHtml(SHELL, { base: 'https://orion.example', path: '/', indexable: true, branches: [{ name: 'Karen', location: 'Karen, Nairobi' }, { name: 'Ongata Rongai', location: 'Rongai' }] });
+  assert.ok(h.includes('rel="canonical" href="https://orion.example/"'));
+  assert.ok(h.includes('index, follow'));
+  assert.ok(h.includes('application/ld+json') && h.includes('SportsActivityLocation'));
+  assert.ok(h.includes('Karen and Ongata Rongai'));
+  assert.ok(h.includes('<noscript><h1>'));
+  assert.ok(!h.includes('<!--SEO'));
+});
+check('seo: private and unknown pages are noindex with no structured data; branch names cannot break out of the page', () => {
+  for (const path of ['/admin/settings', '/parent', '/staff', '/nope']) {
+    const h = renderIndexHtml(SHELL, { base: 'https://orion.example', path, indexable: true, branches: [] });
+    assert.ok(h.includes('noindex, nofollow'), path);
+    assert.ok(!h.includes('ld+json') && !h.includes('canonical'), path);
+  }
+  const evil = renderIndexHtml(SHELL, { base: null, path: '/', indexable: true, branches: [{ name: '</script><script>alert(1)</script>', location: 'x"><b>' }] });
+  assert.ok(!evil.includes('</script><script>alert'));
+  assert.ok(!evil.includes('<script>alert'));
+  assert.ok(!evil.includes('"><b>'));
+  const staff = renderIndexHtml(SHELL, { base: 'https://orion.example', path: '/', indexable: false, branches: [] });
+  assert.ok(staff.includes('noindex'));
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

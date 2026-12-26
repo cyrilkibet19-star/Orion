@@ -13,6 +13,7 @@ function token(uid: string, email: string, mfa = true) {
 }
 type Who = { uid: string; email: string; mfa?: boolean } | null;
 // node:http (not fetch) because fetch will not let a client override the Host header.
+const map0 = (r: { headers: { get(n: string): string | null } }) => r.headers.get('x-robots-tag') ?? '';
 async function call(who: Who, method: string, path: string, body?: unknown, host = STAFF_HOST) {
   const headers: Record<string, string> = { Host: host };
   if (who) headers['Authorization'] = `Bearer ${token(who.uid, who.email, who.mfa ?? true)}`;
@@ -614,6 +615,18 @@ async function main() {
   await t('only staff with events permission can manage events', async () => {
     assert.equal((await call(coachK, 'POST', '/api/admin/events', goodEvent(karen))).status, 403);
     assert.notEqual((await call(p1.who, 'POST', '/api/admin/events', goodEvent(karen), CLIENT_HOST)).status, 201);
+  });
+
+  // ------------------------------------------------------------------ SEO
+  await t('robots.txt and sitemap are served for the client site, and the staff host is never indexed', async () => {
+    const robots = await call(null, 'GET', '/robots.txt', undefined, CLIENT_HOST);
+    assert.equal(robots.status, 200);
+    assert.ok(robots.text.includes('Disallow: /admin') && robots.text.includes('Sitemap: https://client.test/sitemap.xml'));
+    assert.equal((await call(null, 'GET', '/robots.txt', undefined, STAFF_HOST)).text, 'User-agent: *\nDisallow: /\n');
+    assert.ok(map0(await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).includes('noindex'), 'API responses are noindex');
+    const map = await call(null, 'GET', '/sitemap.xml', undefined, CLIENT_HOST);
+    assert.equal(map.status, 200);
+    assert.equal((await call(null, 'GET', '/sitemap.xml', undefined, STAFF_HOST)).status, 404);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);
