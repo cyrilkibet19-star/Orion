@@ -433,11 +433,14 @@ async function main() {
     assert.equal((await call(adminK, 'PATCH', `/api/admin/config/pool-charges/${id}`, { amountKes: 600 })).status, 200);
     const mine = await call(adminK, 'GET', '/api/admin/config');
     assert.ok(mine.json.poolCharges.every((c: any) => c.branchId === karen));
-    let cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
-    assert.equal(cat.json.poolCharges.find((c: any) => c.id === id).amountKes, 600);
+    const pub = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.equal(pub.json.poolCharges, undefined, 'pool charges are not public');
+    assert.equal((await call(null, 'GET', '/api/parent/pool-charges', undefined, CLIENT_HOST)).status, 401);
+    let fam = await call(p1.who, 'GET', '/api/parent/pool-charges', undefined, CLIENT_HOST);
+    assert.equal(fam.json.poolCharges.find((c: any) => c.id === id).amountKes, 600);
     await call(adminK, 'PATCH', `/api/admin/config/pool-charges/${id}`, { active: false });
-    cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
-    assert.ok(!cat.json.poolCharges.some((c: any) => c.id === id));
+    fam = await call(p1.who, 'GET', '/api/parent/pool-charges', undefined, CLIENT_HOST);
+    assert.ok(!fam.json.poolCharges.some((c: any) => c.id === id));
     const aud = (await db.query("select count(*)::int c from ops_audit_logs where action in ('POOL_CHARGE_CREATED','POOL_CHARGE_UPDATED')")).rows[0].c;
     assert.ok(aud >= 4);
     // pool charges never touch receivables

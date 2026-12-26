@@ -3,6 +3,7 @@ import { Check, CheckCircle2, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useAuth } from '../../lib/authContext';
 import { trainingDays, type PublicSlot } from '../../lib/catalog';
+import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { squadForProgramme } from '../../shared/pathway';
 
 const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v1';
@@ -551,6 +552,7 @@ export default function ParentOnboarding() {
                 ))}
               </select>
             </div>
+            <PoolChargesNotice branchId={draft.branchId} venueName={(catalog?.branches ?? []).find((b) => b.id === draft.branchId)?.name} />
             <div className="grid sm:grid-cols-2 gap-3">
               {availableProgrammes.map((p) => (
                 <button

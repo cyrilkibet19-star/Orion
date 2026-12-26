@@ -23,6 +23,7 @@
 
 | Method | Path | Who | Capability | Host |
 |---|---|---|---|---|
+| GET | `/api/parent/pool-charges` | Signed-in user |  | Both |
 | GET | `/api/parent/overview` | Parent (own account) |  | Both |
 | POST | `/api/parent/onboarding` | Parent (own account) |  | Both |
 | POST | `/api/parent/payments/submit` | Parent (own account) |  | Both |
@@ -130,6 +131,8 @@
 
 | Method | Path | Who |
 |---|---|---|
+| GET | `/robots.txt` | Public |
+| GET | `/sitemap.xml` | Public |
 | GET | `*` | Public |
 
 ## Roles and capabilities

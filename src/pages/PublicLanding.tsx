@@ -5,12 +5,10 @@ import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest } from '../components/BrandMark';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
-import { POOL_BASIS_LABEL, type PoolChargeBasis } from '../shared/config';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
 interface PublicCatalog {
   packages: Array<{ programmeId: number; priceKes: number; sessionsIncluded: number }>;
-  poolCharges: Array<{ id: number; branchId: number; name: string; amountKes: number; basis: string; note: string }>;
   branches: Array<{
     id: number;
     code: string;
@@ -311,19 +309,6 @@ export default function PublicLanding() {
                       {b.location}
                     </p>
                     <p className="mt-2 text-xs text-slate-600">{b.poolSpec}</p>
-                    {(catalog?.poolCharges ?? []).filter((c) => c.branchId === b.id).length > 0 && (
-                      <div className="mt-3 rounded-lg bg-slate-50 px-3 py-2">
-                        <div className="text-[11px] font-semibold text-slate-500">Pool charges, paid directly to the venue</div>
-                        {(catalog?.poolCharges ?? []).filter((c) => c.branchId === b.id).map((c) => (
-                          <div key={c.id} className="mt-1 flex items-baseline justify-between gap-3 text-xs text-slate-700">
-                            <span>{c.name}{c.note ? <span className="text-slate-400"> · {c.note}</span> : null}</span>
-                            <span className="font-mono-num font-semibold text-[#0B1F3A] whitespace-nowrap">
-                              KES {c.amountKes.toLocaleString()} {POOL_BASIS_LABEL[c.basis as PoolChargeBasis] ?? ''}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
                   </div>
                   <span className="font-mono-num text-xs font-semibold text-slate-500">{b.code}</span>
                 </div>

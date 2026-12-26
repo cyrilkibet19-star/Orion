@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FileText, Info } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { buildPaymentInstructions, type PaymentChannelView } from '../../shared/paymentChannel';
 
 interface Invoice {
@@ -42,6 +43,7 @@ interface PaymentOverview {
     accountCode: string;
     guardianName: string;
     guardianPhone: string;
+    branchId?: number;
   } | null;
   invoices: Invoice[];
   payments: PaymentSub[];
@@ -404,6 +406,7 @@ export default function ParentPayments() {
               </div>
             )}
           </div>
+          <PoolChargesNotice branchId={data?.account?.branchId} />
         </div>
 
         {/* Right: Invoices & Receipts */}

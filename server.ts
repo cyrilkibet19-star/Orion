@@ -271,13 +271,12 @@ async function startServer() {
   app.get('/api/public/catalog', async (_req, res) => {
     try {
       await ensureSeeded();
-      const [branches, programmes, packages, products, events, rates, slots, settings] = await Promise.all([
+      const [branches, programmes, packages, products, events, slots, settings] = await Promise.all([
         db.select().from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id)),
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
         db.select().from(academyPackages).where(eq(academyPackages.active, true)).orderBy(asc(academyPackages.id)),
         db.select().from(commerceProducts).where(eq(commerceProducts.active, true)).orderBy(asc(commerceProducts.id)),
         db.select().from(eventsGalas).where(eq(eventsGalas.active, true)).orderBy(asc(eventsGalas.eventDate)),
-        db.select().from(billingVenueRates).where(eq(billingVenueRates.active, true)).orderBy(asc(billingVenueRates.id)),
         db.select().from(opsSlots).where(eq(opsSlots.status, 'active')),
         loadOrgSettings(),
       ]);
@@ -294,7 +293,6 @@ async function startServer() {
         products,
         // Only events an admin added, still active and not yet past.
         events: events.filter((e) => live.has(e.branchId) && e.eventDate >= today),
-        poolCharges: rates.filter((r) => live.has(r.branchId)),
         schedule,
         settings,
       });
@@ -434,6 +432,23 @@ async function startServer() {
   });
 
   // ==================== PARENT PORTAL ROUTES ====================
+  // Pool charges are shown only to signed-in families (sign-up and statements), never on the public site.
+  // They are paid to the venue and are not part of any Orion invoice total.
+  app.get('/api/parent/pool-charges', requireAuth, async (_req: AuthRequest, res) => {
+    try {
+      const [branches, rates] = await Promise.all([
+        db.select().from(coreBranches).where(eq(coreBranches.active, true)),
+        db.select().from(billingVenueRates).where(eq(billingVenueRates.active, true)).orderBy(asc(billingVenueRates.id)),
+      ]);
+      const live = new Set(branches.map((b) => b.id));
+      res.json({
+        poolCharges: rates.filter((r) => live.has(r.branchId)).map((r) => ({ id: r.id, branchId: r.branchId, name: r.name, amountKes: r.amountKes, basis: r.basis, note: r.note })),
+      });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to load pool charges.', err);
+    }
+  });
+
   app.get('/api/parent/overview', requireAuth, async (req: AuthRequest, res) => {
     try {
       await ensureSeeded();
