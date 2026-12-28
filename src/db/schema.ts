@@ -40,9 +40,21 @@ export const coreMemberships = pgTable('core_memberships', {
   branchId: integer('branch_id').references(() => coreBranches.id),
   role: text('role').notNull(), // parent | coach | branch_finance_admin | general_manager | owner | superadmin
   capabilities: jsonb('capabilities').$type<string[]>().notNull().default([]),
+  // Exceptions for this one person on top of their role (superadmin only). See src/shared/authority.ts.
+  grants: jsonb('grants').$type<Record<string, boolean>>().notNull().default({}),
   isActive: boolean('is_active').notNull().default(true),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+/** Authority matrix: differences from the built-in role defaults. No row = the default applies. */
+export const coreRoleGrants = pgTable('core_role_grants', {
+  id: serial('id').primaryKey(),
+  role: text('role').notNull(),
+  capability: text('capability').notNull(),
+  granted: boolean('granted').notNull(),
+  updatedByEmail: text('updated_by_email').notNull().default(''),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => [uniqueIndex('uq_role_grant').on(t.role, t.capability)]);
 
 export const academyProgrammes = pgTable('academy_programmes', {
   id: serial('id').primaryKey(),
@@ -116,6 +128,8 @@ export const crmAccounts = pgTable('crm_accounts', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export interface PlanWish { slotIds: number[]; months: number; startDate: string }
+
 export const crmSwimmers = pgTable('crm_swimmers', {
   id: serial('id').primaryKey(),
   accountId: integer('account_id')
@@ -129,6 +143,10 @@ export const crmSwimmers = pgTable('crm_swimmers', {
   assessedLevel: text('assessed_level').notNull().default('Unassessed'),
   currentGroupId: integer('current_group_id'),
   enrolmentStatus: text('enrolment_status').notNull().default('pending'),
+  // The swimmer's own squad (siblings may differ). Null = the squad chosen for the family.
+  programmeId: integer('programme_id'),
+  // Training days chosen before the account is approved. Turned into bookings and a plan on approval.
+  planWish: jsonb('plan_wish').$type<PlanWish | null>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -253,6 +271,8 @@ export const billingInvoices = pgTable('billing_invoices', {
   description: text('description').notNull(),
   amountKes: integer('amount_kes').notNull(),
   paidKes: integer('paid_kes').notNull().default(0),
+  // Written off through an approved waiver. What is owed = amount - paid - waived.
+  waivedKes: integer('waived_kes').notNull().default(0),
   status: text('status').notNull().default('issued'), // draft | issued | partially_paid | paid | void
   dueDate: text('due_date').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -279,6 +299,9 @@ export const billingPaymentSubmissions = pgTable('billing_payment_submissions', 
   reversedByUid: text('reversed_by_uid').notNull().default(''),
   reversalReason: text('reversal_reason').notNull().default(''),
   allocatedInvoiceId: integer('allocated_invoice_id'),
+  // How a verified payment was spread over invoices, and what is left as credit.
+  allocationsJson: jsonb('allocations_json').$type<Array<{ invoiceId: number; amountKes: number }>>().notNull().default([]),
+  creditKes: integer('credit_kes').notNull().default(0),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -342,21 +365,29 @@ export const commerceOrders = pgTable('commerce_orders', {
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
+export interface EventSession { name: string; startTime: string; endTime: string; capacity: number }
+
 export const eventsGalas = pgTable('events_galas', {
   id: serial('id').primaryKey(),
-  branchId: integer('branch_id')
-    .references(() => coreBranches.id)
-    .notNull(),
+  // Camps and clinics belong to a venue. Galas, trips and other events are for every branch (null).
+  branchId: integer('branch_id').references(() => coreBranches.id),
   title: text('title').notNull(),
-  eventType: text('event_type').notNull().default('gala'), // gala | camp | clinic
+  eventType: text('event_type').notNull().default('gala'), // gala | camp | clinic | trip | other
   eventDate: text('event_date').notNull(),
-  venue: text('venue').notNull(),
+  endDate: text('end_date'), // null = one day
+  venue: text('venue').notNull().default(''),
   eligibleProgrammes: text('eligible_programmes').notNull(),
   minAge: integer('min_age').notNull().default(5),
   maxAge: integer('max_age').notNull().default(18),
   feeKes: integer('fee_kes').notNull(),
   transportNotes: text('transport_notes').notNull().default(''),
-  capacity: integer('capacity').notNull().default(40),
+  capacity: integer('capacity'), // null = open
+  // Camps and clinics: up to three sessions a day, each with its own time and places.
+  sessionsJson: jsonb('sessions_json').$type<EventSession[]>().notNull().default([]),
+  trainingDays: jsonb('training_days').$type<number[]>().notNull().default([]),
+  weeklyFeeKes: integer('weekly_fee_kes'), // camps
+  walkInFeeKes: integer('walk_in_fee_kes'), // camps
+  flyerUrl: text('flyer_url').notNull().default(''),
   registeredCount: integer('registered_count').notNull().default(0),
   description: text('description').notNull().default(''),
   // Soft remove: hidden from visitors and parents, kept for existing registrations and invoices.
@@ -376,6 +407,8 @@ export const eventsRegistrations = pgTable('events_registrations', {
     .notNull(),
   swimmerName: text('swimmer_name').notNull(),
   consentSigned: boolean('consent_signed').notNull().default(true),
+  sessionName: text('session_name').notNull().default(''),
+  datesJson: jsonb('dates_json').$type<string[]>().notNull().default([]), // the camp days bought
   invoiceId: integer('invoice_id').references(() => billingInvoices.id),
   paymentStatus: text('payment_status').notNull().default('unpaid'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -507,6 +540,7 @@ export const opsSlots = pgTable('ops_slots', {
   effectiveFrom: text('effective_from').notNull(), // YYYY-MM-DD
   effectiveTo: text('effective_to'), // YYYY-MM-DD, null = open ended
   status: text('status').notNull().default('active'), // active | paused | closed
+  kind: text('kind').notNull().default('regular'), // regular | special | private (one-off sessions run on a single date)
   createdByEmail: text('created_by_email').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
@@ -523,6 +557,10 @@ export const opsSlotBookings = pgTable('ops_slot_bookings', {
     .references(() => crmAccounts.id)
     .notNull(),
   status: text('status').notNull().default('booked'), // booked | waitlist | cancelled
+  // awaiting = picked by the family, place held, staff still to confirm or move it.
+  confirmation: text('confirmation').notNull().default('confirmed'),
+  startsOn: text('starts_on'), // null = straight away
+  endsOn: text('ends_on'), // null = open ended
   createdByEmail: text('created_by_email').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   cancelledAt: timestamp('cancelled_at'),
@@ -605,4 +643,45 @@ export const billingVenueRates = pgTable('billing_venue_rates', {
   active: boolean('active').notNull().default(true),
   updatedByEmail: text('updated_by_email').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
+});
+
+/** A swimmer's paid plan: sessions a week for one to three months. Periods of one swimmer never overlap. */
+export const billingSubscriptions = pgTable('billing_subscriptions', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id').references(() => crmAccounts.id).notNull(),
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id).notNull(),
+  sessionsPerWeek: integer('sessions_per_week').notNull(),
+  monthlyFeeKes: integer('monthly_fee_kes').notNull(),
+  startDate: text('start_date').notNull(),
+  endDate: text('end_date').notNull(),
+  status: text('status').notNull().default('active'), // active | cancelled (expiry is by date)
+  renewalNotifiedAt: timestamp('renewal_notified_at'),
+  createdByEmail: text('created_by_email').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+/** Balance waivers: proposed by one person, approved by another, then written off the oldest invoices. */
+export const billingWaivers = pgTable('billing_waivers', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id').references(() => crmAccounts.id).notNull(),
+  invoiceId: integer('invoice_id').references(() => billingInvoices.id), // null = whole balance, oldest first
+  amountKes: integer('amount_kes').notNull(),
+  reason: text('reason').notNull(),
+  status: text('status').notNull().default('proposed'), // proposed | approved | rejected
+  proposedByUid: text('proposed_by_uid').notNull(),
+  proposedByEmail: text('proposed_by_email').notNull(),
+  decidedByEmail: text('decided_by_email').notNull().default(''),
+  decidedAt: timestamp('decided_at'),
+  allocationsJson: jsonb('allocations_json').$type<Array<{ invoiceId: number; amountKes: number }>>().notNull().default([]),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+/** Uploaded product photos and event flyers. Type is checked from the bytes, never from the name. */
+export const mediaFiles = pgTable('media_files', {
+  key: text('key').primaryKey(), // random, unguessable
+  mime: text('mime').notNull(), // image/jpeg | image/png | image/webp | application/pdf
+  sizeBytes: integer('size_bytes').notNull(),
+  dataBase64: text('data_base64').notNull(),
+  uploadedByEmail: text('uploaded_by_email').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
 });

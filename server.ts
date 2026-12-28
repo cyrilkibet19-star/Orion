@@ -1,13 +1,13 @@
 import fs from 'node:fs';
 import { PATHWAY_SQUADS, squadForProgramme } from './src/shared/pathway.ts';
-import { monthlyFeeKes, WEEKS_PER_MONTH } from './src/shared/fees.ts';
+import { WEEKS_PER_MONTH } from './src/shared/fees.ts';
 import 'dotenv/config';
 import express, { type Response } from 'express';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { createHash } from 'crypto';
-import { asc, desc, eq, and, gte, inArray, isNull, sql } from 'drizzle-orm';
+import { asc, desc, eq, and, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   academyAssessments,
@@ -17,7 +17,6 @@ import {
   billingPaymentChannels,
   billingPaymentSubmissions,
   billingPriceOverrides,
-  billingVenueFees,
   commerceOrders,
   commerceProducts,
   commsBroadcasts,
@@ -43,6 +42,9 @@ import {
   users,
   orgSettings,
   billingVenueRates,
+  billingSubscriptions,
+  billingWaivers,
+  type OrderLineItem,
 } from './src/db/schema.ts';
 import {
   validateFeeTiers,
@@ -50,7 +52,6 @@ import {
   validateVenue,
   validatePoolCharge,
   validateProduct,
-  validateEvent,
 } from './src/shared/config.ts';
 import { PRIVATE_PATH_RE, buildRobotsTxt, buildSitemap, cleanBaseUrl, renderIndexHtml, type SeoBranch } from './src/shared/seo.ts';
 import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
@@ -63,6 +64,7 @@ import {
   addDays,
   attendanceWindowError,
   bookingOutcome,
+  DAY_NAMES,
   dayOfWeekOf,
   findSlotConflicts,
   isValidDate,
@@ -76,7 +78,7 @@ import {
   medicalFromSwimmer, onboardingStage, overrideAppliesTo, validateMedical, validateSwimmer,
   type BroadcastFamily, type SwimmerInput,
 } from './src/shared/onboarding.ts';
-import { buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput } from './src/shared/calendar.ts';
+import { buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput, type FeedAssessmentRow, type FeedBooking } from './src/shared/calendar.ts';
 import {
   FORM_TEMPLATES,
   ageOn,
@@ -86,6 +88,17 @@ import {
   validateFormData,
   type FormType,
 } from './src/shared/formTemplates.ts';
+
+import { lastDayOf } from './src/shared/billing.ts';
+import { effectiveCapabilities } from './src/shared/authority.ts';
+import { can, type Deps } from './src/server/deps.ts';
+import { HttpError, allocate, applyCredit, applyPayment, balanceOf, creditFor, isLive, raiseInvoice, newNumber, undoPayment, type Tx } from './src/server/money.ts';
+import { activateWishes, coveredSwimmers, estimatePlan, describeSlot, housekeeping, loadBillingRules, notifyFamily, readPlanInput, releaseBooking, type PlanInput } from './src/server/plans.ts';
+import { registerPlanRoutes } from './src/server/planRoutes.ts';
+import { registerMoneyRoutes } from './src/server/moneyRoutes.ts';
+import { loadRoleGrants, registerAuthorityRoutes } from './src/server/authorityRoutes.ts';
+import { registerMediaRoutes } from './src/server/mediaRoutes.ts';
+import { publicEvents, registerEventRoutes } from './src/server/eventRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -109,14 +122,6 @@ const IS_PROD = process.env['NODE_ENV'] === 'production';
 const MFA_DEV_BYPASS = !IS_PROD && process.env['MFA_DEV_BYPASS'] === 'true';
 const ORG_WIDE_ROLES = new Set(['superadmin', 'owner', 'general_manager']);
 
-function capsForRole(role: string): string[] {
-  return ROLE_CAPABILITIES[role] ?? [];
-}
-
-function roleHasCapability(role: string, capability: string): boolean {
-  const caps = capsForRole(role);
-  return caps.includes('superadmin:all') || caps.includes(capability);
-}
 
 // MFA is proven by the identity provider (Firebase multi-factor sign-in), never by a posted code.
 function mfaSatisfied(
@@ -137,10 +142,12 @@ async function getUserContext(uid: string) {
   const userRows = await db.select().from(users).where(eq(users.uid, uid));
   const user = userRows[0];
   if (!user) return null;
-  const memberships = await db
-    .select()
-    .from(coreMemberships)
-    .where(and(eq(coreMemberships.userId, user.id), eq(coreMemberships.isActive, true)));
+  const [rows, grants] = await Promise.all([
+    db.select().from(coreMemberships).where(and(eq(coreMemberships.userId, user.id), eq(coreMemberships.isActive, true))),
+    loadRoleGrants(),
+  ]);
+  // What each role may do right now: defaults, then the authority matrix, then personal exceptions.
+  const memberships = rows.map((m) => ({ ...m, caps: effectiveCapabilities(m.role, ROLE_CAPABILITIES, grants, m.grants) }));
   return { user, memberships };
 }
 
@@ -154,27 +161,8 @@ async function loadOrgSettings(): Promise<{ recommendedSessionsPerWeek: number }
   return { recommendedSessionsPerWeek: typeof n === 'number' && Number.isInteger(n) ? n : DEFAULT_ORG_SETTINGS.recommendedSessionsPerWeek };
 }
 
-/**
- * Monthly tuition base for an account: the chosen package (sessions per week x KES 3,600) per swimmer.
- * The package is stored per account, so all swimmers on one account are billed at that tier; use an
- * approved price override for exceptions. Falls back to the programme default.
- */
-function tuitionBaseKes(
-  acc: { preferredPackageId: number | null },
-  prog: { monthlyFeeKes: number } | undefined,
-  packages: Array<{ id: number; priceKes: number }>,
-  swimmerCount: number,
-): number {
-  const pkg = packages.find((p) => p.id === acc.preferredPackageId);
-  const perSwimmer = pkg?.priceKes ?? prog?.monthlyFeeKes ?? monthlyFeeKes(3);
-  return perSwimmer * Math.max(1, swimmerCount);
-}
 const BILLING_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
-type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-class HttpError extends Error {
-  constructor(readonly status: number, message: string) { super(message); }
-}
 
 function sendSafeError(res: Response, status: number, message: string, err?: unknown) {
   if (err) {
@@ -301,13 +289,12 @@ async function startServer() {
   app.get('/api/public/catalog', async (_req, res) => {
     try {
       await ensureSeeded();
-      const [branches, programmes, packages, products, events, slots, settings] = await Promise.all([
+      const [branches, programmes, packages, products, slots, settings] = await Promise.all([
         db.select().from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id)),
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
         db.select().from(academyPackages).where(eq(academyPackages.active, true)).orderBy(asc(academyPackages.id)),
         db.select().from(commerceProducts).where(eq(commerceProducts.active, true)).orderBy(asc(commerceProducts.id)),
-        db.select().from(eventsGalas).where(eq(eventsGalas.active, true)).orderBy(asc(eventsGalas.eventDate)),
-        db.select().from(opsSlots).where(eq(opsSlots.status, 'active')),
+        db.select().from(opsSlots).where(and(eq(opsSlots.status, 'active'), eq(opsSlots.kind, 'regular'))),
         loadOrgSettings(),
       ]);
       const live = new Set(branches.map((b) => b.id));
@@ -320,9 +307,9 @@ async function startServer() {
         branches,
         programmes: programmes.filter((p) => live.has(p.branchId)),
         packages,
-        products,
-        // Only events an admin added, still active and not yet past.
-        events: events.filter((e) => live.has(e.branchId) && e.eventDate >= today),
+        products: products.map(({ variantsJson, ...p }) => ({ ...p, variantsJson: variantsJson.map((v) => ({ size: v.size })) })),
+        // Only events an admin added, still active and not yet over.
+        events: await publicEvents(live),
         schedule,
         settings,
       });
@@ -355,7 +342,7 @@ async function startServer() {
         },
         activeRole,
         activeBranchId: activeMembership?.branchId ?? data.branches[0]?.id ?? 1,
-        capabilities: capsForRole(activeRole),
+        capabilities: effectiveCapabilities(activeRole, ROLE_CAPABILITIES, await loadRoleGrants(), activeMembership?.grants),
         memberships: data.memberships,
         branches: data.branches,
       });
@@ -425,7 +412,7 @@ async function startServer() {
       res.json({
         activeRole: role,
         activeBranchId: target.branchId ?? 0,
-        capabilities: capsForRole(role),
+        capabilities: effectiveCapabilities(role, ROLE_CAPABILITIES, await loadRoleGrants(), target.grants),
         mfaRequired: PRIVILEGED_ROLES.has(role),
         mfaVerified: mfaSatisfied(req.user, ctx.user.mfaVerifiedAt),
       });
@@ -503,11 +490,11 @@ async function startServer() {
           consents: null,
           invoices: [],
           payments: [],
-          venueFees: [],
           orders: [],
           registrations: [],
           preferences: null,
           balanceKes: 0,
+          creditKes: 0,
         });
       }
 
@@ -516,7 +503,6 @@ async function startServer() {
         consents,
         invoices,
         payments,
-        venueFees,
         orders,
         registrations,
         prefs,
@@ -536,7 +522,6 @@ async function startServer() {
           .from(billingPaymentSubmissions)
           .where(eq(billingPaymentSubmissions.accountId, account.id))
           .orderBy(desc(billingPaymentSubmissions.createdAt)),
-        db.select().from(billingVenueFees).where(eq(billingVenueFees.accountId, account.id)),
         db
           .select()
           .from(commerceOrders)
@@ -549,10 +534,7 @@ async function startServer() {
         db.select().from(academyAssessments),
       ]);
 
-      const issuedInvoices = invoices.filter((i) => i.status !== 'draft' && i.status !== 'void');
-      const totalInvoiced = issuedInvoices.reduce((s, i) => s + i.amountKes, 0);
-      const totalPaid = issuedInvoices.reduce((s, i) => s + i.paidKes, 0);
-      const balanceKes = Math.max(0, totalInvoiced - totalPaid);
+      const { balanceKes, creditKes } = balanceOf(invoices, (await creditFor([account.id])).get(account.id) ?? 0);
 
       const swimmerIds = new Set(swimmers.map((s) => s.id));
       const idList = [...swimmerIds];
@@ -586,20 +568,20 @@ async function startServer() {
         stage: onboardingStage(account.onboardingStatus, swimmers),
         documents: { signed: formsCtx?.required.filter((x) => x.signed).length ?? 0, total: formsCtx?.required.length ?? 0 },
         // Notices an admin published for this family (see /api/admin/comms/broadcast).
-        notices: broadcasts.filter((b) => broadcastReaches(b, family)).slice(0, 5).map((b) => ({ id: b.id, subject: b.subject, message: b.message, createdAt: b.createdAt })),
+        notices: broadcasts.filter((b) => broadcastReaches(b, family)).slice(0, 8).map((b) => ({ id: b.id, subject: b.subject, message: b.message, createdAt: b.createdAt })),
         attendance,
         // The internal reason for a discount is never sent to the family.
         discount: activeDiscount ? { percent: activeDiscount.discountPercent, until: activeDiscount.effectiveTo } : null,
         // Drafts and voids are internal until issued.
-        invoices: invoices.filter((i) => i.status !== 'draft' && i.status !== 'void'),
+        invoices: invoices.filter(isLive),
         payments,
-        venueFees,
         orders,
         registrations,
         preferences: prefs[0] ?? null,
         sessions,
         groups,
         balanceKes,
+        creditKes,
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load parent portal data.', err);
@@ -649,19 +631,23 @@ async function startServer() {
       if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > 10) {
         return sendSafeError(res, 400, 'You can register between 1 and 10 swimmers at a time.');
       }
-      const swimmers: SwimmerInput[] = [];
-      for (const raw of incoming) {
-        const v = validateSwimmer(raw);
-        if (!v.ok) return sendSafeError(res, 400, v.error);
-        swimmers.push(v.value);
-      }
-
+      const swimmers: Array<SwimmerInput & { programmeId: number; plan: PlanInput | null }> = [];
       const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, Number(b['branchId']) || 0)))[0];
       if (!branch || !branch.active) return sendSafeError(res, 400, 'Choose a branch.');
       const programme = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, Number(b['preferredProgrammeId']) || 0)))[0];
       if (!programme || programme.branchId !== branch.id) return sendSafeError(res, 400, 'Choose a squad at your branch.');
+      const squads = await db.select().from(academyProgrammes).where(eq(academyProgrammes.branchId, branch.id));
+      // Each swimmer can be in a different squad. Training days are picked here, or later on the dashboard.
+      for (const raw of incoming as Array<Record<string, unknown>>) {
+        const v = validateSwimmer(raw);
+        if (!v.ok) return sendSafeError(res, 400, v.error);
+        const programmeId = Number(raw['programmeId'] ?? programme.id);
+        if (!squads.some((p) => p.id === programmeId)) return sendSafeError(res, 400, `Choose a squad for ${v.value.firstName}.`);
+        const plan = raw['plan'] ? readPlanInput(raw['plan']) : null;
+        if (plan) await estimatePlan(branch.id, programmeId, plan);
+        swimmers.push({ ...v.value, programmeId, plan });
+      }
       const pkg = (await db.select().from(academyPackages).where(eq(academyPackages.id, Number(b['preferredPackageId']) || 0)))[0];
-      if (!pkg || pkg.programmeId !== programme.id || !pkg.active) return sendSafeError(res, 400, 'Choose a training package.');
       const days = Array.isArray(b['preferredTrainingDays'])
         ? (b['preferredTrainingDays'] as unknown[]).filter((d): d is string => typeof d === 'string').map((d) => d.slice(0, 20)).slice(0, 7)
         : [];
@@ -677,13 +663,16 @@ async function startServer() {
           branchId: branch.id, guardianName, guardianPhone, guardianEmail, guardianRelationship,
           whatsappNumber: text('whatsappNumber', 30) || guardianPhone,
           emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
-          preferredProgrammeId: programme.id, preferredPackageId: pkg.id, preferredTrainingDays: days,
+          preferredProgrammeId: programme.id, preferredPackageId: pkg?.programmeId === programme.id ? pkg.id : null, preferredTrainingDays: days,
           onboardingStatus: 'pending_approval', statusReason: '', submittedAt: new Date(),
         };
         const id = existing
           ? (await tx.update(crmAccounts).set(details).where(eq(crmAccounts.id, existing.id)).returning())[0]!.id
           : (await tx.insert(crmAccounts).values({ ownerUserId: ctx.user.id, accountCode: `OA-${1100 + ctx.user.id}`, ...details }).returning())[0]!.id;
-        for (const sw of swimmers) await saveSwimmer(tx, id, sw, ctx.user.email);
+        for (const sw of swimmers) {
+          const sid = await saveSwimmer(tx, id, sw, ctx.user.email);
+          await tx.update(crmSwimmers).set({ programmeId: sw.programmeId, planWish: sw.plan && { slotIds: sw.plan.slotIds, months: sw.plan.months, startDate: sw.plan.startDate } }).where(eq(crmSwimmers.id, sid));
+        }
         // Photo/media stays separate from the mandatory consents.
         await tx.insert(crmConsents).values({
           accountId: id, safeguardingAccepted: true, dataPrivacyAccepted: true, photoMediaOptIn: b['photoMediaOptIn'] === true, signedByName: guardianName,
@@ -849,7 +838,7 @@ async function startServer() {
         .where(eq(crmSwimmers.accountId, account.id));
 
       let totalKes = 0;
-      const orderLines = [];
+      const orderLines: OrderLineItem[] = [];
 
       for (const item of items) {
         if (!Number.isInteger(item.qty) || item.qty < 1 || item.qty > 50) {
@@ -860,30 +849,7 @@ async function startServer() {
         if (!product || !swimmer) {
           return sendSafeError(res, 400, 'Each item must specify a valid product and swimmer.');
         }
-        const variants = [...product.variantsJson];
-        const variantIdx = variants.findIndex((v) => v.size === item.size);
-        if (variantIdx === -1) {
-          return sendSafeError(res, 400, `Variant ${item.size} not found for ${product.name}.`);
-        }
-        const avail = variants[variantIdx]!.stockByBranch[branch.code] ?? 0;
-        if (avail < item.qty) {
-          return sendSafeError(
-            res,
-            400,
-            `Insufficient stock at ${branch.name} for ${product.name} (${item.size}).`,
-          );
-        }
-        variants[variantIdx] = {
-          ...variants[variantIdx]!,
-          stockByBranch: {
-            ...variants[variantIdx]!.stockByBranch,
-            [branch.code]: avail - item.qty,
-          },
-        };
-        await db
-          .update(commerceProducts)
-          .set({ variantsJson: variants })
-          .where(eq(commerceProducts.id, product.id));
+        if (!product.variantsJson.some((v) => v.size === item.size)) return sendSafeError(res, 400, `Choose a size for ${product.name}.`);
 
         totalKes += product.priceKes * item.qty;
         orderLines.push({
@@ -897,124 +863,22 @@ async function startServer() {
         });
       }
 
-      const orderNumber = `ORD-${Math.floor(4100 + Math.random() * 5800)}`;
-      const invoiceNumber = `INV-2026-M${Math.floor(200 + Math.random() * 799)}`;
-      const inv = await db
-        .insert(billingInvoices)
-        .values({
-          accountId: account.id,
-          branchId: branch.id,
-          invoiceNumber,
-          billingMonth: new Date().toISOString().slice(0, 7),
-          category: 'merchandise',
+      const orderNumber = newNumber('ORD');
+      const { order, invoice } = await db.transaction(async (tx) => {
+        const invoice = await raiseInvoice(tx, {
+          accountId: account.id, branchId: branch.id, category: 'merchandise', amountKes: totalKes,
           description: `Merchandise Order ${orderNumber} (${orderLines.length} item${orderLines.length > 1 ? 's' : ''})`,
-          amountKes: totalKes,
-          paidKes: 0,
-          status: 'issued',
-          dueDate: new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
-        })
-        .returning();
+        });
+        const order = (await tx.insert(commerceOrders).values({
+          accountId: account.id, branchId: branch.id, orderNumber, invoiceId: invoice.id, itemsJson: orderLines, totalKes,
+          paymentStatus: invoice.status === 'paid' ? 'paid' : 'unpaid', fulfilmentStatus: 'pending',
+        }).returning())[0]!;
+        return { order, invoice };
+      });
 
-      const order = await db
-        .insert(commerceOrders)
-        .values({
-          accountId: account.id,
-          branchId: branch.id,
-          orderNumber,
-          invoiceId: inv[0]!.id,
-          itemsJson: orderLines,
-          totalKes,
-          paymentStatus: 'unpaid',
-          fulfilmentStatus: 'pending',
-        })
-        .returning();
-
-      res.json({ order: order[0], invoice: inv[0] });
+      res.json({ order, invoice });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to place merchandise order.', err);
-    }
-  });
-
-  app.post('/api/parent/events/register', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await getUserContext(req.user!.uid);
-      if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
-      const accounts = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
-      const account = accounts[0];
-      if (!account) return sendSafeError(res, 400, 'No parent account found.');
-
-      const { eventId, swimmerId, consentSigned } = req.body as {
-        eventId: number;
-        swimmerId: number;
-        consentSigned: boolean;
-      };
-      if (!consentSigned) {
-        return sendSafeError(res, 400, 'Event-specific guardian consent must be signed.');
-      }
-
-      const eventRows = await db.select().from(eventsGalas).where(eq(eventsGalas.id, eventId));
-      const event = eventRows[0];
-      if (!event || !event.active) return sendSafeError(res, 404, 'Event not found.');
-      if (event.eventDate < todayInNairobi()) return sendSafeError(res, 400, 'This event has already taken place.');
-      if (event.registeredCount >= event.capacity) return sendSafeError(res, 409, 'This event is full.');
-
-      const swimmerRows = await db
-        .select()
-        .from(crmSwimmers)
-        .where(and(eq(crmSwimmers.id, swimmerId), eq(crmSwimmers.accountId, account.id)));
-      const swimmer = swimmerRows[0];
-      if (!swimmer) return sendSafeError(res, 404, 'Swimmer not found.');
-
-      // Eligibility age check
-      const age = new Date().getFullYear() - new Date(swimmer.dob).getFullYear();
-      if (age < event.minAge || age > event.maxAge) {
-        return sendSafeError(
-          res,
-          400,
-          `${swimmer.firstName} (age ${age}) is outside the ${event.minAge}–${event.maxAge} yrs eligibility window.`,
-        );
-      }
-
-      const inv = await db
-        .insert(billingInvoices)
-        .values({
-          accountId: account.id,
-          branchId: event.branchId,
-          invoiceNumber: `INV-2026-E${Math.floor(300 + Math.random() * 699)}`,
-          billingMonth: new Date().toISOString().slice(0, 7),
-          category: 'event',
-          description: `${event.title} — ${swimmer.firstName} ${swimmer.lastName}`,
-          amountKes: event.feeKes,
-          paidKes: 0,
-          status: 'issued',
-          dueDate: event.eventDate,
-        })
-        .returning();
-
-      const reg = await db
-        .insert(eventsRegistrations)
-        .values({
-          eventId: event.id,
-          accountId: account.id,
-          swimmerId: swimmer.id,
-          swimmerName: `${swimmer.firstName} ${swimmer.lastName}`,
-          consentSigned: true,
-          invoiceId: inv[0]!.id,
-          paymentStatus: 'unpaid',
-        })
-        .returning();
-
-      await db
-        .update(eventsGalas)
-        .set({ registeredCount: event.registeredCount + 1 })
-        .where(eq(eventsGalas.id, event.id));
-
-      res.json({ registration: reg[0], invoice: inv[0] });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to register swimmer for event.', err);
     }
   });
 
@@ -1075,10 +939,15 @@ async function startServer() {
   function legacyStaffScope(
     ctx: NonNullable<Awaited<ReturnType<typeof getUserContext>>>,
     res: Response,
+    capability?: string,
   ): { scopeBranchId: number | null } | null {
     const active = ctx.memberships.find((m) => m.isActive);
     if (!active || !STAFF_ROLES.has(active.role)) {
       sendSafeError(res, 403, 'Coach or staff role required.');
+      return null;
+    }
+    if (capability && !can(active, capability)) {
+      sendSafeError(res, 403, 'Your role does not have permission for this action.');
       return null;
     }
     if (ORG_WIDE_ROLES.has(active.role)) return { scopeBranchId: null };
@@ -1129,7 +998,7 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not found.');
-      const scope = legacyStaffScope(ctx, res);
+      const scope = legacyStaffScope(ctx, res, 'coach:assess');
       if (!scope) return;
 
       const {
@@ -1206,7 +1075,7 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not found.');
-      const scope = legacyStaffScope(ctx, res);
+      const scope = legacyStaffScope(ctx, res, 'attendance:record');
       if (!scope) return;
 
       const { records } = req.body as {
@@ -1307,7 +1176,7 @@ async function startServer() {
       sendSafeError(res, 403, 'MFA verification required for privileged staff actions.');
       return null;
     }
-    if (capability && !roleHasCapability(active.role, capability)) {
+    if (capability && !can(active, capability)) {
       sendSafeError(res, 403, 'Your role does not have permission for this action.');
       return null;
     }
@@ -1404,6 +1273,10 @@ async function startServer() {
         invoices,
         payments,
         assessments: assessments.filter((a) => swimmers.some((s) => s.id === a.swimmerId)),
+        ...balanceOf(invoices, (await creditFor([id])).get(id) ?? 0),
+        waivers: can(ctx.active, 'finance:waiver_propose') || can(ctx.active, 'finance:waiver_approve')
+          ? await db.select().from(billingWaivers).where(eq(billingWaivers.accountId, id)).orderBy(desc(billingWaivers.id)) : [],
+        can: { plan: can(ctx.active, 'ops:slots_manage'), charge: can(ctx.active, 'finance:add_charge'), waive: can(ctx.active, 'finance:waiver_propose') },
         stage: onboardingStage(account.onboardingStatus, swimmers),
         // When health details last changed (not what they say; reading them is a separate, audited action).
         medicalUpdates: swimmers.length
@@ -1529,7 +1402,9 @@ async function startServer() {
         details: reason || 'Approved',
       });
 
-      res.json({ account: updated[0] });
+      // Approval books the training days the family chose and puts the charge on their balance.
+      const plans = decision === 'approve' ? await activateWishes(accountId, { uid: req.user!.uid, email: ctx.user.email }) : [];
+      res.json({ account: updated[0], plans });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to process account approval decision.', err);
     }
@@ -1646,6 +1521,7 @@ async function startServer() {
         swimmers: scopedSwimmers,
         groups: groups.filter((g) => branchAllowed(ctx, g.branchId)),
         programmes,
+        branches: (await db.select().from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id))).map((x) => ({ id: x.id, name: x.name })),
         accounts: scopedAccounts,
       });
     } catch (err) {
@@ -1675,17 +1551,22 @@ async function startServer() {
         return sendSafeError(res, 400, 'Choose the assessment date and time.');
       }
       if (isPlaced(swimmer.enrolmentStatus)) return sendSafeError(res, 409, `${swimmer.firstName} is already placed in a squad.`);
+      const venueId = b['branchId'] === undefined || b['branchId'] === null ? account.branchId : Number(b['branchId']);
+      const venue = (await db.select().from(coreBranches).where(eq(coreBranches.id, venueId || 0)))[0];
+      if (!venue?.active) return sendSafeError(res, 400, 'Choose the venue for the assessment.');
+      if (scheduledFor.slice(0, 10) < todayInNairobi()) return sendSafeError(res, 400, 'Choose a date from today on.');
 
       const assessment = await db.transaction(async (tx) => {
         await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmer.id)).for('update');
         // Booking again moves the existing booking instead of leaving two open ones.
         const open = (await tx.select().from(academyAssessments).where(and(eq(academyAssessments.swimmerId, swimmer.id), eq(academyAssessments.status, 'scheduled'))))[0];
-        const values = { branchId: account.branchId, coachName, scheduledFor };
+        const values = { branchId: venue.id, coachName, scheduledFor };
         const row = open
           ? (await tx.update(academyAssessments).set(values).where(eq(academyAssessments.id, open.id)).returning())[0]!
           : (await tx.insert(academyAssessments).values({ swimmerId: swimmer.id, status: 'scheduled', ...values }).returning())[0]!;
         await tx.update(crmSwimmers).set({ enrolmentStatus: 'assessment_scheduled' }).where(eq(crmSwimmers.id, swimmer.id));
-        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, open ? 'ASSESSMENT_RESCHEDULED' : 'ASSESSMENT_SCHEDULED', 'academy_assessments', row.id, `${account.accountCode}: ${scheduledFor} with ${coachName}`));
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, open ? 'ASSESSMENT_RESCHEDULED' : 'ASSESSMENT_SCHEDULED', 'academy_assessments', row.id, `${account.accountCode}: ${scheduledFor} at ${venue.name} with ${coachName}`));
+        await notifyFamily(tx, account, `${swimmer.firstName}'s assessment is booked`, `${scheduledFor} at ${venue.name} with Coach ${coachName.replace(/^coach\s+/i, '')}.`, ctx.user.email);
         return row;
       });
       res.json({ assessment });
@@ -1726,6 +1607,7 @@ async function startServer() {
         : (await tx.insert(academyAssessments).values({ swimmerId: swimmer.id, branchId: account.branchId, coachName: group.coachName, scheduledFor: '', ...record }).returning())[0]!.id;
       await tx.update(crmSwimmers).set({
         currentGroupId: group.id,
+        programmeId: group.programmeId,
         enrolmentStatus: assessed ? 'placed' : 'waived_placed',
         assessedLevel: `Placed · ${group.name}`,
       }).where(eq(crmSwimmers.id, swimmer.id));
@@ -1847,57 +1729,56 @@ async function startServer() {
   });
 
   // ==================== ADMIN FINANCE: BILLING RUNS, VERIFICATION & DARAJA ====================
+  /**
+   * Billing runs cover swimmers who train without a paid plan: placed by staff, or still in their
+   * slots after a plan ended. Issuing a run gives them a one-month plan, so nobody is charged twice.
+   */
+  async function runCandidates(ctx: { scopeBranchId: number | null }, month: string) {
+    const [accounts, swimmers, bookings, packages, overrides, covered] = await Promise.all([
+      db.select().from(crmAccounts).orderBy(asc(crmAccounts.id)),
+      db.select().from(crmSwimmers).orderBy(asc(crmSwimmers.id)),
+      db.select({ swimmerId: opsSlotBookings.swimmerId, endsOn: opsSlotBookings.endsOn, startsOn: opsSlotBookings.startsOn, programmeId: opsSlots.programmeId }).from(opsSlotBookings)
+        .innerJoin(opsSlots, eq(opsSlots.id, opsSlotBookings.slotId)).where(and(eq(opsSlotBookings.status, 'booked'), eq(opsSlots.kind, 'regular'), eq(opsSlots.status, 'active'))),
+      db.select().from(academyPackages).where(eq(academyPackages.active, true)),
+      db.select().from(billingPriceOverrides),
+      coveredSwimmers(db, month),
+    ]);
+    return accounts.filter((a) => branchAllowed(ctx, a.branchId)).map((acc) => {
+      const approved = BILLABLE_STATUSES.includes(acc.onboardingStatus);
+      const all = swimmers.filter((x) => x.accountId === acc.id);
+      const discount = overrides.find((o) => o.accountId === acc.id && overrideAppliesTo(o, month))?.discountPercent ?? 0;
+      const lines = all.map((sw) => {
+        const held = bookings.filter((b) => b.swimmerId === sw.id && (!b.endsOn || b.endsOn > `${month}-01`) && (!b.startsOn || b.startsOn <= `${month}-31`));
+        const days = held.length;
+        const fee = packages.find((k) => k.programmeId === (sw.programmeId ?? acc.preferredProgrammeId ?? held[0]?.programmeId) && k.sessionsIncluded === days * WEEKS_PER_MONTH)?.priceKes ?? 0;
+        return { sw, days, fee, onPlan: covered.has(sw.id) };
+      });
+      const bill = approved && !acc.subscriptionPaused ? lines.filter((l) => !l.onPlan && l.days > 0 && l.fee > 0) : [];
+      const baseKes = bill.reduce((n, l) => n + l.fee, 0);
+      const flags: string[] = [];
+      if (acc.subscriptionPaused) flags.push('Paused subscription');
+      if (!approved) flags.push('Account not approved');
+      if (approved && lines.some((l) => l.onPlan)) flags.push('Paid through a plan');
+      if (approved && lines.some((l) => !l.onPlan && l.days === 0)) flags.push('No training days picked');
+      if (approved && lines.some((l) => !l.onPlan && l.days > 0 && l.fee === 0)) flags.push('No package for that number of days');
+      return { acc, bill, discount, baseKes, discountKes: bill.reduce((n, l) => n + Math.round((l.fee * discount) / 100), 0), flags, swimmerCount: all.length };
+    });
+  }
+
   app.get('/api/admin/finance/runs', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'finance:runs');
       if (!ctx) return;
-
-      const [allAccounts, swimmers, programmes, overrides, allInvoices, packages] = await Promise.all([
-        db.select().from(crmAccounts),
-        db.select().from(crmSwimmers),
-        db.select().from(academyProgrammes),
-        db.select().from(billingPriceOverrides),
-        db.select().from(billingInvoices).orderBy(desc(billingInvoices.id)),
-        db.select().from(academyPackages),
-      ]);
-      const accounts = allAccounts.filter((a) => branchAllowed(ctx, a.branchId));
-      const invoices = allInvoices.filter((i) => branchAllowed(ctx, i.branchId));
-
-      // Build dry-run preview per account
-      const preview = accounts.map((acc) => {
-        const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
-        const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
-        const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
-        const accOverrides = overrides.filter((o) => o.accountId === acc.id);
-        const activeOverride = accOverrides.find((o) => overrideAppliesTo(o, todayInNairobi().slice(0, 7)));
-        const expiredOverride = accOverrides.find((o) => o.status === 'expired' || (o.status === 'approved' && !overrideAppliesTo(o, todayInNairobi().slice(0, 7)) && o.effectiveTo < todayInNairobi()));
-
-        const flags: string[] = [];
-        if (acc.subscriptionPaused) flags.push('Paused subscription');
-        if (!BILLABLE_STATUSES.includes(acc.onboardingStatus)) flags.push('Account not approved');
-        if (expiredOverride && !activeOverride) flags.push('Expired price override');
-
-        const discountKes = activeOverride
-          ? Math.round((baseKes * activeOverride.discountPercent) / 100)
-          : 0;
-        const netKes = acc.subscriptionPaused ? 0 : Math.max(0, baseKes - discountKes);
-
-        return {
-          accountId: acc.id,
-          accountCode: acc.accountCode,
-          guardianName: acc.guardianName,
-          branchId: acc.branchId,
-          swimmerCount: accSwimmers.length,
-          baseKes,
-          discountKes,
-          netKes,
-          flags,
-          eligibleForDraft:
-            !acc.subscriptionPaused && BILLABLE_STATUSES.includes(acc.onboardingStatus),
-        };
+      const month = BILLING_MONTH_RE.test(String(req.query['month'] ?? '')) ? String(req.query['month']) : todayInNairobi().slice(0, 7);
+      const [rows, invoices] = await Promise.all([runCandidates(ctx, month), db.select().from(billingInvoices).orderBy(desc(billingInvoices.id))]);
+      res.json({
+        month,
+        preview: rows.map((r) => ({
+          accountId: r.acc.id, accountCode: r.acc.accountCode, guardianName: r.acc.guardianName, branchId: r.acc.branchId, swimmerCount: r.swimmerCount,
+          baseKes: r.baseKes, discountKes: r.discountKes, netKes: r.baseKes - r.discountKes, flags: r.flags, eligibleForDraft: r.bill.length > 0,
+        })),
+        invoices: invoices.filter((i) => branchAllowed(ctx, i.branchId)),
       });
-
-      res.json({ preview, invoices });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to compute billing run preview.', err);
     }
@@ -1907,83 +1788,51 @@ async function startServer() {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'finance:runs');
       if (!ctx) return;
-
-      const { action, billingMonth } = req.body as {
-        action: 'generate_drafts' | 'bulk_issue';
-        billingMonth: string;
-      };
-
-      if (action !== 'generate_drafts' && action !== 'bulk_issue') {
-        return sendSafeError(res, 400, 'Unknown billing run action.');
-      }
-      if (typeof billingMonth !== 'string' || !BILLING_MONTH_RE.test(billingMonth)) {
-        return sendSafeError(res, 400, 'billingMonth must be in YYYY-MM format.');
-      }
+      const { action, billingMonth } = (req.body ?? {}) as { action?: string; billingMonth?: string };
+      if (action !== 'generate_drafts' && action !== 'bulk_issue') return sendSafeError(res, 400, 'Unknown billing run action.');
+      if (typeof billingMonth !== 'string' || !BILLING_MONTH_RE.test(billingMonth)) return sendSafeError(res, 400, 'billingMonth must be in YYYY-MM format.');
+      const rows = await runCandidates(ctx, billingMonth);
+      const number = (code: string, swimmerId: number) => `INV-${billingMonth.replace('-', '')}-${code}-S${swimmerId}`;
 
       if (action === 'generate_drafts') {
-        const accounts = (await db.select().from(crmAccounts)).filter((a) => branchAllowed(ctx, a.branchId));
-        const swimmers = await db.select().from(crmSwimmers);
-        const programmes = await db.select().from(academyProgrammes);
-        const packages = await db.select().from(academyPackages);
-        const overrides = await db.select().from(billingPriceOverrides);
-
         let createdCount = 0;
-        for (const acc of accounts) {
-          // Only approved accounts are billed; paused subscriptions are skipped.
-          if (acc.subscriptionPaused || !BILLABLE_STATUSES.includes(acc.onboardingStatus)) continue;
-          const invNum = `INV-${billingMonth.replace('-', '')}-${acc.accountCode}`;
-          const existing = await db
-            .select()
-            .from(billingInvoices)
-            .where(eq(billingInvoices.invoiceNumber, invNum));
-          if (existing[0]) continue;
-
-          const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
-          const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
-          const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
-          const activeOverride = overrides.find((o) => o.accountId === acc.id && overrideAppliesTo(o, billingMonth));
-          const discountKes = activeOverride ? Math.round((baseKes * activeOverride.discountPercent) / 100) : 0;
-          const amountKes = Math.max(0, baseKes - discountKes);
-
-          await db.insert(billingInvoices).values({
-            accountId: acc.id,
-            branchId: acc.branchId,
-            invoiceNumber: invNum,
-            billingMonth,
-            category: 'tuition',
-            description: `${billingMonth} Tuition Run — ${acc.guardianName} (${accSwimmers.length} swimmer${accSwimmers.length > 1 ? 's' : ''})`,
-            amountKes,
-            paidKes: 0,
-            status: 'draft',
-            dueDate: `${billingMonth}-10`,
-          });
-          createdCount++;
+        for (const r of rows) for (const l of r.bill) {
+          const amountKes = l.fee - Math.round((l.fee * r.discount) / 100);
+          const made = await db.insert(billingInvoices).values({
+            accountId: r.acc.id, branchId: r.acc.branchId, invoiceNumber: number(r.acc.accountCode, l.sw.id), billingMonth, category: 'tuition',
+            description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week, ${billingMonth}${r.discount ? ` (${r.discount}% discount)` : ''}`,
+            amountKes, status: 'draft', dueDate: `${billingMonth}-10`,
+          }).onConflictDoNothing().returning();
+          createdCount += made.length;
         }
         return res.json({ ok: true, createdCount });
       }
 
-      // bulk_issue: only the chosen month's drafts, only within the staff member's scope.
-      const drafts = (
-        await db
-          .select()
-          .from(billingInvoices)
-          .where(and(eq(billingInvoices.status, 'draft'), eq(billingInvoices.billingMonth, billingMonth)))
-      ).filter((d) => branchAllowed(ctx, d.branchId));
-      if (drafts.length > 0) {
-        await db
-          .update(billingInvoices)
-          .set({ status: 'issued' })
-          .where(inArray(billingInvoices.id, drafts.map((d) => d.id)));
+      // Only the chosen month's drafts, only within the staff member's scope. A draft whose swimmer
+      // has bought a plan since, or no longer trains, is dropped instead of issued.
+      const drafts = (await db.select().from(billingInvoices).where(and(eq(billingInvoices.status, 'draft'), eq(billingInvoices.billingMonth, billingMonth))).orderBy(asc(billingInvoices.id)))
+        .filter((x) => branchAllowed(ctx, x.branchId));
+      let issuedCount = 0;
+      let droppedCount = 0;
+      for (const draft of drafts) {
+        const r = rows.find((x) => x.acc.id === draft.accountId);
+        const sid = Number(/-S(\d+)$/.exec(draft.invoiceNumber)?.[1] ?? 0);
+        const line = r?.bill.find((l) => l.sw.id === sid);
+        await db.transaction(async (tx) => {
+          if (sid) await tx.select({ id: crmSwimmers.id }).from(crmSwimmers).where(eq(crmSwimmers.id, sid)).for('update');
+          if (!line || (await coveredSwimmers(tx, billingMonth)).has(sid)) {
+            await tx.delete(billingInvoices).where(eq(billingInvoices.id, draft.id)); // never issued, so nobody saw it
+            droppedCount++;
+            return;
+          }
+          await tx.insert(billingSubscriptions).values({ accountId: draft.accountId, swimmerId: sid, sessionsPerWeek: line.days, monthlyFeeKes: line.fee, startDate: `${billingMonth}-01`, endDate: lastDayOf(billingMonth), createdByEmail: ctx.user.email });
+          await tx.update(billingInvoices).set({ status: draft.amountKes === 0 ? 'paid' : 'issued' }).where(eq(billingInvoices.id, draft.id));
+          await applyCredit(tx, draft.accountId);
+          issuedCount++;
+        });
       }
-      await db.insert(opsAuditLogs).values({
-        actorUid: req.user!.uid,
-        actorEmail: ctx.user.email,
-        action: 'BILLING_BULK_ISSUE',
-        targetType: 'billing_invoices',
-        targetId: billingMonth,
-        details: `Issued ${drafts.length} immutable invoices for ${billingMonth}`,
-      });
-      return res.json({ ok: true, issuedCount: drafts.length });
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'BILLING_BULK_ISSUE', 'billing_invoices', billingMonth, `Issued ${issuedCount} invoices for ${billingMonth}; ${droppedCount} drafts dropped`));
+      return res.json({ ok: true, issuedCount, droppedCount });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to execute billing run.', err);
     }
@@ -2033,7 +1882,7 @@ async function startServer() {
       if (!subAccount || !branchAllowed(ctx, subAccount.branchId)) {
         return sendSafeError(res, 404, 'Payment submission not found.');
       }
-      if (action === 'reverse' && !roleHasCapability(ctx.active.role, 'finance:reverse')) {
+      if (action === 'reverse' && !can(ctx.active, 'finance:reverse')) {
         return sendSafeError(res, 403, 'Your role cannot reverse payments.');
       }
 
@@ -2054,61 +1903,22 @@ async function startServer() {
 
         const targetInvoiceId = invoiceId ?? sub.allocatedInvoiceId;
         if (targetInvoiceId) {
-          const invRows = await db
-            .select()
-            .from(billingInvoices)
-            .where(eq(billingInvoices.id, targetInvoiceId));
-          const inv = invRows[0];
-          if (!inv || inv.accountId !== sub.accountId) {
-            return sendSafeError(res, 400, 'Invoice not found on this client account.');
-          }
-          if (!['issued', 'partially_paid', 'overdue'].includes(inv.status)) {
+          const inv = (await db.select().from(billingInvoices).where(eq(billingInvoices.id, targetInvoiceId)))[0];
+          if (!inv || inv.accountId !== sub.accountId) return sendSafeError(res, 400, 'Invoice not found on this client account.');
+          if (invoiceId && !['issued', 'partially_paid', 'overdue'].includes(inv.status)) {
             return sendSafeError(res, 409, `An invoice that is "${inv.status}" cannot receive a payment.`);
           }
-          if (inv.paidKes + sub.amountKes > inv.amountKes) {
-            return sendSafeError(res, 409, 'This payment exceeds the invoice balance. Allocate it elsewhere or query the parent.');
-          }
-          {
-            const newPaid = inv.paidKes + sub.amountKes;
-            const newStatus = newPaid >= inv.amountKes ? 'paid' : 'partially_paid';
-            await db
-              .update(billingInvoices)
-              .set({ paidKes: newPaid, status: newStatus })
-              .where(eq(billingInvoices.id, inv.id));
-
-            if (newStatus === 'paid') {
-              await db
-                .update(commerceOrders)
-                .set({ paymentStatus: 'paid' })
-                .where(eq(commerceOrders.invoiceId, inv.id));
-              await db
-                .update(eventsRegistrations)
-                .set({ paymentStatus: 'paid' })
-                .where(eq(eventsRegistrations.invoiceId, inv.id));
-            }
-          }
         }
-
-        await db
-          .update(billingPaymentSubmissions)
-          .set({
-            status: 'verified',
-            verifiedByUid: req.user!.uid,
-            verifiedByEmail: ctx.user.email,
-            allocatedInvoiceId: targetInvoiceId ?? null,
-          })
-          .where(eq(billingPaymentSubmissions.id, sub.id));
-
-        await db.insert(opsAuditLogs).values({
-          actorUid: req.user!.uid,
-          actorEmail: ctx.user.email,
-          action: 'PAYMENT_VERIFIED',
-          targetType: 'billing_payment_submissions',
-          targetId: String(sub.id),
-          details: `Verified M-Pesa ${sub.mpesaRef} for KES ${sub.amountKes}`,
+        // Pays the chosen invoice first, then the oldest. Anything left over stays as credit for the family.
+        const applied = await db.transaction(async (tx) => {
+          const cur = (await tx.select().from(billingPaymentSubmissions).where(eq(billingPaymentSubmissions.id, sub.id)).for('update'))[0]!;
+          if (cur.status !== 'pending') throw new HttpError(409, 'Someone else just decided this payment. Refresh to see it.');
+          const r = await applyPayment(tx, cur, targetInvoiceId ?? null, { uid: req.user!.uid, email: ctx.user.email });
+          await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PAYMENT_VERIFIED', 'billing_payment_submissions', sub.id,
+            `Verified M-Pesa ${sub.mpesaRef} for KES ${sub.amountKes}${r.creditKes ? `; KES ${r.creditKes} kept as credit` : ''}`));
+          return r;
         });
-
-        return res.json({ ok: true, status: 'verified' });
+        return res.json({ ok: true, status: 'verified', creditKes: applied.creditKes });
       }
 
       if (action === 'reverse') {
@@ -2124,41 +1934,13 @@ async function startServer() {
           );
         }
 
-        if (sub.allocatedInvoiceId && sub.status === 'verified') {
-          const invRows = await db
-            .select()
-            .from(billingInvoices)
-            .where(eq(billingInvoices.id, sub.allocatedInvoiceId));
-          const inv = invRows[0];
-          if (inv) {
-            const newPaid = Math.max(0, inv.paidKes - sub.amountKes);
-            const newStatus = newPaid === 0 ? 'issued' : 'partially_paid';
-            await db
-              .update(billingInvoices)
-              .set({ paidKes: newPaid, status: newStatus })
-              .where(eq(billingInvoices.id, inv.id));
-            // A reversed payment means the linked order / registration is no longer paid.
-            await db.update(commerceOrders).set({ paymentStatus: 'unpaid' }).where(eq(commerceOrders.invoiceId, inv.id));
-            await db.update(eventsRegistrations).set({ paymentStatus: 'unpaid' }).where(eq(eventsRegistrations.invoiceId, inv.id));
-          }
-        }
-
-        await db
-          .update(billingPaymentSubmissions)
-          .set({
-            status: 'reversed',
-            reversedByUid: req.user!.uid,
-            reversalReason: reason.trim(),
-          })
-          .where(eq(billingPaymentSubmissions.id, sub.id));
-
-        await db.insert(opsAuditLogs).values({
-          actorUid: req.user!.uid,
-          actorEmail: ctx.user.email,
-          action: 'PAYMENT_REVERSED',
-          targetType: 'billing_payment_submissions',
-          targetId: String(sub.id),
-          details: `Reversed ${sub.mpesaRef}: ${reason.trim()}`,
+        if (sub.status !== 'verified') return sendSafeError(res, 409, 'Only a verified payment can be reversed.');
+        await db.transaction(async (tx) => {
+          const cur = (await tx.select().from(billingPaymentSubmissions).where(eq(billingPaymentSubmissions.id, sub.id)).for('update'))[0]!;
+          if (cur.status !== 'verified') throw new HttpError(409, 'This payment was already reversed.');
+          await undoPayment(tx, cur);
+          await tx.update(billingPaymentSubmissions).set({ status: 'reversed', creditKes: 0, reversedByUid: req.user!.uid, reversalReason: reason.trim() }).where(eq(billingPaymentSubmissions.id, sub.id));
+          await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PAYMENT_REVERSED', 'billing_payment_submissions', sub.id, `Reversed ${sub.mpesaRef}: ${reason.trim()}`));
         });
 
         return res.json({ ok: true, status: 'reversed' });
@@ -2188,6 +1970,7 @@ async function startServer() {
 
       return sendSafeError(res, 400, 'Invalid verification action.');
     } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
       sendSafeError(res, 500, 'Failed to process payment verification.', err);
     }
   });
@@ -2253,83 +2036,6 @@ async function startServer() {
       res.json({ order: updated[0] });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to update order fulfilment.', err);
-    }
-  });
-
-  app.get('/api/admin/events', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
-      if (!ctx) return;
-      const [events, registrations, regAccounts] = await Promise.all([
-        db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)),
-        db.select().from(eventsRegistrations).orderBy(desc(eventsRegistrations.createdAt)),
-        db.select().from(crmAccounts),
-      ]);
-      const okAccts = new Set(regAccounts.filter((a) => branchAllowed(ctx, a.branchId)).map((a) => a.id));
-      res.json({
-        events: events.filter((e) => branchAllowed(ctx, e.branchId)),
-        registrations: registrations.filter((r) => okAccts.has(r.accountId)),
-      });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to load events admin.', err);
-    }
-  });
-
-  app.post('/api/admin/events', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
-      if (!ctx) return;
-      const v = validateEvent(req.body);
-      if (!v.ok) return sendSafeError(res, 400, v.error);
-      const e = v.value;
-      if (!branchAllowed(ctx, e.branchId)) return sendSafeError(res, 403, 'You can only add events for your own venue.');
-      const venueRow = (await db.select().from(coreBranches).where(eq(coreBranches.id, e.branchId!)))[0];
-      if (!venueRow || !venueRow.active) return sendSafeError(res, 400, 'Choose an active venue.');
-      const created = (await db.insert(eventsGalas).values({
-        branchId: e.branchId!, title: e.title!, eventType: e.eventType!, eventDate: e.eventDate!, venue: e.venue!,
-        eligibleProgrammes: e.eligibleProgrammes!, minAge: e.minAge!, maxAge: e.maxAge!, feeKes: e.feeKes!,
-        transportNotes: e.transportNotes ?? '', description: e.description ?? '', capacity: e.capacity!,
-      }).returning())[0]!;
-      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'EVENT_CREATED', 'events_galas', created.id, `Event "${created.title}" added for ${created.eventDate}`));
-      res.status(201).json({ event: created });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to create event.', err);
-    }
-  });
-
-  // Edit any field, or remove/restore (soft: existing registrations and invoices are kept).
-  app.patch('/api/admin/events/:id', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await requirePrivilegedStaff(req, res, 'admin:events');
-      if (!ctx) return;
-      const id = Number(req.params['id']);
-      if (!Number.isInteger(id) || id < 1) return sendSafeError(res, 400, 'Invalid event.');
-      const cur = (await db.select().from(eventsGalas).where(eq(eventsGalas.id, id)))[0];
-      if (!cur || !branchAllowed(ctx, cur.branchId)) return sendSafeError(res, 404, 'Event not found.');
-      const body = (req.body ?? {}) as Record<string, unknown>;
-      const v = validateEvent(body, true);
-      if (!v.ok) return sendSafeError(res, 400, v.error);
-      const patch: Record<string, unknown> = { ...v.value };
-      if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
-      if (Object.keys(patch).length === 0) return sendSafeError(res, 400, 'Nothing to change.');
-      if (patch['branchId'] !== undefined && patch['branchId'] !== cur.branchId) {
-        if (cur.registeredCount > 0) return sendSafeError(res, 409, 'This event already has registrations, so its venue cannot be moved to another branch.');
-        if (!branchAllowed(ctx, patch['branchId'] as number)) return sendSafeError(res, 403, 'You can only use your own venue.');
-        const nb = (await db.select().from(coreBranches).where(eq(coreBranches.id, patch['branchId'] as number)))[0];
-        if (!nb || !nb.active) return sendSafeError(res, 400, 'Choose an active venue.');
-      }
-      const minAge = (patch['minAge'] as number | undefined) ?? cur.minAge;
-      const maxAge = (patch['maxAge'] as number | undefined) ?? cur.maxAge;
-      if (minAge > maxAge) return sendSafeError(res, 400, 'Minimum age cannot be above maximum age.');
-      if (patch['capacity'] !== undefined && (patch['capacity'] as number) < cur.registeredCount) {
-        return sendSafeError(res, 409, `${cur.registeredCount} swimmers are already registered, so capacity cannot go below that.`);
-      }
-      const row = (await db.update(eventsGalas).set(patch).where(eq(eventsGalas.id, id)).returning())[0]!;
-      const verb = patch['active'] === false ? 'removed' : patch['active'] === true ? 'restored' : 'updated';
-      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'EVENT_' + verb.toUpperCase(), 'events_galas', id, `Event "${row.title}" ${verb}: ${Object.keys(patch).join(', ')}`));
-      res.json({ event: row });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to update event.', err);
     }
   });
 
@@ -2524,58 +2230,28 @@ async function startServer() {
         return sendSafeError(res, 404, 'Target account not found.');
       }
 
-      await db
-        .update(darajaStaging)
-        .set({
-          status: 'matched',
-          matchedAccountId: account.id,
-          matchedByEmail: ctx.user.email,
-        })
-        .where(eq(darajaStaging.id, id));
-
-      await db.insert(billingPaymentSubmissions).values({
-        accountId: account.id,
-        branchId: account.branchId,
-        mpesaRef: record.transId,
-        amountKes: record.transAmountKes,
-        payerPhone: record.msisdn,
-        paidAtText: record.transTime,
-        rawSmsText: `Daraja ${record.transType} matched by ${ctx.user.email} (Ref: ${record.billRefNumber})`,
-        status: 'verified',
-        verifiedByUid: req.user!.uid,
-        verifiedByEmail: ctx.user.email,
-        allocatedInvoiceId: invoiceId ?? null,
-      });
-
       if (invoiceId) {
-        const invRows = await db
-          .select()
-          .from(billingInvoices)
-          .where(eq(billingInvoices.id, invoiceId));
-        const inv = invRows[0];
-        if (inv) {
-          const newPaid = inv.paidKes + record.transAmountKes;
-          await db
-            .update(billingInvoices)
-            .set({
-              paidKes: newPaid,
-              status: newPaid >= inv.amountKes ? 'paid' : 'partially_paid',
-            })
-            .where(eq(billingInvoices.id, inv.id));
-        }
+        const inv = (await db.select().from(billingInvoices).where(eq(billingInvoices.id, invoiceId)))[0];
+        if (!inv || inv.accountId !== account.id) return sendSafeError(res, 400, 'Invoice not found on this client account.');
       }
-
-      await db.insert(opsAuditLogs).values({
-        actorUid: req.user!.uid,
-        actorEmail: ctx.user.email,
-        action: 'DARAJA_MANUAL_MATCH',
-        targetType: 'daraja_staging',
-        targetId: record.transId,
-        details: `Matched KES ${record.transAmountKes} to account ${account.accountCode}`,
+      await db.transaction(async (tx) => {
+        const claimed = await tx.update(darajaStaging).set({ status: 'matched', matchedAccountId: account.id, matchedByEmail: ctx.user.email })
+          .where(and(eq(darajaStaging.id, id), ne(darajaStaging.status, 'matched'))).returning();
+        if (!claimed[0]) throw new HttpError(409, 'This Daraja record has already been matched.');
+        if ((await tx.select().from(billingPaymentSubmissions).where(and(eq(billingPaymentSubmissions.mpesaRef, record.transId), eq(billingPaymentSubmissions.status, 'verified'))))[0]) {
+          throw new HttpError(409, 'This M-Pesa code has already been verified from the family’s own submission.');
+        }
+        const sub = (await tx.insert(billingPaymentSubmissions).values({
+          accountId: account.id, branchId: account.branchId, mpesaRef: record.transId, amountKes: record.transAmountKes, payerPhone: record.msisdn, paidAtText: record.transTime,
+          rawSmsText: `Daraja ${record.transType} matched by ${ctx.user.email} (Ref: ${record.billRefNumber})`, status: 'pending', allocatedInvoiceId: invoiceId ?? null,
+        }).returning())[0]!;
+        await applyPayment(tx, sub, invoiceId ?? null, { uid: req.user!.uid, email: ctx.user.email });
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'DARAJA_MANUAL_MATCH', 'daraja_staging', record.transId, `Matched KES ${record.transAmountKes} to account ${account.accountCode}`));
       });
 
       res.json({ ok: true });
     } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
       sendSafeError(res, 500, 'Failed to match Daraja transaction.', err);
     }
   });
@@ -2614,7 +2290,7 @@ async function startServer() {
       const unusualDiscounts = overrides.filter((o) => o.discountPercent >= 15);
       const totalIssuedKes = invoices
         .filter((i) => i.status !== 'draft' && i.status !== 'void')
-        .reduce((s, i) => s + i.amountKes, 0);
+        .reduce((s, i) => s + i.amountKes - i.waivedKes, 0);
       const totalCollectedKes = invoices
         .filter((i) => i.status !== 'draft' && i.status !== 'void')
         .reduce((s, i) => s + i.paidKes, 0);
@@ -3002,7 +2678,7 @@ async function startServer() {
         swimmers: data.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
         required: await formPrefills(data, false),
         missing: missingFormLabels(data),
-        canViewMedical: roleHasCapability(ctx.active.role, 'admin:medical_view'),
+        canViewMedical: can(ctx.active, 'admin:medical_view'),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load the family\'s documents.', err);
@@ -3017,7 +2693,7 @@ async function startServer() {
       const account = form ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, form.accountId)))[0] : undefined;
       if (!form || !account || !branchAllowed(ctx, account.branchId)) return sendSafeError(res, 404, 'Form not found.');
       if (form.formType === 'medical') {
-        if (!roleHasCapability(ctx.active.role, 'admin:medical_view')) {
+        if (!can(ctx.active, 'admin:medical_view')) {
           return sendSafeError(res, 403, 'Your role cannot view medical forms.');
         }
         await db.insert(opsAuditLogs).values({
@@ -3244,7 +2920,7 @@ async function startServer() {
       sendSafeError(res, 403, 'MFA verification required for privileged staff actions.');
       return null;
     }
-    if (!roleHasCapability(active.role, capability)) {
+    if (!can(active, capability)) {
       sendSafeError(res, 403, 'Your role does not have permission for this action.');
       return null;
     }
@@ -3304,7 +2980,7 @@ async function startServer() {
       res.json({
         channels: rows.filter((r) => r.branchId === null || branchAllowed(ctx, r.branchId)),
         branches: branches.filter((b) => branchAllowed(ctx, b.id)),
-        canApprove: roleHasCapability(ctx.active.role, 'finance:payment_approve'),
+        canApprove: can(ctx.active, 'finance:payment_approve'),
         canEditOrgDefault: ctx.scopeBranchId === null,
         selfApprovalAllowed: ALLOW_SINGLE_ADMIN_APPROVAL,
         me: ctx.user.email,
@@ -3448,7 +3124,7 @@ async function startServer() {
         programmes: programmes.filter((p) => branchAllowed(ctx, p.branchId)),
         branches: branches.filter((b) => branchAllowed(ctx, b.id)),
         groups: groups.filter((g) => branchAllowed(ctx, g.branchId)),
-        canManage: roleHasCapability(ctx.active.role, 'ops:slots_manage'),
+        canManage: can(ctx.active, 'ops:slots_manage'),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load slots.', err);
@@ -3462,10 +3138,12 @@ async function startServer() {
       const b = req.body as Record<string, unknown>;
       const branchId = Number(b['branchId']);
       const programmeId = Number(b['programmeId']);
-      const candidate = {
+      const days = Array.isArray(b['days']) ? [...new Set((b['days'] as unknown[]).map(Number))].sort() : [Number(b['dayOfWeek'])];
+      if (days.length === 0 || days.length > 7) return sendSafeError(res, 400, 'Choose at least one day.');
+      const candidates = days.map((dayOfWeek) => ({
         branchId,
         title: typeof b['title'] === 'string' ? b['title'].trim() : '',
-        dayOfWeek: Number(b['dayOfWeek']),
+        dayOfWeek,
         startTime: b['startTime'] as string,
         endTime: b['endTime'] as string,
         laneFrom: Number(b['laneFrom']),
@@ -3474,9 +3152,9 @@ async function startServer() {
         effectiveFrom: b['effectiveFrom'] as string,
         effectiveTo: b['effectiveTo'] ? (b['effectiveTo'] as string) : null,
         status: 'active',
-      };
-      const errors = validateSlotInput(candidate);
-      if (errors.length) return sendSafeError(res, 400, errors.join(' '));
+      }));
+      const errors = candidates.flatMap((c) => validateSlotInput(c));
+      if (errors.length) return sendSafeError(res, 400, [...new Set(errors)].join(' '));
       if (!branchAllowed(ctx, branchId)) return sendSafeError(res, 403, 'You cannot manage slots at that venue.');
       const programme = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, programmeId)))[0];
       if (!programme || programme.branchId !== branchId) {
@@ -3484,26 +3162,24 @@ async function startServer() {
       }
       const slotBranch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
       if (!slotBranch?.active) return sendSafeError(res, 400, 'That venue is not active.');
-      const clash = await slotConflictsWith(candidate);
-      if (clash.length) {
-        return sendSafeError(res, 409, `Lane clash with "${clash[0]!.title}" (${clash[0]!.startTime}-${clash[0]!.endTime}, lanes ${clash[0]!.laneFrom}-${clash[0]!.laneTo}).`);
+      // All the days are created, or none.
+      for (const c of candidates) {
+        const clash = (await slotConflictsWith(c))[0];
+        if (clash) return sendSafeError(res, 409, `Lane clash on ${DAY_NAMES[c.dayOfWeek]} with "${clash.title}" (${clash.startTime}-${clash.endTime}, lanes ${clash.laneFrom}-${clash.laneTo}).`);
       }
-      const created = await db
-        .insert(opsSlots)
-        .values({
-          ...candidate,
+      const created = await db.transaction(async (tx) => {
+        const rows = await tx.insert(opsSlots).values(candidates.map((c) => ({
+          ...c,
           programmeId,
           groupId: b['groupId'] ? Number(b['groupId']) : null,
           coachName: typeof b['coachName'] === 'string' ? b['coachName'].trim().slice(0, 80) : '',
           coachEmail: typeof b['coachEmail'] === 'string' ? b['coachEmail'].trim().toLowerCase().slice(0, 120) : '',
           createdByEmail: ctx.user.email,
-        })
-        .returning();
-      await db.insert(opsAuditLogs).values(
-        auditRow(req, ctx.user.email, 'SLOT_CREATED', 'ops_slots', created[0]!.id,
-          `${candidate.title} · branch ${branchId} · day ${candidate.dayOfWeek} ${candidate.startTime}-${candidate.endTime} · lanes ${candidate.laneFrom}-${candidate.laneTo}`),
-      );
-      res.json({ slot: created[0] });
+        }))).returning();
+        await tx.insert(opsAuditLogs).values(rows.map((r) => auditRow(req, ctx.user.email, 'SLOT_CREATED', 'ops_slots', r.id, `${r.title}, branch ${branchId}, ${describeSlot(r)}, lanes ${r.laneFrom}-${r.laneTo}`)));
+        return rows;
+      });
+      res.json({ slot: created[0], slots: created });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to create slot.', err);
     }
@@ -3536,9 +3212,19 @@ async function startServer() {
         const clash = await slotConflictsWith(candidate, id);
         if (clash.length) return sendSafeError(res, 409, `Lane clash with "${clash[0]!.title}".`);
       }
-      const updated = await db
+      const programmeId = b['programmeId'] === undefined ? existing.programmeId : Number(b['programmeId']);
+      if (programmeId !== existing.programmeId) {
+        const prog = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, programmeId || 0)))[0];
+        if (!prog || prog.branchId !== existing.branchId) return sendSafeError(res, 400, 'That programme is not offered at this venue.');
+        if (bookedNow > 0) return sendSafeError(res, 409, 'Swimmers are booked here. Move them first, then change the squad.');
+      }
+      if (existing.kind !== 'regular') return sendSafeError(res, 409, 'Special sessions are managed on their own page.');
+      const moved = ['dayOfWeek', 'startTime', 'endTime'].some((f) => candidate[f as 'startTime'] !== existing[f as 'startTime']);
+      const updated = await db.transaction(async (tx) => {
+      const rows = await tx
         .update(opsSlots)
         .set({
+          programmeId,
           title: String(candidate.title).trim(),
           dayOfWeek: candidate.dayOfWeek,
           startTime: candidate.startTime,
@@ -3554,7 +3240,21 @@ async function startServer() {
         })
         .where(eq(opsSlots.id, id))
         .returning();
-      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_UPDATED', 'ops_slots', id, `Updated slot ${existing.title}`));
+      const closing = candidate.status === 'closed' && existing.status !== 'closed';
+      // Families booked here must hear about a new time, or that they need to pick again.
+      if (moved || closing) {
+        const affected = await tx.select({ b: opsSlotBookings, sw: crmSwimmers, a: crmAccounts }).from(opsSlotBookings)
+          .innerJoin(crmSwimmers, eq(crmSwimmers.id, opsSlotBookings.swimmerId)).innerJoin(crmAccounts, eq(crmAccounts.id, opsSlotBookings.accountId))
+          .where(and(eq(opsSlotBookings.slotId, id), inArray(opsSlotBookings.status, ['booked', 'waitlist'])));
+        for (const x of affected) {
+          if (closing) await tx.update(opsSlotBookings).set({ status: 'cancelled', cancelledAt: new Date() }).where(eq(opsSlotBookings.id, x.b.id));
+          await notifyFamily(tx, x.a, closing ? `Pick another time for ${x.sw.firstName}` : `${x.sw.firstName}'s training time has changed`,
+            closing ? `${describeSlot(existing)} is no longer running. Open Training days to pick another time. It is already paid for in the plan.` : `${describeSlot(existing)} is now ${describeSlot(rows[0]!)}.`, ctx.user.email);
+        }
+      }
+      await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_UPDATED', 'ops_slots', id, `${existing.title}: ${describeSlot(existing)} -> ${describeSlot(rows[0]!)}, ${rows[0]!.status}`));
+      return rows;
+      });
       res.json({ slot: updated[0] });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to update slot.', err);
@@ -3587,7 +3287,7 @@ async function startServer() {
           };
         }),
         // Candidates an admin can add: same venue, account in a bookable state, not already on this slot.
-        candidates: roleHasCapability(ctx.active.role, 'ops:slots_manage')
+        candidates: can(ctx.active, 'ops:slots_manage')
           ? swimmers
               .filter((s) => {
                 const acc = accounts.find((a) => a.id === s.accountId);
@@ -3614,6 +3314,7 @@ async function startServer() {
         const slot = (await tx.select().from(opsSlots).where(eq(opsSlots.id, id)).for('update'))[0];
         if (!slot || !branchAllowed(ctx, slot.branchId)) return { status: 404 as const, error: 'Slot not found.' };
         if (slot.status !== 'active') return { status: 409 as const, error: 'This slot is not open for booking.' };
+        if (slot.kind !== 'regular') return { status: 409 as const, error: 'Schedule a new special session to add swimmers, so they are charged for it.' };
         const swimmer = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
         const account = swimmer ? (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, swimmer.accountId)))[0] : undefined;
         if (!swimmer || !account || account.branchId !== slot.branchId) {
@@ -3655,15 +3356,8 @@ async function startServer() {
         if (!slot || !branchAllowed(ctx, slot.branchId)) return { status: 404 as const, error: 'Slot not found.' };
         const bk = (await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.id, bookingId), eq(opsSlotBookings.slotId, id))))[0];
         if (!bk || bk.status === 'cancelled') return { status: 404 as const, error: 'Booking not found.' };
-        await tx.update(opsSlotBookings).set({ status: 'cancelled', cancelledAt: new Date() }).where(eq(opsSlotBookings.id, bookingId));
-        let promoted: number | null = null;
-        if (bk.status === 'booked') {
-          const next = (await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, id), eq(opsSlotBookings.status, 'waitlist'))).orderBy(asc(opsSlotBookings.id)).limit(1))[0];
-          if (next) {
-            await tx.update(opsSlotBookings).set({ status: 'booked' }).where(eq(opsSlotBookings.id, next.id));
-            promoted = next.swimmerId;
-          }
-        }
+        if (slot.kind !== 'regular') return { status: 409 as const, error: 'Cancel the special session instead, so the charge is removed too.' };
+        const promoted = await releaseBooking(tx, bk);
         await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_BOOKING_CANCELLED', 'ops_slot_bookings', bookingId, `Swimmer ${bk.swimmerId} removed from slot ${id}${promoted ? `; swimmer ${promoted} promoted from waitlist` : ''}`));
         return { status: 200 as const, promoted };
       });
@@ -3680,6 +3374,8 @@ async function startServer() {
     return rows.some((c) => (c.branchId === null || c.branchId === branchId) && c.startDate <= date && date <= c.endDate);
   }
 
+  /** A booking may start later or end early (renewal with different days). */
+  const bookingOn = (b: { startsOn: string | null; endsOn: string | null }, date: string) => (!b.startsOn || b.startsOn <= date) && (!b.endsOn || date <= b.endsOn);
   function slotRunsOn(slot: { dayOfWeek: number; effectiveFrom: string; effectiveTo: string | null; status: string }, date: string): boolean {
     return slot.status === 'active' && dayOfWeekOf(date) === slot.dayOfWeek && date >= slot.effectiveFrom && (!slot.effectiveTo || date <= slot.effectiveTo);
   }
@@ -3694,15 +3390,17 @@ async function startServer() {
       const slot = (await db.select().from(opsSlots).where(eq(opsSlots.id, slotId)))[0];
       if (!slot || !branchAllowed(ctx, slot.branchId)) return sendSafeError(res, 404, 'Slot not found.');
       if (!slotRunsOn(slot, date)) return sendSafeError(res, 400, 'This slot does not run on that date.');
-      const [bookings, log, swimmers, closed] = await Promise.all([
+      const [allBookings, log, swimmers, closed] = await Promise.all([
         db.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, slotId), eq(opsSlotBookings.status, 'booked'))).orderBy(asc(opsSlotBookings.id)),
         db.select().from(opsAttendanceLog).where(and(eq(opsAttendanceLog.slotId, slotId), eq(opsAttendanceLog.sessionDate, date))),
-        db.select().from(crmSwimmers),
+        db.select({ id: crmSwimmers.id, firstName: crmSwimmers.firstName, lastName: crmSwimmers.lastName, branchId: crmAccounts.branchId, status: crmAccounts.onboardingStatus })
+          .from(crmSwimmers).innerJoin(crmAccounts, eq(crmAccounts.id, crmSwimmers.accountId)).orderBy(asc(crmSwimmers.firstName), asc(crmSwimmers.lastName)),
         venueClosed(slot.branchId, date),
       ]);
+      const bookings = allBookings.filter((b) => bookingOn(b, date));
       const ids = new Set<number>([...bookings.map((b) => b.swimmerId), ...log.map((l) => l.swimmerId)]);
       const today = todayInNairobi();
-      const canEditAny = roleHasCapability(ctx.active.role, 'attendance:edit');
+      const canEditAny = can(ctx.active, 'attendance:edit');
       res.json({
         slot,
         date,
@@ -3723,6 +3421,9 @@ async function startServer() {
             markedAt: row?.updatedAt ?? null,
           };
         }),
+        // Everyone else at this venue, so nobody who turns up on another day is ever left out.
+        others: swimmers.filter((x) => !ids.has(x.id) && x.branchId === slot.branchId && BOOKABLE_ACCOUNT_STATUSES.includes(x.status))
+          .map((x) => ({ swimmerId: x.id, swimmerName: `${x.firstName} ${x.lastName}` })),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load register.', err);
@@ -3739,14 +3440,14 @@ async function startServer() {
         reason?: string;
         entries?: Array<{ swimmerId: number; status: string; note?: string; isDropIn?: boolean }>;
       };
-      if (!Array.isArray(entries) || entries.length === 0 || entries.length > 100) {
-        return sendSafeError(res, 400, 'Send between 1 and 100 attendance entries.');
+      if (!Array.isArray(entries) || entries.length === 0 || entries.length > 300) {
+        return sendSafeError(res, 400, 'Send between 1 and 300 attendance entries.');
       }
       const slot = (await db.select().from(opsSlots).where(eq(opsSlots.id, Number(slotId))))[0];
       if (!slot || !branchAllowed(ctx, slot.branchId)) return sendSafeError(res, 404, 'Slot not found.');
       if (!isValidDate(date) || !slotRunsOn(slot, date)) return sendSafeError(res, 400, 'This slot does not run on that date.');
       if (await venueClosed(slot.branchId, date)) return sendSafeError(res, 409, 'This session is cancelled because the pool is closed.');
-      const canEditAny = roleHasCapability(ctx.active.role, 'attendance:edit');
+      const canEditAny = can(ctx.active, 'attendance:edit');
       const today = todayInNairobi();
 
       const [bookings, existingRows] = await Promise.all([
@@ -3765,12 +3466,12 @@ async function startServer() {
           seen.add(swimmerId);
           if (!(ATTENDANCE_STATUSES as readonly string[]).includes(e.status)) throw new Error('BAD_STATUS');
           const note = typeof e.note === 'string' ? e.note.trim().slice(0, 200) : '';
-          const booked = bookings.some((b) => b.swimmerId === swimmerId);
+          const booked = bookings.some((b) => b.swimmerId === swimmerId && bookingOn(b, date));
           const prior = existingRows.find((r) => r.swimmerId === swimmerId);
           let isDropIn = prior?.isDropIn ?? false;
           if (!booked && !prior) {
             if (!e.isDropIn) throw new Error('NOT_BOOKED');
-            if (!canEditAny) throw new Error('DROPIN_ADMIN_ONLY');
+            if (e.status !== 'present' && e.status !== 'late') throw new Error('DROPIN_PRESENT_ONLY');
             const sw = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
             const acc = sw ? (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, sw.accountId)))[0] : undefined;
             if (!acc || acc.branchId !== slot.branchId || !BOOKABLE_ACCOUNT_STATUSES.includes(acc.onboardingStatus)) throw new Error('DROPIN_INVALID');
@@ -3801,8 +3502,8 @@ async function startServer() {
       const friendly: Record<string, string> = {
         BAD_ENTRY: 'Each swimmer can appear once per request.',
         BAD_STATUS: 'Status must be present, late, absent or excused.',
-        NOT_BOOKED: 'That swimmer is not booked on this slot. An admin can add a drop-in.',
-        DROPIN_ADMIN_ONLY: 'Only an admin can add a drop-in swimmer.',
+        NOT_BOOKED: 'That swimmer is not booked on this slot. Add them as a drop-in.',
+        DROPIN_PRESENT_ONLY: 'A swimmer who is not booked can only be marked present or late.',
         DROPIN_INVALID: 'That swimmer cannot be added as a drop-in at this venue.',
         REASON_REQUIRED: 'A reason is required to correct a previous day.',
       };
@@ -3900,11 +3601,13 @@ async function startServer() {
       ]);
       let visibleBranchIds: number[] | null = null;
       let branchScope: number | null = null;
-      const bookedSlotIds = new Set<number>();
+      let feedBookings: FeedBooking[] = [];
+      let feedAssessments: FeedAssessmentRow[] = [];
+      const registeredEventIds = new Set<number>();
       let canEditAll = false;
       let canEdit = false;
       if (isStaff && active) {
-        canEdit = roleHasCapability(active.role, 'calendar:edit');
+        canEdit = can(active, 'calendar:edit');
         canEditAll = canEdit && ORG_WIDE_ROLES.has(active.role);
         branchScope = ORG_WIDE_ROLES.has(active.role) ? null : active.branchId;
       } else {
@@ -3912,11 +3615,29 @@ async function startServer() {
         visibleBranchIds = accounts.map((a) => a.branchId);
         if (accounts.length > 0) {
           const sw = await db.select().from(crmSwimmers).where(inArray(crmSwimmers.accountId, accounts.map((a) => a.id)));
-          if (sw.length > 0) {
-            const bks = await db.select().from(opsSlotBookings).where(and(inArray(opsSlotBookings.swimmerId, sw.map((s) => s.id)), eq(opsSlotBookings.status, 'booked')));
-            for (const b of bks) bookedSlotIds.add(b.slotId);
+          const ids = sw.map((x) => x.id);
+          const name = (id: number) => sw.find((x) => x.id === id)?.firstName ?? '';
+          if (ids.length > 0) {
+            const [bks, plans, regs, tests] = await Promise.all([
+              db.select().from(opsSlotBookings).where(and(inArray(opsSlotBookings.swimmerId, ids), eq(opsSlotBookings.status, 'booked'))),
+              db.select().from(billingSubscriptions).where(and(inArray(billingSubscriptions.swimmerId, ids), eq(billingSubscriptions.status, 'active'))),
+              db.select().from(eventsRegistrations).where(inArray(eventsRegistrations.swimmerId, ids)),
+              db.select().from(academyAssessments).where(and(inArray(academyAssessments.swimmerId, ids), eq(academyAssessments.status, 'scheduled'))),
+            ]);
+            feedBookings = bks.map((b) => {
+              // Regular training shows for as long as the swimmer's plan runs.
+              const mine = slots.find((x) => x.id === b.slotId)?.kind === 'regular' ? plans.filter((p) => p.swimmerId === b.swimmerId) : [];
+              const until = [b.endsOn, mine.length ? mine.map((p) => p.endDate).sort().pop()! : null].filter((x): x is string => x !== null).sort()[0] ?? null;
+              return { slotId: b.slotId, name: name(b.swimmerId), from: b.startsOn, to: until };
+            });
+            for (const r of regs) registeredEventIds.add(r.eventId);
+            feedAssessments = tests.map((t) => ({ id: t.id, branchId: t.branchId, name: name(t.swimmerId), scheduledFor: t.scheduledFor, coachName: t.coachName }));
           }
         }
+      }
+      if (isStaff) {
+        const tests = await db.select({ t: academyAssessments, firstName: crmSwimmers.firstName, lastName: crmSwimmers.lastName }).from(academyAssessments).innerJoin(crmSwimmers, eq(crmSwimmers.id, academyAssessments.swimmerId)).where(eq(academyAssessments.status, 'scheduled'));
+        feedAssessments = tests.filter((x) => branchScope === null || x.t.branchId === branchScope).map((x) => ({ id: x.t.id, branchId: x.t.branchId, name: `${x.firstName} ${x.lastName}`, scheduledFor: x.t.scheduledFor, coachName: x.t.coachName }));
       }
       const items = buildFeed({
         from: range.from,
@@ -3925,7 +3646,8 @@ async function startServer() {
         slots: slots.filter((s) => s.status === 'active'),
         galas,
         branchNames: Object.fromEntries(branches.map((b) => [b.id, b.name])),
-        viewer: { isStaff, branchScope, visibleBranchIds, bookedSlotIds, canEditAll },
+        assessments: feedAssessments,
+        viewer: { isStaff, branchScope, visibleBranchIds, bookings: feedBookings, registeredEventIds, canEditAll },
       });
       res.json({
         range,
@@ -3999,7 +3721,7 @@ async function startServer() {
 
   app.get('/api/admin/config', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requireStaffScope(req, res, 'admin:inbox');
+      const ctx = await requirePrivilegedStaff(req, res);
       if (!ctx) return;
       const [branches, packages, rates, settings, programmes] = await Promise.all([
         db.select().from(coreBranches).orderBy(asc(coreBranches.id)),
@@ -4015,14 +3737,15 @@ async function startServer() {
       res.json({
         feeTiers: [...tiers.entries()].sort((a, b) => a[0] - b[0]).map(([sessionsPerWeek, monthlyFeeKes]) => ({ sessionsPerWeek, monthlyFeeKes })),
         settings,
+        billing: await loadBillingRules(),
         branches,
         programmes,
         poolCharges: ctx.scopeBranchId === null ? rates : rates.filter((r) => r.branchId === ctx.scopeBranchId),
         can: {
-          pricing: roleHasCapability(ctx.active.role, 'config:pricing'),
-          venues: roleHasCapability(ctx.active.role, 'config:venues'),
-          poolCharges: roleHasCapability(ctx.active.role, 'config:pool_charges'),
-          catalog: roleHasCapability(ctx.active.role, 'shop:manage_catalog'),
+          pricing: can(ctx.active, 'config:pricing'),
+          venues: can(ctx.active, 'config:venues'),
+          poolCharges: can(ctx.active, 'config:pool_charges'),
+          catalog: can(ctx.active, 'shop:manage_catalog'),
         },
         scopeBranchId: ctx.scopeBranchId,
       });
@@ -4181,15 +3904,8 @@ async function startServer() {
     }
   });
 
-  // Products: add / edit / price / remove (soft) are catalogue-wide; stock is per venue.
-  function variantsFrom(sizes: string[], branchCodes: string[], previous: Array<{ size: string; stockByBranch: Record<string, number> }> = []) {
-    return sizes.map((size) => {
-      const prev = previous.find((p) => p.size === size);
-      const stockByBranch: Record<string, number> = {};
-      for (const c of branchCodes) stockByBranch[c] = prev?.stockByBranch[c] ?? 0;
-      return { size, stockByBranch };
-    });
-  }
+  // Products. No stock is kept: orders are made up as they come in.
+  const variantsFrom = (sizes: string[]) => sizes.map((size) => ({ size, stockByBranch: {} }));
 
   app.post('/api/admin/shop/products', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -4201,10 +3917,9 @@ async function startServer() {
       const p = v.value as Required<typeof v.value>;
       const dup = await db.select().from(commerceProducts).where(eq(commerceProducts.sku, p.sku));
       if (dup[0]) return sendSafeError(res, 409, 'A product with that SKU already exists.');
-      const codes = (await db.select().from(coreBranches)).map((b) => b.code);
       const row = (await db.insert(commerceProducts).values({
         sku: p.sku, name: p.name, category: p.category, description: p.description, priceKes: p.priceKes,
-        imageUrl: p.imageUrl, variantsJson: variantsFrom(p.sizes, codes), active: true,
+        imageUrl: p.imageUrl, variantsJson: variantsFrom(p.sizes), active: true,
       }).returning())[0]!;
       await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_CREATED', 'commerce_products', row.id, `${row.sku} ${row.name} KES ${row.priceKes}`));
       res.status(201).json({ product: row });
@@ -4222,15 +3937,12 @@ async function startServer() {
       const cur = (await db.select().from(commerceProducts).where(eq(commerceProducts.id, id)))[0];
       if (!cur) return sendSafeError(res, 404, 'Product not found.');
       const body = (req.body ?? {}) as Record<string, unknown>;
-      const v = validateProduct({ ...body, sku: undefined }, true);
+      const v = validateProduct(body, true);
       if (!v.ok) return sendSafeError(res, 400, v.error);
       const { sizes, ...rest } = v.value as Record<string, unknown> & { sizes?: string[] };
       const patch: Record<string, unknown> = { ...rest };
-      delete patch['sku'];
-      if (sizes) {
-        const codes = (await db.select().from(coreBranches)).map((b) => b.code);
-        patch['variantsJson'] = variantsFrom(sizes, codes, cur.variantsJson);
-      }
+      if (patch['sku'] !== undefined && patch['sku'] !== cur.sku && (await db.select().from(commerceProducts).where(eq(commerceProducts.sku, patch['sku'] as string)))[0]) return sendSafeError(res, 409, 'A product with that SKU already exists.');
+      if (sizes) patch['variantsJson'] = variantsFrom(sizes);
       if (typeof body['active'] === 'boolean') patch['active'] = body['active'];
       if (Object.keys(patch).length === 0) return sendSafeError(res, 400, 'Nothing to change.');
       const row = (await db.update(commerceProducts).set(patch).where(eq(commerceProducts.id, id)).returning())[0]!;
@@ -4242,30 +3954,18 @@ async function startServer() {
     }
   });
 
-  // Stock for one size at one venue. Venue-scoped admins can only change their own venue.
-  app.put('/api/admin/shop/products/:id/stock', requireAuth, async (req: AuthRequest, res) => {
+  // Permanent. Past orders keep their own copy of the name, size and price.
+  app.delete('/api/admin/shop/products/:id', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await requireStaffScope(req, res, 'admin:shop');
+      const ctx = await requireStaffScope(req, res, 'shop:manage_catalog');
       if (!ctx) return;
-      const id = Number(req.params['id']);
-      const { size, branchId, qty } = (req.body ?? {}) as { size?: string; branchId?: number; qty?: number };
-      if (typeof size !== 'string' || !Number.isInteger(qty) || (qty as number) < 0 || (qty as number) > 100000 || !Number.isInteger(branchId)) {
-        return sendSafeError(res, 400, 'Provide size, venue and a whole-number quantity (0 or more).');
-      }
-      if (ctx.scopeBranchId !== null && branchId !== ctx.scopeBranchId) return sendSafeError(res, 403, 'You can only change stock at your own venue.');
-      const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId as number)))[0];
-      const cur = (await db.select().from(commerceProducts).where(eq(commerceProducts.id, id)))[0];
-      if (!branch || !cur) return sendSafeError(res, 404, 'Product or venue not found.');
-      const variants = cur.variantsJson.map((x) => ({ ...x, stockByBranch: { ...x.stockByBranch } }));
-      const vi = variants.find((x) => x.size === size);
-      if (!vi) return sendSafeError(res, 400, 'Unknown size for this product.');
-      const was = vi.stockByBranch[branch.code] ?? 0;
-      vi.stockByBranch[branch.code] = qty as number;
-      await db.update(commerceProducts).set({ variantsJson: variants }).where(eq(commerceProducts.id, id));
-      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_STOCK_SET', 'commerce_products', id, `${cur.sku} ${size} @ ${branch.code}: ${was} -> ${qty}`));
+      if (!ctx.orgWide) return sendSafeError(res, 403, 'Only organisation-wide roles manage the product catalogue.');
+      const gone = (await db.delete(commerceProducts).where(eq(commerceProducts.id, Number(req.params['id']) || 0)).returning())[0];
+      if (!gone) return sendSafeError(res, 404, 'Product not found.');
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_DELETED', 'commerce_products', gone.id, `${gone.sku} ${gone.name} KES ${gone.priceKes} deleted for good`));
       res.json({ ok: true });
     } catch (err) {
-      sendSafeError(res, 500, 'Unable to update stock.', err);
+      sendSafeError(res, 500, 'Unable to delete product.', err);
     }
   });
 
@@ -4593,10 +4293,8 @@ async function startServer() {
       }
       const accts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, id));
       let owing = 0;
-      for (const a of accts) {
-        const inv = await db.select().from(billingInvoices).where(eq(billingInvoices.accountId, a.id));
-        owing += inv.filter((i) => i.status === 'issued' || i.status === 'partially_paid').reduce((sum, i) => sum + Math.max(0, i.amountKes - i.paidKes), 0);
-      }
+      const credit = await creditFor(accts.map((a) => a.id));
+      for (const a of accts) owing += balanceOf(await db.select().from(billingInvoices).where(eq(billingInvoices.accountId, a.id)), credit.get(a.id) ?? 0).balanceKes;
       if (owing > 0 && !body.acknowledgeBalance) {
         return res.status(409).json({ error: `This family still owes KES ${owing.toLocaleString()}. Confirm to delete anyway; the invoices are kept.`, owingKes: owing, needsAcknowledgement: true });
       }
@@ -4604,6 +4302,8 @@ async function startServer() {
       await db.transaction(async (tx) => {
         await tx.update(coreMemberships).set({ isActive: false }).where(eq(coreMemberships.userId, id));
         for (const a of accts) {
+          // Give their pool places to families who are waiting.
+          for (const bk of await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.accountId, a.id), inArray(opsSlotBookings.status, ['booked', 'waitlist'])))) await releaseBooking(tx, bk);
           await tx.update(crmAccounts).set({
             guardianName: 'Deleted user', guardianPhone: '', guardianEmail: '', whatsappNumber: '',
             emergencyContactName: '', emergencyContactPhone: '', onboardingStatus: 'closed',
@@ -4622,6 +4322,13 @@ async function startServer() {
       sendSafeError(res, 500, 'Unable to delete user.', err);
     }
   });
+
+  const deps: Deps = { ownAccount, requireAdmin: requirePrivilegedStaff, requireStaff: requireStaffScope, requireSuperadmin, auditRow, allowSelfApproval: ALLOW_SINGLE_ADMIN_APPROVAL };
+  registerPlanRoutes(app, deps);
+  registerMoneyRoutes(app, deps);
+  registerEventRoutes(app, deps);
+  registerMediaRoutes(app, deps);
+  registerAuthorityRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';
@@ -4656,6 +4363,10 @@ async function startServer() {
   }
 
   await ensureAllSquads().catch((err) => console.error('Could not ensure all squads at every venue:', err));
+
+  const tidy = () => housekeeping().catch((err) => console.error('Housekeeping failed:', err));
+  await tidy();
+  setInterval(tidy, 60 * 60_000).unref();
 
   const port = Number(process.env['PORT'] ?? 3000);
   app.listen(port, '0.0.0.0', () => {

@@ -3,7 +3,7 @@
 //   1. ops_calendar_events  - anything staff add by hand (competitions, closures, meetings ...)
 //   2. ops_slots            - recurring training, expanded into dated occurrences
 //   3. events_galas         - the existing gala / camp / clinic registrations
-import { addDays, isValidDate, isValidTime, slotOccurrences, timeToMinutes, type SlotShape } from './slots';
+import { addDays, dayOfWeekOf, isValidDate, isValidTime, slotOccurrences, timeToMinutes, type SlotShape } from './slots';
 
 export const CALENDAR_KINDS = ['training', 'competition', 'assessment', 'camp', 'meeting', 'holiday', 'closure'] as const;
 export type CalendarKind = (typeof CALENDAR_KINDS)[number];
@@ -96,7 +96,7 @@ export function validateCalendarEvent(i: CalendarEventInput): { errors: string[]
 
 export interface FeedItem {
   key: string;
-  source: 'event' | 'slot' | 'gala';
+  source: 'event' | 'slot' | 'gala' | 'assessment';
   id: number;
   kind: CalendarKind;
   title: string;
@@ -132,9 +132,15 @@ export interface FeedSlotRow extends SlotShape {
   title: string;
   coachName: string;
 }
+/** A family's booking: which dates it covers and for whom. */
+export interface FeedBooking { slotId: number; name: string; from: string | null; to: string | null }
+export interface FeedAssessmentRow { id: number; branchId: number; name: string; scheduledFor: string; coachName: string }
 export interface FeedGalaRow {
   id: number;
-  branchId: number;
+  branchId: number | null;
+  endDate?: string | null;
+  trainingDays?: number[];
+  sessionsJson?: Array<{ startTime: string; endTime: string }>;
   title: string;
   eventType: string;
   eventDate: string;
@@ -147,12 +153,14 @@ export interface FeedInput {
   events: FeedEventRow[];
   slots: FeedSlotRow[];
   galas: FeedGalaRow[];
+  assessments?: FeedAssessmentRow[];
   branchNames: Record<number, string>;
   viewer: {
     isStaff: boolean;
     branchScope: number | null; // staff: venue they may edit (null = all); ignored for parents
     visibleBranchIds: number[] | null; // parents: venues relevant to them (null = all)
-    bookedSlotIds: Set<number>; // parents: slots their swimmers are booked into
+    bookings: FeedBooking[]; // parents: only the sessions their swimmers picked are shown
+    registeredEventIds?: Set<number>; // parents: events they signed up for
     canEditAll: boolean;
   };
 }
@@ -210,14 +218,18 @@ export function buildFeed(input: FeedInput): FeedItem[] {
 
   for (const slot of input.slots) {
     if (!branchVisible(slot.branchId)) continue;
+    const booked = viewer.bookings.filter((b) => b.slotId === slot.id);
+    if (!viewer.isStaff && booked.length === 0) continue;
     for (const occ of slotOccurrences(slot, from, to)) {
+      const names = booked.filter((b) => (!b.from || b.from <= occ.date) && (!b.to || occ.date <= b.to)).map((b) => b.name);
+      if (!viewer.isStaff && names.length === 0) continue;
       items.push({
         key: `slot-${slot.id}-${occ.date}`,
         source: 'slot',
         id: slot.id,
         kind: 'training',
         title: slot.title,
-        description: slot.coachName ? `Coach: ${slot.coachName}` : '',
+        description: [names.join(', '), slot.coachName ? `Coach: ${slot.coachName}` : ''].filter(Boolean).join(' · '),
         date: occ.date,
         startDate: occ.date,
         endDate: occ.date,
@@ -226,32 +238,48 @@ export function buildFeed(input: FeedInput): FeedItem[] {
         branchId: slot.branchId,
         venue: input.branchNames[slot.branchId] ?? '',
         cancelled: closedOn(slot.branchId, occ.date),
-        mine: viewer.bookedSlotIds.has(slot.id),
+        mine: names.length > 0,
         editable: false, // slots are managed on the Slots page
       });
     }
   }
 
   for (const g of input.galas) {
-    if (g.eventDate < from || g.eventDate > to) continue;
+    const end = g.endDate ?? g.eventDate;
+    if (end < from || g.eventDate > to) continue;
     if (!branchVisible(g.branchId)) continue;
+    const times = (g.sessionsJson ?? []).map((x) => `${x.startTime} to ${x.endTime}`).join(', ');
+    let day = g.eventDate < from ? from : g.eventDate;
+    for (let i = 0; day <= end && day <= to && i <= MAX_RANGE_DAYS; i++, day = addDays(day, 1)) {
+      if (g.trainingDays?.length && !g.trainingDays.includes(dayOfWeekOf(day))) continue;
+      items.push({
+        key: `gala-${g.id}-${day}`,
+        source: 'gala',
+        id: g.id,
+        kind: g.eventType === 'gala' ? 'competition' : 'camp',
+        title: g.title,
+        description: times,
+        date: day,
+        startDate: g.eventDate,
+        endDate: end,
+        startTime: null,
+        endTime: null,
+        branchId: g.branchId,
+        venue: g.venue || (g.branchId === null ? 'All branches' : (input.branchNames[g.branchId] ?? '')),
+        cancelled: false,
+        mine: viewer.registeredEventIds?.has(g.id) ?? false,
+        editable: false, // managed on the Events page
+      });
+    }
+  }
+
+  for (const a of input.assessments ?? []) {
+    const [date, time] = a.scheduledFor.split(' ');
+    if (!isValidDate(date) || date < from || date > to) continue;
     items.push({
-      key: `gala-${g.id}`,
-      source: 'gala',
-      id: g.id,
-      kind: g.eventType === 'gala' ? 'competition' : 'camp',
-      title: g.title,
-      description: '',
-      date: g.eventDate,
-      startDate: g.eventDate,
-      endDate: g.eventDate,
-      startTime: null,
-      endTime: null,
-      branchId: g.branchId,
-      venue: g.venue || (input.branchNames[g.branchId] ?? ''),
-      cancelled: false,
-      mine: false,
-      editable: false, // galas are managed on the Events page
+      key: `assessment-${a.id}`, source: 'assessment', id: a.id, kind: 'assessment', title: `Assessment: ${a.name}`, description: a.coachName ? `Coach: ${a.coachName}` : '',
+      date, startDate: date, endDate: date, startTime: isValidTime(time) ? time : null, endTime: null, branchId: a.branchId, venue: input.branchNames[a.branchId] ?? '',
+      cancelled: false, mine: !viewer.isStaff, editable: false,
     });
   }
 

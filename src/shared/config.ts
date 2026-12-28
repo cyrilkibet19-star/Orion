@@ -92,7 +92,7 @@ export function validatePoolCharge(input: unknown, partial = false): Result<Part
 export interface ProductInput {
   sku: string; name: string; category: string; description: string; priceKes: number; imageUrl: string; sizes: string[];
 }
-const IMG_RE = /^(https:\/\/[^\s"'<>]+|\/assets\/[A-Za-z0-9_\-./]+)$/;
+const IMG_RE = /^(https:\/\/[^\s"'<>]+|\/assets\/[A-Za-z0-9_\-./]+|\/api\/public\/media\/[a-f0-9]{32})$/;
 export function validateProduct(input: unknown, partial = false): Result<Partial<ProductInput>> {
   const b = (input ?? {}) as Record<string, unknown>;
   const out: Partial<ProductInput> = {};
@@ -115,7 +115,7 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
   }
   if (!partial || b['imageUrl'] !== undefined) {
     const u = str(b['imageUrl'], 500);
-    if (u && !IMG_RE.test(u)) return { ok: false, error: 'Image must be an https:// link or an /assets/ path.' };
+    if (u && !IMG_RE.test(u)) return { ok: false, error: 'Upload a picture, or use an https:// link.' };
     out.imageUrl = u;
   }
   if (!partial || b['sizes'] !== undefined) {
@@ -128,57 +128,70 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
   return { ok: true, value: out };
 }
 
-export const EVENT_TYPES = ['gala', 'camp', 'clinic', 'other'] as const;
+export const EVENT_TYPES = ['gala', 'camp', 'clinic', 'trip', 'other'] as const;
+export type EventType = (typeof EVENT_TYPES)[number];
+export const EVENT_TYPE_LABEL: Record<string, string> = { gala: 'Gala', camp: 'Camp', clinic: 'Clinic', trip: 'Trip', other: 'Other' };
+/** Camps and clinics happen at one of our venues, in sessions. Everything else is for all branches with open places. */
+export const isVenueEvent = (t: string) => t === 'camp' || t === 'clinic';
+export const MAX_EVENT_SESSIONS = 3;
+export interface EventSessionInput { name: string; startTime: string; endTime: string; capacity: number }
 export interface EventInput {
-  branchId: number; title: string; eventType: string; eventDate: string; venue: string;
-  eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number;
-  transportNotes: string; description: string; capacity: number;
+  eventType: EventType; title: string; eventDate: string; endDate: string | null; branchId: number | null; venue: string;
+  eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number; transportNotes: string; description: string;
+  capacity: null; sessionsJson: EventSessionInput[]; trainingDays: number[]; weeklyFeeKes: number | null; walkInFeeKes: number | null; flyerUrl: string;
 }
 const isRealDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
 
-/** Every field on an event card is admin-set. `partial` allows editing a subset. */
-export function validateEvent(input: unknown, partial = false): Result<Partial<EventInput>> {
+/** Checks a whole event. Fields that do not belong to the type are cleared, whatever was sent. */
+export function validateEvent(input: unknown): Result<EventInput> {
   const b = (input ?? {}) as Record<string, unknown>;
-  const out: Partial<EventInput> = {};
-  const has = (k: string) => !partial || b[k] !== undefined;
-  if (has('branchId')) {
-    if (!isInt(b['branchId']) || (b['branchId'] as number) < 1) return { ok: false, error: 'Choose a venue.' };
-    out.branchId = b['branchId'] as number;
+  const bad = (error: string) => ({ ok: false as const, error });
+  const eventType = str(b['eventType'], 20) as EventType;
+  if (!EVENT_TYPES.includes(eventType)) return bad('Choose gala, camp, clinic, trip or other.');
+  const title = str(b['title'], 120);
+  if (title.length < 2) return bad('Title is required.');
+  const eventDate = str(b['eventDate'], 10);
+  if (!isRealDate(eventDate)) return bad('Enter a valid date.');
+  const last = str(b['endDate'], 10) || eventDate;
+  if (!isRealDate(last) || last < eventDate) return bad('The last day cannot be before the first day.');
+  if (Date.parse(last) - Date.parse(eventDate) > 92 * 86_400_000) return bad('An event can last up to 3 months.');
+  const money = (k: string, label: string) => { const v = b[k] ?? 0; return isInt(v) && v >= 0 && v <= MAX_FEE_KES ? { v } : { e: `${label} must be a whole number of KES.` }; };
+  const ages = [b['minAge'] ?? 3, b['maxAge'] ?? 99];
+  if (ages.some((a) => !isInt(a) || a < 0 || a > 99)) return bad('Ages must be whole numbers from 0 to 99.');
+  if ((ages[0] as number) > (ages[1] as number)) return bad('Minimum age cannot be above maximum age.');
+  const flyerUrl = str(b['flyerUrl'], 500);
+  if (flyerUrl && !IMG_RE.test(flyerUrl)) return bad('Upload the flyer, or use an https:// link.');
+  const out: EventInput = {
+    eventType, title, eventDate, endDate: last === eventDate ? null : last, branchId: null, venue: '', eligibleProgrammes: str(b['eligibleProgrammes'], 200) || 'All squads',
+    minAge: ages[0] as number, maxAge: ages[1] as number, feeKes: 0, transportNotes: str(b['transportNotes'], 600), description: str(b['description'], 600),
+    capacity: null, sessionsJson: [], trainingDays: [], weeklyFeeKes: null, walkInFeeKes: null, flyerUrl,
+  };
+  if (eventType !== 'camp') {
+    const f = money('feeKes', 'Fee');
+    if (f.e !== undefined) return bad(f.e);
+    out.feeKes = f.v!;
   }
-  for (const [k, label, max, min] of [['title', 'Title', 120, 2], ['venue', 'Venue', 160, 2], ['eligibleProgrammes', 'Eligible squads', 200, 2], ['transportNotes', 'Transport notes', 600, 0], ['description', 'Description', 600, 0]] as const) {
-    if (has(k)) {
-      const v = str(b[k], max);
-      if (v.length < min) return { ok: false, error: `${label} is required.` };
-      out[k] = v;
-    }
+  if (!isVenueEvent(eventType)) return { ok: true, value: out };
+
+  if (!isInt(b['branchId']) || b['branchId'] < 1) return bad('Choose the branch.');
+  out.branchId = b['branchId'];
+  out.venue = str(b['venue'], 160);
+  const sessions = b['sessionsJson'];
+  if (!Array.isArray(sessions) || sessions.length < 1 || sessions.length > MAX_EVENT_SESSIONS) return bad(`Add 1 to ${MAX_EVENT_SESSIONS} sessions.`);
+  for (const [i, raw] of sessions.entries()) {
+    const x = (raw ?? {}) as Record<string, unknown>;
+    const [startTime, endTime] = [str(x['startTime'], 5), str(x['endTime'], 5)];
+    if (![startTime, endTime].every((t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)) || endTime <= startTime) return bad(`Session ${i + 1}: enter a start time and a later end time.`);
+    if (!isInt(x['capacity']) || x['capacity'] < 1 || x['capacity'] > 500) return bad(`Session ${i + 1}: places must be a whole number from 1 to 500.`);
+    out.sessionsJson.push({ name: `Session ${i + 1}`, startTime, endTime, capacity: x['capacity'] });
   }
-  if (has('eventType')) {
-    const t = str(b['eventType'], 20);
-    if (!(EVENT_TYPES as readonly string[]).includes(t)) return { ok: false, error: 'Event type must be gala, camp, clinic or other.' };
-    out.eventType = t;
+  const days = b['trainingDays'];
+  if (!Array.isArray(days) || days.length < 1 || days.some((x) => !isInt(x) || x < 0 || x > 6)) return bad('Choose the training days.');
+  out.trainingDays = [...new Set(days as number[])].sort();
+  if (eventType === 'camp') {
+    const [w, d] = [money('weeklyFeeKes', 'Price per week'), money('walkInFeeKes', 'Walk-in price')];
+    if (w.e !== undefined || d.e !== undefined) return bad((w.e ?? d.e)!);
+    out.weeklyFeeKes = w.v!; out.walkInFeeKes = d.v!;
   }
-  if (has('eventDate')) {
-    const d = str(b['eventDate'], 10);
-    if (!isRealDate(d)) return { ok: false, error: 'Enter a valid date.' };
-    out.eventDate = d;
-  }
-  if (has('feeKes')) {
-    const f = b['feeKes'];
-    if (!isInt(f) || f < 0 || f > MAX_FEE_KES) return { ok: false, error: 'Fee must be a whole number of KES (0 for free).' };
-    out.feeKes = f;
-  }
-  if (has('capacity')) {
-    const c = b['capacity'];
-    if (!isInt(c) || c < 1 || c > 5000) return { ok: false, error: 'Capacity must be a whole number from 1 to 5000.' };
-    out.capacity = c;
-  }
-  for (const k of ['minAge', 'maxAge'] as const) {
-    if (has(k)) {
-      const a = b[k];
-      if (!isInt(a) || a < 0 || a > 99) return { ok: false, error: 'Ages must be whole numbers from 0 to 99.' };
-      out[k] = a;
-    }
-  }
-  if (out.minAge !== undefined && out.maxAge !== undefined && out.minAge > out.maxAge) return { ok: false, error: 'Minimum age cannot be above maximum age.' };
   return { ok: true, value: out };
 }

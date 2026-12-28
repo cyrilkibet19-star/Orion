@@ -33,7 +33,7 @@ CREATE TRIGGER trg_invoice_lock BEFORE UPDATE ON billing_invoices
 -- 3. Money sanity checks.
 ALTER TABLE billing_invoices DROP CONSTRAINT IF EXISTS chk_invoice_amounts;
 ALTER TABLE billing_invoices ADD CONSTRAINT chk_invoice_amounts
-  CHECK (amount_kes >= 0 AND paid_kes >= 0 AND paid_kes <= amount_kes);
+  CHECK (amount_kes >= 0 AND paid_kes >= 0 AND waived_kes >= 0 AND paid_kes + waived_kes <= amount_kes);
 ALTER TABLE billing_payment_submissions DROP CONSTRAINT IF EXISTS chk_submission_amount;
 ALTER TABLE billing_payment_submissions ADD CONSTRAINT chk_submission_amount CHECK (amount_kes > 0);
 
@@ -171,5 +171,33 @@ DO $$ BEGIN
     ALTER TABLE users DROP CONSTRAINT IF EXISTS chk_user_status;
     ALTER TABLE users ADD CONSTRAINT chk_user_status CHECK (status IN ('active','disabled','deleted'));
   END IF;
+END $$;
+
+-- 10. Plans, waivers, authority matrix, one-off sessions.
+DO $$ BEGIN
+  IF to_regclass('billing_subscriptions') IS NOT NULL THEN
+    ALTER TABLE billing_subscriptions DROP CONSTRAINT IF EXISTS chk_subscription_values;
+    ALTER TABLE billing_subscriptions ADD CONSTRAINT chk_subscription_values CHECK (
+      sessions_per_week BETWEEN 1 AND 7 AND monthly_fee_kes > 0 AND end_date >= start_date AND status IN ('active','cancelled'));
+    -- One swimmer can never hold two overlapping plans, so nobody is charged twice (race-proof).
+    ALTER TABLE billing_subscriptions DROP CONSTRAINT IF EXISTS ex_subscription_overlap;
+    ALTER TABLE billing_subscriptions ADD CONSTRAINT ex_subscription_overlap EXCLUDE USING gist (
+      swimmer_id WITH =, daterange(orion_slot_date(start_date), orion_slot_date(end_date), '[]') WITH &&) WHERE (status = 'active');
+    CREATE INDEX IF NOT EXISTS idx_subscriptions_account ON billing_subscriptions (account_id);
+  END IF;
+  IF to_regclass('billing_waivers') IS NOT NULL THEN
+    ALTER TABLE billing_waivers DROP CONSTRAINT IF EXISTS chk_waiver_values;
+    ALTER TABLE billing_waivers ADD CONSTRAINT chk_waiver_values CHECK (amount_kes > 0 AND status IN ('proposed','approved','rejected'));
+  END IF;
+  IF to_regclass('core_role_grants') IS NOT NULL THEN
+    -- Unlimited access can never be granted through the matrix, and the superadmin and parent rows are fixed.
+    ALTER TABLE core_role_grants DROP CONSTRAINT IF EXISTS chk_role_grant_values;
+    ALTER TABLE core_role_grants ADD CONSTRAINT chk_role_grant_values CHECK (
+      role IN ('coach','branch_finance_admin','general_manager','owner') AND capability NOT LIKE 'superadmin:%');
+  END IF;
+  ALTER TABLE ops_slots DROP CONSTRAINT IF EXISTS chk_slot_kind;
+  ALTER TABLE ops_slots ADD CONSTRAINT chk_slot_kind CHECK (kind IN ('regular','special','private'));
+  ALTER TABLE ops_slot_bookings DROP CONSTRAINT IF EXISTS chk_booking_confirmation;
+  ALTER TABLE ops_slot_bookings ADD CONSTRAINT chk_booking_confirmation CHECK (confirmation IN ('awaiting','confirmed'));
 END $$;
 COMMIT;

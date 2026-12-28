@@ -1,4 +1,7 @@
-import { validateFeeTiers, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
+import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
+import { DEFAULT_BILLING_RULES, quoteCamp, quoteChange, quoteNewPlan, slotLevel, type QuoteContext, type QuoteResult } from '../src/shared/billing';
+import { CAPABILITIES, grantProblem, isAllowed } from '../src/shared/authority';
+import { ROLE_CAPABILITIES } from '../src/db/seed';
 import { FEE_TIERS, monthlyFeeKes, SESSION_RATE_KES } from '../src/shared/fees.ts';
 // Run with: npm run test:logic
 import assert from 'node:assert/strict';
@@ -144,7 +147,7 @@ const feedBase: FeedInput = {
   slots: [{ ...base, id: 7, title: 'Squad A', coachName: 'Coach Wanjiru' }],
   galas: [{ id: 5, branchId: 1, title: 'Karen Open', eventType: 'gala', eventDate: '2027-01-24', venue: 'Kerarapon' }],
   branchNames: { 1: 'Karen', 2: 'Rongai' },
-  viewer: { isStaff: false, branchScope: null, visibleBranchIds: [1], bookedSlotIds: new Set([7]), canEditAll: false },
+  viewer: { isStaff: false, branchScope: null, visibleBranchIds: [1], bookings: [{ slotId: 7, name: 'Amina', from: null, to: '2027-01-20' }], canEditAll: false },
 };
 check('multi-day events expand one entry per day', () => {
   const f = buildFeed(feedBase).filter((i) => i.source === 'event' && i.id === 1);
@@ -162,18 +165,20 @@ check('closure cancels that day of training and the booking is marked as theirs'
   assert.equal(monday11?.cancelled, true);
   assert.equal(f.find((i) => i.date === '2027-01-18')?.cancelled, false);
   assert.ok(f.every((i) => i.mine));
+  assert.ok(f.every((i) => i.date <= '2027-01-20' && i.description.includes('Amina')), 'only inside the plan, with the name');
+  assert.equal(buildFeed({ ...feedBase, viewer: { ...feedBase.viewer, bookings: [] } }).some((i) => i.source === 'slot'), false, 'families see only their own picks');
 });
 check('galas appear as competitions', () => {
   const g = buildFeed(feedBase).find((i) => i.source === 'gala');
   assert.equal(g?.kind, 'competition');
 });
 check('staff see staff-only events; editing is limited to their venue', () => {
-  const coach = buildFeed({ ...feedBase, viewer: { isStaff: true, branchScope: 1, visibleBranchIds: null, bookedSlotIds: new Set(), canEditAll: false } });
+  const coach = buildFeed({ ...feedBase, viewer: { isStaff: true, branchScope: 1, visibleBranchIds: null, bookings: [], canEditAll: false } });
   assert.ok(coach.some((i) => i.title === 'Coaches meeting'));
   assert.equal(coach.find((i) => i.title === 'Coaches meeting')?.editable, true);
   assert.equal(coach.find((i) => i.title === 'Rongai camp')?.editable, false);
   assert.equal(coach.find((i) => i.title === 'County Gala')?.editable, false); // org-wide: org-wide roles only
-  const admin = buildFeed({ ...feedBase, viewer: { isStaff: true, branchScope: null, visibleBranchIds: null, bookedSlotIds: new Set(), canEditAll: true } });
+  const admin = buildFeed({ ...feedBase, viewer: { isStaff: true, branchScope: null, visibleBranchIds: null, bookings: [], canEditAll: true } });
   assert.equal(admin.find((i) => i.title === 'County Gala')?.editable, true);
 });
 check('feed is sorted by date then time', () => {
@@ -307,5 +312,75 @@ check('discounts only count inside their dates; notices reach only their audienc
   assert.ok(broadcastReaches(b('all'), fam) && !broadcastReaches(b('all', { branchId: 2 }), fam));
   assert.ok(broadcastReaches(b('group', { targetId: 9 }), fam) && !broadcastReaches(b('group'), fam));
   assert.ok(broadcastReaches(b('account', { targetId: 5 }), fam) && !broadcastReaches(b('account', { targetId: 6 }), fam));
+});
+
+// ---- plans ----
+const mk = (id: number, dayOfWeek: number, startTime = '16:00', endTime = '17:00') => ({ id, branchId: 1, dayOfWeek, startTime, endTime, laneFrom: 1, laneTo: 1, effectiveFrom: '2026-01-01', effectiveTo: null, status: 'active' });
+const TIERS = [1, 2, 3, 4, 5].map((n) => ({ sessionsPerWeek: n, monthlyFeeKes: 3600 * n }));
+const plan = (today: string, over: Partial<QuoteContext> = {}): QuoteContext => ({ today, now: '08:00', rules: DEFAULT_BILLING_RULES, tiers: TIERS, isClosed: () => false, discountPercent: () => 0, ...over });
+const total = (r: QuoteResult) => { assert.ok(r.ok, r.ok ? '' : r.error); return r.quote.totalKes; };
+check('new client pays 900 for each session left this month, later months at the package price', () => {
+  // January 2027: Mondays 4 11 18 25, Wednesdays 6 13 20 27.
+  const s = [mk(1, 1), mk(2, 3)];
+  assert.equal(total(quoteNewPlan(s, 1, '2027-01-18', plan('2027-01-18'))), 4 * 900);
+  assert.equal(total(quoteNewPlan(s, 3, '2027-01-18', plan('2027-01-18'))), 4 * 900 + 2 * 7200);
+  assert.equal(total(quoteNewPlan(s, 1, '2027-01-18', plan('2027-01-18', { now: '16:30' }))), 3 * 900, 'today has already started');
+  assert.equal(total(quoteNewPlan(s, 1, '2027-01-18', plan('2027-01-18', { isClosed: (d) => d === '2027-01-20' }))), 3 * 900, 'closed days are not charged');
+  assert.equal(total(quoteNewPlan([mk(1, 5)], 1, '2027-01-01', plan('2027-01-01'))), 3600, 'from the 1st: the month price');
+  assert.equal(total(quoteNewPlan([mk(1, 6)], 1, '2027-01-02', plan('2027-01-02'))), 3600, 'five Saturdays never cost more than a month');
+  const q = quoteNewPlan(s, 3, '2026-11-20', plan('2026-11-20'));
+  assert.ok(q.ok && q.quote.endDate === '2027-01-31');
+  assert.ok(!quoteNewPlan(s, 4, '2027-01-18', plan('2027-01-18')).ok, 'at most 3 months');
+  assert.ok(!quoteNewPlan([1, 2, 3, 4, 5, 6].map((d) => mk(d, d)), 1, '2027-01-18', plan('2027-01-18')).ok, 'no 6-session package');
+});
+check('upgrade: full difference before the 15th, half from the 15th, full for later paid months', () => {
+  const now = [{ startDate: '2027-02-01', endDate: '2027-03-31', sessionsPerWeek: 2, monthlyFeeKes: 7200 }];
+  const s = [mk(1, 1), mk(2, 3), mk(3, 5)];
+  assert.equal(total(quoteChange(now, s, [s[2]!], plan('2027-02-14'))), 3600 + 3600);
+  assert.equal(total(quoteChange(now, s, [s[2]!], plan('2027-02-15'))), 1800 + 3600);
+  assert.equal(total(quoteChange(now, s.slice(0, 2), [s[1]!], plan('2027-02-15'))), 0, 'swapping days is free');
+  assert.equal(total(quoteChange(now, s.slice(0, 1), [], plan('2027-02-15'))), 0, 'fewer days is free');
+  const joined = [{ startDate: '2027-01-18', endDate: '2027-01-31', sessionsPerWeek: 2, monthlyFeeKes: 7200 }];
+  assert.equal(total(quoteChange(joined, s, [s[2]!], plan('2027-01-27'))), 900, 'joining month: never dearer than the one session left');
+  assert.equal(total(quoteChange(now, s, [s[2]!], plan('2027-02-15', { discountPercent: () => 10 }))), 1620 + 3240);
+});
+check('slots under 90% full are recommended', () => {
+  assert.deepEqual([slotLevel(8, 10, 90), slotLevel(9, 10, 90), slotLevel(10, 10, 90)], ['recommended', 'nearly_full', 'full']);
+});
+check('camps: weekly and walk-in prices, weekdays only', () => {
+  const camp = { eventDate: '2027-04-05', endDate: '2027-04-18', trainingDays: [1, 2, 3, 4, 5], weeklyFeeKes: 5000, walkInFeeKes: 1500 };
+  const p = (pick: object, today = '2027-04-01') => quoteCamp(camp, pick, today);
+  const a = p({ weeks: ['2027-04-05', '2027-04-12'] });
+  assert.ok(a.ok && a.totalKes === 10000 && a.dates.length === 10);
+  const b = p({ weeks: ['2027-04-05'], dates: ['2027-04-13', '2027-04-06'] });
+  assert.ok(b.ok && b.totalKes === 6500, 'a day inside a bought week is not charged again');
+  assert.ok(!p({ dates: ['2027-04-10'] }).ok, 'no Saturday');
+  const late = p({ weeks: ['2027-04-05'] }, '2027-04-08');
+  assert.ok(late.ok && late.totalKes === 3000 && late.dates.length === 2, 'two days left cost two walk-ins');
+});
+check('events: venue and sessions only for camps and clinics', () => {
+  const gala = validateEvent({ eventType: 'gala', title: 'County Gala', eventDate: '2027-04-10', endDate: '2027-04-11', feeKes: 1500, branchId: 3, venue: 'x', capacity: 40, sessionsJson: [1] });
+  assert.ok(gala.ok && gala.value.branchId === null && gala.value.venue === '' && gala.value.capacity === null && gala.value.sessionsJson.length === 0);
+  const session = { startTime: '09:00', endTime: '11:00', capacity: 20 };
+  const camp = { eventType: 'camp', title: 'Easter camp', eventDate: '2027-04-05', endDate: '2027-04-18', branchId: 1, weeklyFeeKes: 5000, walkInFeeKes: 1500, trainingDays: [1, 2, 3, 4, 5], sessionsJson: [session, session, session] };
+  assert.ok(validateEvent(camp).ok);
+  assert.ok(!validateEvent({ ...camp, sessionsJson: [session, session, session, session] }).ok);
+  assert.ok(!validateEvent({ ...camp, branchId: undefined }).ok);
+  assert.ok(!validateEvent({ ...camp, flyerUrl: 'javascript:alert(1)' }).ok);
+  assert.ok(!validateEvent({ ...camp, endDate: '2027-04-01' }).ok);
+});
+check('authority: only superadmin is unlimited, and approvals can never reach a coach', () => {
+  const D = ROLE_CAPABILITIES;
+  assert.ok(isAllowed('superadmin', 'finance:verify', D, { superadmin: { 'finance:verify': false } }));
+  assert.ok(!isAllowed('owner', 'finance:verify', D, { owner: { 'finance:verify': false } }));
+  assert.ok(isAllowed('owner', 'finance:verify', D, { owner: { 'finance:verify': false } }, { 'finance:verify': true }), 'a personal exception wins');
+  assert.ok(!isAllowed('coach', 'finance:waiver_approve', D, { coach: { 'finance:waiver_approve': true } }, { 'finance:waiver_approve': true }), 'even if written straight to the database');
+  assert.ok(grantProblem('coach', 'finance:verify', true) && grantProblem('superadmin', 'finance:verify', false) && grantProblem('owner', 'superadmin:all', true));
+  assert.equal(grantProblem('coach', 'attendance:record', false), null);
+  for (const [role, caps] of Object.entries(D)) if (role !== 'superadmin' && role !== 'parent') for (const cap of caps) {
+    const def = CAPABILITIES.find((x) => x.key === cap);
+    if (def) assert.ok(def.assignableTo.includes(role as 'coach'), `${role} default ${cap} must be assignable`);
+    else assert.ok(cap.startsWith('coach:'), `${cap} is missing from the matrix`);
+  }
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);
