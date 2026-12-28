@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { createHash } from 'crypto';
-import { asc, desc, eq, and, inArray, isNull } from 'drizzle-orm';
+import { asc, desc, eq, and, gte, inArray, isNull, sql } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   academyAssessments,
@@ -71,10 +71,16 @@ import {
   validateSlotInput,
   type SlotShape,
 } from './src/shared/slots.ts';
+import {
+  APPROVED_ACCOUNT_STATUSES, RELATIONSHIPS, broadcastReaches, isApprovedAccount, isEmail, isPhone, isPlaced,
+  medicalFromSwimmer, onboardingStage, overrideAppliesTo, validateMedical, validateSwimmer,
+  type BroadcastFamily, type SwimmerInput,
+} from './src/shared/onboarding.ts';
 import { buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput } from './src/shared/calendar.ts';
 import {
   FORM_TEMPLATES,
   ageOn,
+  buildPrefill,
   canonicalJson,
   isVisible,
   validateFormData,
@@ -138,7 +144,7 @@ async function getUserContext(uid: string) {
   return { user, memberships };
 }
 
-const BILLABLE_STATUSES = ['approved', 'active'];
+const BILLABLE_STATUSES = APPROVED_ACCOUNT_STATUSES;
 
 const DEFAULT_ORG_SETTINGS = { recommendedSessionsPerWeek: 3 };
 async function loadOrgSettings(): Promise<{ recommendedSessionsPerWeek: number }> {
@@ -165,6 +171,11 @@ function tuitionBaseKes(
 }
 const BILLING_MONTH_RE = /^\d{4}-(0[1-9]|1[0-2])$/;
 
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+class HttpError extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
 function sendSafeError(res: Response, status: number, message: string, err?: unknown) {
   if (err) {
     console.error(`[API Error ${status}] ${message}:`, err);
@@ -185,6 +196,9 @@ const STAFF_HOSTS = new Set(
     .map((h) => h.trim().toLowerCase())
     .filter(Boolean),
 );
+const APP_ORIGINS = new Set((process.env['APP_ORIGINS'] ?? '').split(',').map((o) => o.trim()).filter((o) => o && o !== '*'));
+// One-admin academies may opt in to deciding their own/assisted accounts and channel changes. Always audited.
+const ALLOW_SINGLE_ADMIN_APPROVAL = process.env['ALLOW_SINGLE_ADMIN_APPROVAL'] === 'true';
 type Surface = 'client' | 'staff' | 'combined';
 function surfaceOf(req: { headers: { host?: string } }): Surface {
   if (STAFF_HOSTS.size === 0) return 'combined';
@@ -252,6 +266,22 @@ async function startServer() {
       return res.status(404).type('text/plain').send('Not found');
     }
     if (surface === 'staff' && req.method === 'GET' && req.path === '/') return res.redirect(302, '/staff');
+    next();
+  });
+  // Native app shells (Capacitor) load from their own origin. Only exact origins listed in APP_ORIGINS
+  // may call the client API. Auth is a bearer token, so no cookies or credentials are ever allowed.
+  app.use((req, res, next) => {
+    const origin = req.headers.origin;
+    if (origin && APP_ORIGINS.has(origin) && req.path.startsWith('/api/') && !STAFF_API_RE.test(req.path)) {
+      res.setHeader('Access-Control-Allow-Origin', origin);
+      res.setHeader('Vary', 'Origin');
+      if (req.method === 'OPTIONS') {
+        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE');
+        res.setHeader('Access-Control-Allow-Headers', 'Authorization,Content-Type');
+        res.setHeader('Access-Control-Max-Age', '600');
+        return res.status(204).end();
+      }
+    }
     next();
   });
   app.use((req, res, next) => {
@@ -464,6 +494,11 @@ async function startServer() {
       if (!account) {
         return res.json({
           account: null,
+          stage: 'draft',
+          documents: { signed: 0, total: 0 },
+          notices: [],
+          attendance: [],
+          discount: null,
           swimmers: [],
           consents: null,
           invoices: [],
@@ -490,7 +525,7 @@ async function startServer() {
         assessments,
       ] = await Promise.all([
         db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, account.id)),
-        db.select().from(crmConsents).where(eq(crmConsents.accountId, account.id)),
+        db.select().from(crmConsents).where(eq(crmConsents.accountId, account.id)).orderBy(desc(crmConsents.id)),
         db
           .select()
           .from(billingInvoices)
@@ -520,8 +555,26 @@ async function startServer() {
       const balanceKes = Math.max(0, totalInvoiced - totalPaid);
 
       const swimmerIds = new Set(swimmers.map((s) => s.id));
-      const medicalList = await db.select().from(crmSwimmerMedicalInfo);
-      const swimmerMedical = medicalList.filter((m) => swimmerIds.has(m.swimmerId));
+      const idList = [...swimmerIds];
+      const [swimmerMedical, attendance, broadcasts, programmes, discounts, formsCtx] = await Promise.all([
+        idList.length ? db.select().from(crmSwimmerMedicalInfo).where(inArray(crmSwimmerMedicalInfo.swimmerId, idList)) : Promise.resolve([]),
+        idList.length
+          ? db.select({ swimmerId: opsAttendanceLog.swimmerId, sessionDate: opsAttendanceLog.sessionDate, status: opsAttendanceLog.status })
+              .from(opsAttendanceLog).where(inArray(opsAttendanceLog.swimmerId, idList)).orderBy(desc(opsAttendanceLog.sessionDate)).limit(60)
+          : Promise.resolve([]),
+        db.select().from(commsBroadcasts).where(gte(commsBroadcasts.createdAt, new Date(Date.now() - 60 * 86_400_000))).orderBy(desc(commsBroadcasts.createdAt)),
+        db.select().from(academyProgrammes),
+        db.select().from(billingPriceOverrides).where(and(eq(billingPriceOverrides.accountId, account.id), eq(billingPriceOverrides.status, 'approved'))),
+        loadFormsContext(account.id),
+      ]);
+      const family: BroadcastFamily = {
+        accountId: account.id,
+        branchId: account.branchId,
+        programmeName: programmes.find((p) => p.id === account.preferredProgrammeId)?.name ?? '',
+        groupIds: swimmers.map((x) => x.currentGroupId).filter((x): x is number => x !== null),
+      };
+      const month = todayInNairobi().slice(0, 7);
+      const activeDiscount = discounts.find((d) => overrideAppliesTo(d, month));
       const swimmerAssessments = assessments.filter((a) => swimmerIds.has(a.swimmerId));
 
       res.json({
@@ -530,7 +583,15 @@ async function startServer() {
         swimmerMedical,
         swimmerAssessments,
         consents: consents[0] ?? null,
-        invoices,
+        stage: onboardingStage(account.onboardingStatus, swimmers),
+        documents: { signed: formsCtx?.required.filter((x) => x.signed).length ?? 0, total: formsCtx?.required.length ?? 0 },
+        // Notices an admin published for this family (see /api/admin/comms/broadcast).
+        notices: broadcasts.filter((b) => broadcastReaches(b, family)).slice(0, 5).map((b) => ({ id: b.id, subject: b.subject, message: b.message, createdAt: b.createdAt })),
+        attendance,
+        // The internal reason for a discount is never sent to the family.
+        discount: activeDiscount ? { percent: activeDiscount.discountPercent, until: activeDiscount.effectiveTo } : null,
+        // Drafts and voids are internal until issued.
+        invoices: invoices.filter((i) => i.status !== 'draft' && i.status !== 'void'),
         payments,
         venueFees,
         orders,
@@ -545,174 +606,147 @@ async function startServer() {
     }
   });
 
+  /** Adds a swimmer, or refreshes the details of one already on the account (same first name + date of birth). */
+  async function saveSwimmer(tx: Tx, accountId: number, sw: SwimmerInput, byEmail: string): Promise<number> {
+    const existing = await tx.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, accountId));
+    const match = existing.find((e) => e.firstName.toLowerCase() === sw.firstName.toLowerCase() && e.dob === sw.dob);
+    const base = { firstName: sw.firstName, lastName: sw.lastName, dob: sw.dob, gender: sw.gender, swimCloudUrl: sw.swimCloudUrl };
+    if (!match && existing.length >= 10) throw new HttpError(400, 'An account can hold up to 10 swimmers.');
+    const id = match
+      ? (await tx.update(crmSwimmers).set(base).where(eq(crmSwimmers.id, match.id)).returning())[0]!.id
+      : (await tx.insert(crmSwimmers).values({ accountId, ...base, enrolmentStatus: 'pending' }).returning())[0]!.id;
+    const med = { ...medicalFromSwimmer(sw), updatedByEmail: byEmail, updatedAt: new Date() };
+    await tx.insert(crmSwimmerMedicalInfo).values({ swimmerId: id, ...med })
+      .onConflictDoUpdate({ target: crmSwimmerMedicalInfo.swimmerId, set: med });
+    return id;
+  }
+
   app.post('/api/parent/onboarding', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const text = (k: string, max = 120) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
 
-      const {
-        guardianName,
-        guardianPhone,
-        guardianEmail,
-        whatsappNumber,
-        emergencyContactName,
-        emergencyContactPhone,
-        branchId,
-        preferredProgrammeId,
-        preferredPackageId,
-        otpVerified,
-        safeguardingAccepted,
-        dataPrivacyAccepted,
-        photoMediaOptIn,
-        swimmers: incomingSwimmers,
-      } = req.body as {
-        guardianName: string;
-        guardianPhone: string;
-        guardianEmail: string;
-        whatsappNumber: string;
-        emergencyContactName: string;
-        emergencyContactPhone: string;
-        branchId: number;
-        preferredProgrammeId: number;
-        preferredPackageId: number;
-        otpVerified: boolean;
-        safeguardingAccepted: boolean;
-        dataPrivacyAccepted: boolean;
-        photoMediaOptIn: boolean;
-        swimmers: Array<{
-          firstName: string;
-          lastName: string;
-          dob: string;
-          gender: string;
-          swimCloudUrl?: string;
-          allergies?: string;
-          conditions?: string;
-          medications?: string;
-          doctorName?: string;
-          doctorPhone?: string;
-          notes?: string;
-        }>;
-      };
-
-      if (!guardianName || !guardianPhone || !safeguardingAccepted || !dataPrivacyAccepted) {
-        return sendSafeError(
-          res,
-          400,
-          'Guardian details and mandatory Safeguarding & Data Privacy consents are required.',
-        );
+      const guardianName = text('guardianName');
+      const guardianPhone = text('guardianPhone', 30);
+      const guardianEmail = text('guardianEmail').toLowerCase();
+      const guardianRelationship = text('guardianRelationship', 40);
+      const emergencyContactName = text('emergencyContactName');
+      const emergencyContactPhone = text('emergencyContactPhone', 30);
+      const emergencyContactRelationship = text('emergencyContactRelationship', 40);
+      if (guardianName.length < 3) return sendSafeError(res, 400, 'Enter your full name.');
+      if (!isPhone(guardianPhone)) return sendSafeError(res, 400, 'Enter a valid mobile number.');
+      if (!isEmail(guardianEmail)) return sendSafeError(res, 400, 'Enter a valid email address.');
+      if (!RELATIONSHIPS.includes(guardianRelationship)) return sendSafeError(res, 400, 'Choose your relationship to the swimmer.');
+      if (emergencyContactName.length < 3 || !isPhone(emergencyContactPhone) || !RELATIONSHIPS.includes(emergencyContactRelationship)) {
+        return sendSafeError(res, 400, 'Add an emergency contact: name, phone and relationship.');
       }
-      if (!incomingSwimmers || incomingSwimmers.length === 0) {
-        return sendSafeError(res, 400, 'Please add at least one swimmer to submit onboarding.');
+      if (b['safeguardingAccepted'] !== true || b['dataPrivacyAccepted'] !== true) {
+        return sendSafeError(res, 400, 'The safeguarding and data privacy consents are required.');
       }
-
-      if (!Array.isArray(incomingSwimmers) || incomingSwimmers.length > 10) {
+      const incoming = b['swimmers'];
+      if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > 10) {
         return sendSafeError(res, 400, 'You can register between 1 and 10 swimmers at a time.');
       }
-      const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
+      const swimmers: SwimmerInput[] = [];
+      for (const raw of incoming) {
+        const v = validateSwimmer(raw);
+        if (!v.ok) return sendSafeError(res, 400, v.error);
+        swimmers.push(v.value);
+      }
 
-      const existingAcc = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
+      const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, Number(b['branchId']) || 0)))[0];
+      if (!branch || !branch.active) return sendSafeError(res, 400, 'Choose a branch.');
+      const programme = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, Number(b['preferredProgrammeId']) || 0)))[0];
+      if (!programme || programme.branchId !== branch.id) return sendSafeError(res, 400, 'Choose a squad at your branch.');
+      const pkg = (await db.select().from(academyPackages).where(eq(academyPackages.id, Number(b['preferredPackageId']) || 0)))[0];
+      if (!pkg || pkg.programmeId !== programme.id || !pkg.active) return sendSafeError(res, 400, 'Choose a training package.');
+      const days = Array.isArray(b['preferredTrainingDays'])
+        ? (b['preferredTrainingDays'] as unknown[]).filter((d): d is string => typeof d === 'string').map((d) => d.slice(0, 20)).slice(0, 7)
+        : [];
 
+      const existing = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id)))[0];
       // A parent can only (re)submit while the account is a draft or staff asked for more information.
-      if (existingAcc[0] && !['draft', 'info_requested'].includes(existingAcc[0].onboardingStatus)) {
-        return sendSafeError(res, 409, 'Your application has already been submitted. Contact Orion to change its details.');
+      if (existing && !['draft', 'info_requested'].includes(existing.onboardingStatus)) {
+        return sendSafeError(res, 409, 'Your application has already been submitted. You can still add swimmers and update health information.');
       }
 
-      let accountId: number;
-      if (existingAcc[0]) {
-        const updated = await db
-          .update(crmAccounts)
-          .set({
-            branchId: safeBranchId,
-            guardianName,
-            guardianPhone,
-            guardianEmail,
-            whatsappNumber: whatsappNumber || guardianPhone,
-            emergencyContactName,
-            emergencyContactPhone,
-            preferredProgrammeId,
-            preferredPackageId,
-            otpVerified: Boolean(otpVerified),
-            onboardingStatus: 'pending_approval',
-            submittedAt: new Date(),
-          })
-          .where(eq(crmAccounts.id, existingAcc[0].id))
-          .returning();
-        accountId = updated[0]!.id;
-      } else {
-        const code = `OA-${Math.floor(1200 + Math.random() * 8700)}`;
-        const inserted = await db
-          .insert(crmAccounts)
-          .values({
-            ownerUserId: ctx.user.id,
-            branchId: safeBranchId,
-            accountCode: code,
-            guardianName,
-            guardianPhone,
-            guardianEmail,
-            whatsappNumber: whatsappNumber || guardianPhone,
-            emergencyContactName,
-            emergencyContactPhone,
-            preferredProgrammeId,
-            preferredPackageId,
-            otpVerified: Boolean(otpVerified),
-            onboardingStatus: 'pending_approval',
-            submittedAt: new Date(),
-          })
-          .returning();
-        accountId = inserted[0]!.id;
-      }
-
-      // Insert new swimmers if not duplicate firstName+dob
-      const existingSwimmers = await db
-        .select()
-        .from(crmSwimmers)
-        .where(eq(crmSwimmers.accountId, accountId));
-
-      for (const sw of incomingSwimmers) {
-        const match = existingSwimmers.find(
-          (e) =>
-            e.firstName.toLowerCase() === sw.firstName.toLowerCase() && e.dob === sw.dob,
-        );
-        if (!match) {
-          const insertedSw = await db
-            .insert(crmSwimmers)
-            .values({
-              accountId,
-              firstName: sw.firstName.trim(),
-              lastName: sw.lastName.trim(),
-              dob: sw.dob,
-              gender: sw.gender,
-              swimCloudUrl: sw.swimCloudUrl?.trim() ?? '',
-              enrolmentStatus: 'pending',
-            })
-            .returning();
-          await db.insert(crmSwimmerMedicalInfo).values({
-            swimmerId: insertedSw[0]!.id,
-            allergies: sw.allergies || 'None reported',
-            conditions: sw.conditions || 'None reported',
-            medications: sw.medications || 'None',
-            doctorName: sw.doctorName || '',
-            doctorPhone: sw.doctorPhone || '',
-            notes: sw.notes || '',
-          });
-        }
-      }
-
-      // Save consents (Photo/Media kept explicitly separated from mandatory consents)
-      await db.insert(crmConsents).values({
-        accountId,
-        safeguardingAccepted: true,
-        dataPrivacyAccepted: true,
-        photoMediaOptIn: Boolean(photoMediaOptIn),
-        signedByName: guardianName,
+      const accountId = await db.transaction(async (tx) => {
+        const details = {
+          branchId: branch.id, guardianName, guardianPhone, guardianEmail, guardianRelationship,
+          whatsappNumber: text('whatsappNumber', 30) || guardianPhone,
+          emergencyContactName, emergencyContactPhone, emergencyContactRelationship,
+          preferredProgrammeId: programme.id, preferredPackageId: pkg.id, preferredTrainingDays: days,
+          onboardingStatus: 'pending_approval', statusReason: '', submittedAt: new Date(),
+        };
+        const id = existing
+          ? (await tx.update(crmAccounts).set(details).where(eq(crmAccounts.id, existing.id)).returning())[0]!.id
+          : (await tx.insert(crmAccounts).values({ ownerUserId: ctx.user.id, accountCode: `OA-${1100 + ctx.user.id}`, ...details }).returning())[0]!.id;
+        for (const sw of swimmers) await saveSwimmer(tx, id, sw, ctx.user.email);
+        // Photo/media stays separate from the mandatory consents.
+        await tx.insert(crmConsents).values({
+          accountId: id, safeguardingAccepted: true, dataPrivacyAccepted: true, photoMediaOptIn: b['photoMediaOptIn'] === true, signedByName: guardianName,
+        });
+        return id;
       });
-
       res.json({ ok: true, accountId, onboardingStatus: 'pending_approval' });
     } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
       sendSafeError(res, 500, 'Failed to submit onboarding application.', err);
+    }
+  });
+
+  // Add another swimmer at any time (new sibling), without redoing the whole sign-up.
+  app.post('/api/parent/swimmers', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      if (['draft', 'info_requested'].includes(own.account.onboardingStatus)) return sendSafeError(res, 409, 'Finish your sign-up first. You can add every swimmer there.');
+      if (FORM_LOCKED_STATUSES.includes(own.account.onboardingStatus)) return sendSafeError(res, 409, 'This account is closed. Please contact Orion.');
+      const v = validateSwimmer(req.body);
+      if (!v.ok) return sendSafeError(res, 400, v.error);
+      const mine = await db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, own.account.id));
+      if (mine.some((e) => e.firstName.toLowerCase() === v.value.firstName.toLowerCase() && e.dob === v.value.dob)) {
+        return sendSafeError(res, 409, `${v.value.firstName} is already on your account.`);
+      }
+      const id = await db.transaction(async (tx) => {
+        const sid = await saveSwimmer(tx, own.account.id, v.value, own.ctx.user.email);
+        await tx.insert(opsAuditLogs).values(auditRow(req, own.ctx.user.email, 'PARENT_SWIMMER_ADDED', 'crm_swimmers', sid, `Parent added a swimmer to ${own.account.accountCode}`));
+        return sid;
+      });
+      res.status(201).json({ ok: true, swimmerId: id });
+    } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
+      sendSafeError(res, 500, 'Failed to add the swimmer.', err);
+    }
+  });
+
+  /** Health details are saved in one place; the audit row records who and when, never the content. */
+  async function saveMedical(req: AuthRequest, email: string, swimmerId: number, accountCode: string, body: unknown, action: string) {
+    const v = validateMedical(body);
+    if (!v.ok) return { error: v.error };
+    const row = { ...v.value, updatedByEmail: email, updatedAt: new Date() };
+    const medical = await db.transaction(async (tx) => {
+      const saved = (await tx.insert(crmSwimmerMedicalInfo).values({ swimmerId, ...row })
+        .onConflictDoUpdate({ target: crmSwimmerMedicalInfo.swimmerId, set: row }).returning())[0]!;
+      await tx.insert(opsAuditLogs).values(auditRow(req, email, action, 'crm_swimmer_medical_info', swimmerId, `Health information updated for a swimmer on ${accountCode}`));
+      return saved;
+    });
+    return { medical };
+  }
+
+  app.put('/api/parent/swimmers/:id/medical', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      const sw = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, Number(req.params['id']) || 0)))[0];
+      if (!sw || sw.accountId !== own.account.id) return sendSafeError(res, 404, 'Swimmer not found.');
+      const out = await saveMedical(req, own.ctx.user.email, sw.id, own.account.accountCode, req.body, 'PARENT_MEDICAL_UPDATED');
+      if ('error' in out) return sendSafeError(res, 400, out.error!);
+      res.json(out);
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to update health information.', err);
     }
   });
 
@@ -1132,6 +1166,9 @@ async function startServer() {
       if (!target || !targetAccount || (scope.scopeBranchId !== null && targetAccount.branchId !== scope.scopeBranchId)) {
         return sendSafeError(res, 404, 'Assessment record not found.');
       }
+      if (target.status === 'approved' || target.status === 'waived') {
+        return sendSafeError(res, 409, 'This swimmer has already been placed, so the assessment is closed.');
+      }
 
       const updated = await db
         .update(academyAssessments)
@@ -1300,17 +1337,34 @@ async function startServer() {
             .orderBy(asc(crmAccounts.submittedAt))
         : await db.select().from(crmAccounts).orderBy(asc(crmAccounts.submittedAt));
 
-      const [swimmers, consents, overrides, programmes, packages] = await Promise.all([
+      const [swimmers, consents, overrides, programmes, packages, signedForms] = await Promise.all([
         db.select().from(crmSwimmers),
-        db.select().from(crmConsents),
+        db.select().from(crmConsents).orderBy(desc(crmConsents.id)),
         db.select().from(billingPriceOverrides).orderBy(desc(billingPriceOverrides.createdAt)),
         db.select().from(academyProgrammes),
         db.select().from(academyPackages),
+        db.select({ accountId: crmSignedForms.accountId, swimmerId: crmSignedForms.swimmerId, formType: crmSignedForms.formType })
+          .from(crmSignedForms).where(eq(crmSignedForms.status, 'signed')),
       ]);
 
       const acctIds = new Set(accounts.map((a) => a.id));
       res.json({
-        accounts,
+        // Everything the screen needs to say why Approve is or is not available, before it is pressed.
+        accounts: accounts.map((a) => {
+          const kids = swimmers.filter((x) => x.accountId === a.id);
+          const has = (t: string, sid: number | null) => signedForms.some((f) => f.accountId === a.id && f.formType === t && f.swimmerId === sid);
+          const missing: string[] = has('registration', null) ? [] : ['Registration form'];
+          for (const k of kids) {
+            if (!has('medical', k.id)) missing.push(`Medical form for ${k.firstName}`);
+            if (!has('consent_agreement', k.id)) missing.push(`Consent agreement for ${k.firstName}`);
+          }
+          return {
+            ...a,
+            stage: onboardingStage(a.onboardingStatus, kids),
+            missingDocuments: missing,
+            conflict: decisionConflict(a, ctx.user),
+          };
+        }),
         swimmers: swimmers.filter((x) => acctIds.has(x.accountId)),
         consents: consents.filter((x) => acctIds.has(x.accountId)),
         overrides: overrides.filter((x) => acctIds.has(x.accountId)),
@@ -1335,7 +1389,7 @@ async function startServer() {
 
       const [swimmers, consents, overrides, invoices, payments, assessments] = await Promise.all([
         db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, id)),
-        db.select().from(crmConsents).where(eq(crmConsents.accountId, id)),
+        db.select().from(crmConsents).where(eq(crmConsents.accountId, id)).orderBy(desc(crmConsents.id)),
         db.select().from(billingPriceOverrides).where(eq(billingPriceOverrides.accountId, id)),
         db.select().from(billingInvoices).where(eq(billingInvoices.accountId, id)),
         db.select().from(billingPaymentSubmissions).where(eq(billingPaymentSubmissions.accountId, id)),
@@ -1350,6 +1404,12 @@ async function startServer() {
         invoices,
         payments,
         assessments: assessments.filter((a) => swimmers.some((s) => s.id === a.swimmerId)),
+        stage: onboardingStage(account.onboardingStatus, swimmers),
+        // When health details last changed (not what they say; reading them is a separate, audited action).
+        medicalUpdates: swimmers.length
+          ? await db.select({ swimmerId: crmSwimmerMedicalInfo.swimmerId, updatedAt: crmSwimmerMedicalInfo.updatedAt, updatedByEmail: crmSwimmerMedicalInfo.updatedByEmail })
+              .from(crmSwimmerMedicalInfo).where(inArray(crmSwimmerMedicalInfo.swimmerId, swimmers.map((s) => s.id)))
+          : [],
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load Client 360 profile.', err);
@@ -1389,19 +1449,38 @@ async function startServer() {
     }
   });
 
+  // Staff correction when a parent reports a change by phone or poolside. Same roles that may read it; audited.
+  app.put('/api/admin/swimmers/:id/medical', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:medical_view');
+      if (!ctx) return;
+      const sw = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, Number(req.params['id']) || 0)))[0];
+      const acc = sw ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, sw.accountId)))[0] : undefined;
+      if (!sw || !acc || !branchAllowed(ctx, acc.branchId)) return sendSafeError(res, 404, 'Swimmer not found.');
+      const out = await saveMedical(req, ctx.user.email, sw.id, acc.accountCode, req.body, 'STAFF_MEDICAL_UPDATED');
+      if ('error' in out) return sendSafeError(res, 400, out.error!);
+      res.json(out);
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to update health information.', err);
+    }
+  });
+
+  /** Four-eyes rule on accounts. Returns why this staff member may not decide, or null. */
+  function decisionConflict(a: typeof crmAccounts.$inferSelect, me: { id: number; email: string }): string | null {
+    if (ALLOW_SINGLE_ADMIN_APPROVAL) return null;
+    if (a.ownerUserId === me.id) return 'This is your own family account, so another admin must decide it.';
+    if (a.assistedByEmail && a.assistedByEmail.toLowerCase() === me.email.toLowerCase()) return 'You helped this client sign up, so another admin must decide it.';
+    return null;
+  }
+
   app.post('/api/admin/inbox/:id/decide', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:account_approve');
       if (!ctx) return;
       const accountId = Number(req.params['id']);
-      const { decision, reason } = req.body as {
-        decision: 'approve' | 'request_info' | 'reject';
-        reason: string;
-      };
-
-      if (!reason || reason.trim().length < 4) {
-        return sendSafeError(res, 400, 'A mandatory reason (at least 4 characters) is required.');
-      }
+      const body = (req.body ?? {}) as { decision?: string; reason?: string };
+      const decision = body.decision ?? '';
+      const reason = typeof body.reason === 'string' ? body.reason.trim().slice(0, 500) : '';
 
       const statusMap: Record<string, string> = {
         approve: 'approved',
@@ -1410,21 +1489,19 @@ async function startServer() {
       };
       const newStatus = statusMap[decision];
       if (!newStatus) return sendSafeError(res, 400, 'Invalid decision.');
+      // Approving is one tap. The parent reads the message for the other two, so those need one.
+      if (decision !== 'approve' && reason.length < 4) {
+        return sendSafeError(res, 400, 'Write a short message to the parent explaining this decision.');
+      }
 
       const target = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
       if (!target || !branchAllowed(ctx, target.branchId)) {
         return sendSafeError(res, 404, 'Account not found.');
       }
-      // Maker-checker: nobody decides on an account they own.
-      if (target.ownerUserId === ctx.user.id) {
-        return sendSafeError(res, 403, 'You cannot make an approval decision on your own account.');
-      }
+      const conflict = decisionConflict(target, ctx.user);
+      if (conflict) return sendSafeError(res, 403, conflict);
       if (!['pending_approval', 'info_requested'].includes(target.onboardingStatus)) {
         return sendSafeError(res, 409, `This account is "${target.onboardingStatus}" and is not awaiting a decision.`);
-      }
-      // The staff member who assisted an onboarding cannot also approve it.
-      if (target.assistedByEmail && target.assistedByEmail.toLowerCase() === ctx.user.email.toLowerCase()) {
-        return sendSafeError(res, 403, 'The staff member who assisted this onboarding cannot approve it.');
       }
       // Approval requires every registration, medical and consent document to be signed.
       if (decision === 'approve') {
@@ -1437,11 +1514,11 @@ async function startServer() {
 
       const updated = await db
         .update(crmAccounts)
-        .set({ onboardingStatus: newStatus, statusReason: reason.trim() })
-        .where(eq(crmAccounts.id, accountId))
+        .set({ onboardingStatus: newStatus, statusReason: reason })
+        .where(and(eq(crmAccounts.id, accountId), eq(crmAccounts.onboardingStatus, target.onboardingStatus)))
         .returning();
 
-      if (!updated[0]) return sendSafeError(res, 404, 'Account not found.');
+      if (!updated[0]) return sendSafeError(res, 409, 'Someone else just decided this account. Refresh to see it.');
 
       await db.insert(opsAuditLogs).values({
         actorUid: req.user!.uid,
@@ -1449,7 +1526,7 @@ async function startServer() {
         action: `ACCOUNT_${decision.toUpperCase()}`,
         targetType: 'crm_accounts',
         targetId: String(accountId),
-        details: reason.trim(),
+        details: reason || 'Approved',
       });
 
       res.json({ account: updated[0] });
@@ -1576,119 +1653,127 @@ async function startServer() {
     }
   });
 
+  /** The swimmer and their family account, if this staff member may manage them. */
+  async function scopedSwimmer(ctx: { scopeBranchId: number | null }, swimmerId: number) {
+    const swimmer = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId || 0)))[0];
+    const account = swimmer ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, swimmer.accountId)))[0] : undefined;
+    return swimmer && account && branchAllowed(ctx, account.branchId) ? { swimmer, account } : null;
+  }
+
   app.post('/api/admin/assessments/schedule', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:assessments');
       if (!ctx) return;
-      const { swimmerId, branchId, coachName, scheduledFor } = req.body as {
-        swimmerId: number;
-        branchId: number;
-        coachName: string;
-        scheduledFor: string;
-      };
-
-      const safeBranchId = (await resolveValidBranchId(branchId, false)) ?? 1;
-      const schedSwimmer = (await db.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)))[0];
-      const schedAcc = schedSwimmer
-        ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, schedSwimmer.accountId)))[0]
-        : undefined;
-      if (!schedSwimmer || !schedAcc || !branchAllowed(ctx, schedAcc.branchId)) {
-        return sendSafeError(res, 404, 'Swimmer not found.');
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const found = await scopedSwimmer(ctx, Number(b['swimmerId']));
+      if (!found) return sendSafeError(res, 404, 'Swimmer not found.');
+      const { swimmer, account } = found;
+      const coachName = typeof b['coachName'] === 'string' ? b['coachName'].trim().slice(0, 120) : '';
+      const scheduledFor = typeof b['scheduledFor'] === 'string' ? b['scheduledFor'].trim().replace('T', ' ') : '';
+      if (coachName.length < 2) return sendSafeError(res, 400, 'Enter the coach who will do the assessment.');
+      if (!/^\d{4}-\d{2}-\d{2} ([01]\d|2[0-3]):[0-5]\d$/.test(scheduledFor) || !isValidDate(scheduledFor.slice(0, 10))) {
+        return sendSafeError(res, 400, 'Choose the assessment date and time.');
       }
-      if (!branchAllowed(ctx, safeBranchId)) {
-        return sendSafeError(res, 403, 'You cannot schedule assessments at that branch.');
-      }
+      if (isPlaced(swimmer.enrolmentStatus)) return sendSafeError(res, 409, `${swimmer.firstName} is already placed in a squad.`);
 
-      const created = await db
-        .insert(academyAssessments)
-        .values({
-          swimmerId,
-          branchId: safeBranchId,
-          coachName: coachName || 'Coach Grace Wanjiku',
-          scheduledFor,
-          status: 'scheduled',
-        })
-        .returning();
-
-      await db
-        .update(crmSwimmers)
-        .set({ enrolmentStatus: 'assessment_scheduled' })
-        .where(eq(crmSwimmers.id, swimmerId));
-
-      res.json({ assessment: created[0] });
+      const assessment = await db.transaction(async (tx) => {
+        await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmer.id)).for('update');
+        // Booking again moves the existing booking instead of leaving two open ones.
+        const open = (await tx.select().from(academyAssessments).where(and(eq(academyAssessments.swimmerId, swimmer.id), eq(academyAssessments.status, 'scheduled'))))[0];
+        const values = { branchId: account.branchId, coachName, scheduledFor };
+        const row = open
+          ? (await tx.update(academyAssessments).set(values).where(eq(academyAssessments.id, open.id)).returning())[0]!
+          : (await tx.insert(academyAssessments).values({ swimmerId: swimmer.id, status: 'scheduled', ...values }).returning())[0]!;
+        await tx.update(crmSwimmers).set({ enrolmentStatus: 'assessment_scheduled' }).where(eq(crmSwimmers.id, swimmer.id));
+        await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, open ? 'ASSESSMENT_RESCHEDULED' : 'ASSESSMENT_SCHEDULED', 'academy_assessments', row.id, `${account.accountCode}: ${scheduledFor} with ${coachName}`));
+        return row;
+      });
+      res.json({ assessment });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to schedule assessment.', err);
     }
   });
 
+  /**
+   * The only way a swimmer is placed. One transaction, with the group and swimmer locked, so the
+   * assessment, the swimmer, both groups' numbers and the audit entry always agree.
+   */
+  async function placeSwimmer(req: AuthRequest, email: string, p: { swimmerId: number; accountId: number; groupId: number; reason: string; waive: boolean }) {
+    return db.transaction(async (tx) => {
+      const swimmer = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, p.swimmerId)).for('update'))[0]!;
+      const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, p.accountId)))[0]!;
+      if (isPlaced(swimmer.enrolmentStatus)) throw new HttpError(409, `${swimmer.firstName} has already been placed.`);
+      if (!isApprovedAccount(account.onboardingStatus)) {
+        throw new HttpError(409, `Approve the ${account.guardianName} account first, then place ${swimmer.firstName}.`);
+      }
+      const signed = await tx.select({ formType: crmSignedForms.formType }).from(crmSignedForms)
+        .where(and(eq(crmSignedForms.swimmerId, swimmer.id), eq(crmSignedForms.status, 'signed')));
+      const lacking = (['medical', 'consent_agreement'] as FormType[]).filter((f) => !signed.some((x) => x.formType === f)).map((f) => FORM_TEMPLATES[f].title);
+      if (lacking.length > 0) throw new HttpError(409, `${swimmer.firstName} still needs signed: ${lacking.join('; ')}.`);
+
+      const group = (await tx.select().from(trainingGroups).where(eq(trainingGroups.id, p.groupId || 0)).for('update'))[0];
+      if (!group || group.branchId !== account.branchId) throw new HttpError(400, "Choose a group at the family's branch.");
+      if (group.enrolledCount >= group.capacity) throw new HttpError(409, 'That group is full.');
+
+      const open = (await tx.select().from(academyAssessments).where(and(eq(academyAssessments.swimmerId, swimmer.id), inArray(academyAssessments.status, ['scheduled', 'completed']))).orderBy(desc(academyAssessments.id)))[0];
+      const assessed = open?.status === 'completed';
+      if (!assessed && !p.waive) throw new HttpError(400, `${swimmer.firstName} has not been assessed. Complete the assessment, or waive it with a reason.`);
+      if (!assessed && p.reason.length < 5) throw new HttpError(400, 'Give a short reason for waiving the assessment (at least 5 characters).');
+      const status = assessed ? 'approved' : 'waived';
+      const record = { status, recommendedGroupId: group.id, waiverReason: p.reason, approvedByEmail: email };
+      const assessmentId = open
+        ? (await tx.update(academyAssessments).set(record).where(eq(academyAssessments.id, open.id)).returning())[0]!.id
+        : (await tx.insert(academyAssessments).values({ swimmerId: swimmer.id, branchId: account.branchId, coachName: group.coachName, scheduledFor: '', ...record }).returning())[0]!.id;
+      await tx.update(crmSwimmers).set({
+        currentGroupId: group.id,
+        enrolmentStatus: assessed ? 'placed' : 'waived_placed',
+        assessedLevel: `Placed · ${group.name}`,
+      }).where(eq(crmSwimmers.id, swimmer.id));
+      if (swimmer.currentGroupId !== group.id) {
+        await tx.update(trainingGroups).set({ enrolledCount: sql`${trainingGroups.enrolledCount} + 1` }).where(eq(trainingGroups.id, group.id));
+        if (swimmer.currentGroupId !== null) {
+          await tx.update(trainingGroups).set({ enrolledCount: sql`greatest(${trainingGroups.enrolledCount} - 1, 0)` }).where(eq(trainingGroups.id, swimmer.currentGroupId));
+        }
+      }
+      await tx.insert(opsAuditLogs).values(auditRow(req, email, assessed ? 'PLACEMENT_APPROVED' : 'ASSESSMENT_WAIVED', 'academy_assessments', assessmentId,
+        `${account.accountCode}: ${swimmer.firstName} ${swimmer.lastName} placed in ${group.name}${p.reason ? `. Reason: ${p.reason}` : ''}`));
+      return { status, groupName: group.name, swimmerName: `${swimmer.firstName} ${swimmer.lastName}` };
+    });
+  }
+
+  // Waive or place directly from the swimmer: no need to book a dummy assessment first.
+  app.post('/api/admin/swimmers/:id/place', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'admin:placement_approve');
+      if (!ctx) return;
+      const found = await scopedSwimmer(ctx, Number(req.params['id']));
+      if (!found) return sendSafeError(res, 404, 'Swimmer not found.');
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const out = await placeSwimmer(req, ctx.user.email, {
+        swimmerId: found.swimmer.id, accountId: found.account.id, groupId: Number(b['groupId']),
+        reason: typeof b['reason'] === 'string' ? b['reason'].trim().slice(0, 500) : '', waive: b['waive'] === true,
+      });
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
+      sendSafeError(res, 500, 'Failed to place the swimmer.', err);
+    }
+  });
+
+  // Kept for older clients (the Lovable copy calls this path). Same rules, same transaction.
   app.post('/api/admin/assessments/:id/approve-placement', requireAuth, async (req: AuthRequest, res) => {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:placement_approve');
       if (!ctx) return;
-
-      const assessmentId = Number(req.params['id']);
-      const { groupId, waiverReason } = req.body as { groupId: number; waiverReason?: string };
-
-      const rows = await db
-        .select()
-        .from(academyAssessments)
-        .where(eq(academyAssessments.id, assessmentId));
-      const assessment = rows[0];
-      if (!assessment || !branchAllowed(ctx, assessment.branchId)) {
-        return sendSafeError(res, 404, 'Assessment not found.');
-      }
-      if (assessment.status === 'approved' || assessment.status === 'waived') {
-        return sendSafeError(res, 409, 'This swimmer has already been placed.');
-      }
-      const targetGroup = (await db.select().from(trainingGroups).where(eq(trainingGroups.id, groupId)))[0];
-      if (!targetGroup || targetGroup.branchId !== assessment.branchId) {
-        return sendSafeError(res, 400, 'Choose a group at the same branch as the assessment.');
-      }
-      if (targetGroup.enrolledCount >= targetGroup.capacity) {
-        return sendSafeError(res, 409, 'That group is full.');
-      }
-
-      // Enforce Unassessed Enrolment Gating!
-      if (assessment.status === 'scheduled' && (!waiverReason || waiverReason.trim().length < 5)) {
-        return sendSafeError(
-          res,
-          400,
-          'Enrolment rejected: Swimmer has not completed their 9-criteria assessment. Complete the assessment first or enter an authorised waiver reason (min 5 chars).',
-        );
-      }
-
-      const newStatus = assessment.status === 'scheduled' ? 'waived' : 'approved';
-      await db
-        .update(academyAssessments)
-        .set({
-          status: newStatus,
-          recommendedGroupId: groupId,
-          waiverReason: waiverReason?.trim() ?? '',
-          approvedByEmail: ctx.user.email,
-        })
-        .where(eq(academyAssessments.id, assessmentId));
-
-      const grpRows = await db.select().from(trainingGroups).where(eq(trainingGroups.id, groupId));
-      const grp = grpRows[0];
-
-      await db
-        .update(crmSwimmers)
-        .set({
-          currentGroupId: groupId,
-          enrolmentStatus: newStatus === 'waived' ? 'waived_placed' : 'placed',
-          assessedLevel: grp ? `Placed · ${grp.name}` : 'Placed',
-        })
-        .where(eq(crmSwimmers.id, assessment.swimmerId));
-
-      if (grp) {
-        await db
-          .update(trainingGroups)
-          .set({ enrolledCount: grp.enrolledCount + 1 })
-          .where(eq(trainingGroups.id, grp.id));
-      }
-
-      res.json({ ok: true, status: newStatus });
+      const assessment = (await db.select().from(academyAssessments).where(eq(academyAssessments.id, Number(req.params['id']) || 0)))[0];
+      const found = assessment ? await scopedSwimmer(ctx, assessment.swimmerId) : null;
+      if (!assessment || !found) return sendSafeError(res, 404, 'Assessment not found.');
+      const { groupId, waiverReason } = (req.body ?? {}) as { groupId?: number; waiverReason?: string };
+      const reason = typeof waiverReason === 'string' ? waiverReason.trim().slice(0, 500) : '';
+      const out = await placeSwimmer(req, ctx.user.email, { swimmerId: found.swimmer.id, accountId: found.account.id, groupId: Number(groupId), reason, waive: reason.length > 0 });
+      res.json({ ok: true, ...out });
     } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
       sendSafeError(res, 500, 'Failed to approve swimmer placement.', err);
     }
   });
@@ -1784,8 +1869,8 @@ async function startServer() {
         const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
         const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
         const accOverrides = overrides.filter((o) => o.accountId === acc.id);
-        const activeOverride = accOverrides.find((o) => o.status === 'approved');
-        const expiredOverride = accOverrides.find((o) => o.status === 'expired');
+        const activeOverride = accOverrides.find((o) => overrideAppliesTo(o, todayInNairobi().slice(0, 7)));
+        const expiredOverride = accOverrides.find((o) => o.status === 'expired' || (o.status === 'approved' && !overrideAppliesTo(o, todayInNairobi().slice(0, 7)) && o.effectiveTo < todayInNairobi()));
 
         const flags: string[] = [];
         if (acc.subscriptionPaused) flags.push('Paused subscription');
@@ -1856,7 +1941,7 @@ async function startServer() {
           const accSwimmers = swimmers.filter((s) => s.accountId === acc.id);
           const prog = programmes.find((p) => p.id === acc.preferredProgrammeId) ?? programmes[0];
           const baseKes = tuitionBaseKes(acc, prog, packages, accSwimmers.length);
-          const activeOverride = overrides.find((o) => o.accountId === acc.id && o.status === 'approved');
+          const activeOverride = overrides.find((o) => o.accountId === acc.id && overrideAppliesTo(o, billingMonth));
           const discountKes = activeOverride ? Math.round((baseKes * activeOverride.discountPercent) / 100) : 0;
           const amountKes = Math.max(0, baseKes - discountKes);
 
@@ -2274,45 +2359,47 @@ async function startServer() {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:comms');
       if (!ctx) return;
-      const { branchId, targetScope, targetLabel, channel, templateName, subject, message } =
-        req.body as {
-          branchId: number | null;
-          targetScope: string;
-          targetLabel: string;
-          channel: string;
-          templateName: string;
-          subject: string;
-          message: string;
-        };
+      const b = (req.body ?? {}) as Record<string, unknown>;
+      const text = (k: string, max: number) => (typeof b[k] === 'string' ? (b[k] as string).trim().slice(0, max) : '');
+      const targetScope = text('targetScope', 20);
+      if (!['all', 'branch', 'programme', 'group', 'account'].includes(targetScope)) return sendSafeError(res, 400, 'Choose who this is for.');
+      const subject = text('subject', 160);
+      const message = text('message', 4000);
+      if (!subject || !message) return sendSafeError(res, 400, 'Write a subject and a message.');
+      const requested = b['branchId'] === null || b['branchId'] === undefined || b['branchId'] === 0 ? null : Number(b['branchId']);
+      if (ctx.scopeBranchId !== null && requested !== ctx.scopeBranchId) return sendSafeError(res, 403, 'You can only send notices to your own branch.');
+      if (targetScope === 'branch' && requested === null) return sendSafeError(res, 400, 'Choose the branch.');
 
-      if (ctx.scopeBranchId !== null && branchId !== ctx.scopeBranchId) {
-        return sendSafeError(res, 403, 'You can only send broadcasts to your own branch.');
+      const [accounts, swimmers, programmes, groups, branches] = await Promise.all([
+        db.select().from(crmAccounts), db.select().from(crmSwimmers), db.select().from(academyProgrammes), db.select().from(trainingGroups), db.select().from(coreBranches),
+      ]);
+      const targetId = Number(b['targetId']) || null;
+      let targetLabel = requested === null ? 'All families' : branches.find((x) => x.id === requested)?.name ?? '';
+      if (targetScope === 'programme') {
+        targetLabel = text('targetLabel', 160);
+        if (!programmes.some((p) => p.name === targetLabel)) return sendSafeError(res, 400, 'Choose the squad.');
+      } else if (targetScope === 'group') {
+        const g = groups.find((x) => x.id === targetId && branchAllowed(ctx, x.branchId));
+        if (!g) return sendSafeError(res, 400, 'Choose the training group.');
+        targetLabel = g.name;
+      } else if (targetScope === 'account') {
+        const a = accounts.find((x) => x.id === targetId && branchAllowed(ctx, x.branchId));
+        if (!a) return sendSafeError(res, 400, 'Choose the family.');
+        targetLabel = `${a.guardianName} (${a.accountCode})`;
       }
-      const effectiveBranchId = ctx.scopeBranchId ?? branchId;
-      const accounts = (await db.select().from(crmAccounts)).filter(
-        (a) => effectiveBranchId === null || a.branchId === effectiveBranchId,
-      );
-      const recipientCount =
-        targetScope === 'account' ? 1 : Math.max(4, accounts.length * 6);
-
-      const created = await db
-        .insert(commsBroadcasts)
-        .values({
-          branchId: effectiveBranchId,
-          targetScope,
-          targetLabel,
-          channel,
-          templateName,
-          subject,
-          message,
-          recipientCount,
-          sentByEmail: ctx.user.email,
-        })
-        .returning();
-
-      res.json({ broadcast: created[0] });
+      const target = { branchId: requested, targetScope, targetLabel, targetId: targetScope === 'group' || targetScope === 'account' ? targetId : null };
+      const recipientCount = accounts.filter((a) => a.onboardingStatus !== 'closed' && broadcastReaches(target, {
+        accountId: a.id, branchId: a.branchId,
+        programmeName: programmes.find((p) => p.id === a.preferredProgrammeId)?.name ?? '',
+        groupIds: swimmers.filter((x) => x.accountId === a.id && x.currentGroupId !== null).map((x) => x.currentGroupId!),
+      })).length;
+      const created = (await db.insert(commsBroadcasts).values({
+        ...target, channel: 'portal', templateName: text('templateName', 120), subject, message, recipientCount, sentByEmail: ctx.user.email,
+      }).returning())[0]!;
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'NOTICE_PUBLISHED', 'comms_broadcasts', created.id, `"${subject}" to ${targetLabel} (${recipientCount} families)`));
+      res.json({ broadcast: created });
     } catch (err) {
-      sendSafeError(res, 500, 'Failed to send broadcast.', err);
+      sendSafeError(res, 500, 'Failed to publish the notice.', err);
     }
   });
 
@@ -2594,6 +2681,43 @@ async function startServer() {
     return { account, swimmers, required };
   }
 
+  /**
+   * What each form can start with. `ownAnswers` returns earlier health answers too, so it is only
+   * ever true for the family itself; staff get contact details and the squad, never health data.
+   */
+  async function formPrefills(data: NonNullable<Awaited<ReturnType<typeof loadFormsContext>>>, ownAnswers: boolean) {
+    const signed = await db.select({ formType: crmSignedForms.formType, swimmerId: crmSignedForms.swimmerId, data: crmSignedForms.formDataJson, signedAt: crmSignedForms.signedAt })
+      .from(crmSignedForms).where(and(eq(crmSignedForms.accountId, data.account.id), eq(crmSignedForms.status, 'signed'))).orderBy(desc(crmSignedForms.id));
+    const programmeName = await programmeNameFor(data.account);
+    const kidIds = data.swimmers.map((x) => x.id);
+    const records = ownAnswers && kidIds.length ? await db.select().from(crmSwimmerMedicalInfo).where(inArray(crmSwimmerMedicalInfo.swimmerId, kidIds)) : [];
+    return data.required.map((r) => {
+      const sw = data.swimmers.find((x) => x.id === r.swimmerId);
+      const age = sw ? ageOn(sw.dob) : null;
+      const last = signed.find((f) => f.formType === r.formType && f.swimmerId === r.swimmerId);
+      const mine = last?.data ?? null;
+      const rec = records.find((x) => x.swimmerId === r.swimmerId);
+      // Signing the form also writes the record, so only a record changed AFTER the last signature is news.
+      const newer = rec && (!last || rec.updatedAt.getTime() - last.signedAt.getTime() > 5_000) ? rec : null;
+      return {
+        ...r,
+        prefill: buildPrefill(r.formType, {
+          account: data.account,
+          programmeName,
+          registration: signed.find((f) => f.formType === 'registration')?.data ?? null,
+          siblingMedical: signed.find((f) => f.formType === 'medical' && f.swimmerId !== r.swimmerId)?.data ?? null,
+          previous: ownAnswers || r.formType !== 'medical' ? mine : null,
+          isAdult: age !== null && age >= 18,
+          reported: newer,
+        }),
+      };
+    });
+  }
+  async function programmeNameFor(account: { preferredProgrammeId: number | null }): Promise<string> {
+    if (account.preferredProgrammeId === null) return '';
+    return (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, account.preferredProgrammeId)))[0]?.name ?? '';
+  }
+
   function missingFormLabels(ctxForms: NonNullable<Awaited<ReturnType<typeof loadFormsContext>>>): string[] {
     return ctxForms.required
       .filter((r) => !r.signed)
@@ -2661,6 +2785,11 @@ async function startServer() {
         const v = raw[f.key];
         if (v !== undefined && v !== null) clean[f.key] = String(v).trim().slice(0, 2000);
       }
+    }
+    // The squad on the agreement is the one the family chose, not whatever was typed.
+    if (template.type === 'consent_agreement') {
+      const chosen = await programmeNameFor(account);
+      if (chosen) clean['programme'] = chosen;
     }
     clean['__ack'] = Array.isArray(raw['__ack']) ? (raw['__ack'] as unknown[]).map((x) => x === true) : [];
     const problems = validateFormData(template, clean);
@@ -2730,11 +2859,23 @@ async function startServer() {
         })
         .returning();
 
+      // Contacts corrected on the registration form become the contacts staff see.
+      if (template.type === 'registration') {
+        const v = (k: string) => String(clean[k] ?? '');
+        await tx.update(crmAccounts).set({
+          guardianRelationship: v('relationship'), emergencyContactName: v('ecName'), emergencyContactPhone: v('ecPhone'), emergencyContactRelationship: v('ecRelationship'),
+        }).where(eq(crmAccounts.id, account.id));
+      }
+
       // Keep the restricted medical record in step with the signed medical form.
       if (template.type === 'medical' && swimmer) {
-        const yesLabels = template.sections[0]!.fields
-          .filter((f) => f.type === 'yesno' && clean[f.key] === 'Yes')
-          .map((f) => f.label);
+        // Everything ticked "Yes", from medical history AND swimming-related health, plus the written details.
+        const yesLabels = [
+          ...template.sections.flatMap((sec) => sec.fields)
+            .filter((f) => f.type === 'yesno' && /^(mh|sw)/.test(f.key) && clean[f.key] === 'Yes')
+            .map((f) => f.label),
+          ...[clean['mhDetails'], clean['swDetails'], clean['currentRestrictionDetails']].filter(Boolean).map(String),
+        ];
         const allergies =
           clean['hasAllergies'] === 'Yes'
             ? [clean['allergyFood'], clean['allergyMedication'], clean['allergyOther']].filter(Boolean).join('; ') || 'Reported (see signed form)'
@@ -2746,6 +2887,7 @@ async function startServer() {
           doctorName: '',
           doctorPhone: '',
           notes: String(clean['emInstructions'] ?? ''),
+          updatedByEmail: input.capture.email,
           updatedAt: new Date(),
         };
         const existing = await tx.select().from(crmSwimmerMedicalInfo).where(eq(crmSwimmerMedicalInfo.swimmerId, swimmer.id));
@@ -2769,6 +2911,26 @@ async function startServer() {
     return { form: saved };
   }
 
+  /** One signature can cover the consent agreement of several children. Health forms are always one per swimmer. */
+  async function signForms(input: SignFormInput, alsoRaw: unknown): Promise<{ error: { status: number; message: string } } | { formIds: number[]; contentHash: string }> {
+    const also = Array.isArray(alsoRaw) ? [...new Set(alsoRaw.map(Number))].filter((x) => x !== Number(input.swimmerId)) : [];
+    if (also.length > 0) {
+      if (input.formType !== 'consent_agreement') return { error: { status: 400, message: 'Only the consent agreement can be signed for several swimmers at once.' } };
+      const kids = await db.select().from(crmSwimmers).where(eq(crmSwimmers.accountId, input.account.id));
+      const ok = also.every((id) => { const k = kids.find((x) => x.id === id); const a = k ? ageOn(k.dob) : null; return a !== null && a < 18; });
+      if (!ok || input.signerRole === 'adult_swimmer') return { error: { status: 400, message: 'One signature can only cover swimmers under 18 on your own account.' } };
+    }
+    const formIds: number[] = [];
+    let contentHash = '';
+    for (const swimmerId of [input.swimmerId, ...also]) {
+      const out = await signForm({ ...input, swimmerId });
+      if ('error' in out) return out;
+      formIds.push(out.form.id);
+      contentHash ||= out.form.contentHash;
+    }
+    return { formIds, contentHash };
+  }
+
   async function ownAccount(uid: string) {
     const ctx = await getUserContext(uid);
     if (!ctx) return null;
@@ -2785,7 +2947,7 @@ async function startServer() {
       res.json({
         account: { id: data!.account.id, accountCode: data!.account.accountCode, guardianName: data!.account.guardianName, guardianPhone: data!.account.guardianPhone, guardianEmail: data!.account.guardianEmail, emergencyContactName: data!.account.emergencyContactName, emergencyContactPhone: data!.account.emergencyContactPhone, onboardingStatus: data!.account.onboardingStatus },
         swimmers: data!.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
-        required: data!.required,
+        required: await formPrefills(data!, true),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load your documents.', err);
@@ -2797,7 +2959,7 @@ async function startServer() {
       const own = await ownAccount(req.user!.uid);
       if (!own) return sendSafeError(res, 404, 'No parent account linked.');
       const b = req.body as Record<string, unknown>;
-      const result = await signForm({
+      const result = await signForms({
         account: own.account,
         formType: b['formType'],
         swimmerId: b['swimmerId'] ?? null,
@@ -2807,9 +2969,9 @@ async function startServer() {
         signatureImage: b['signatureImage'],
         signatureInputType: b['signatureInputType'],
         capture: { method: 'self', uid: req.user!.uid, email: own.ctx.user.email, presenceConfirmed: true },
-      });
+      }, b['alsoSwimmerIds']);
       if ('error' in result) return sendSafeError(res, result.error.status, result.error.message);
-      res.json({ ok: true, formId: result.form.id, contentHash: result.form.contentHash });
+      res.json({ ok: true, formId: result.formIds[0], formIds: result.formIds, contentHash: result.contentHash });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to save the signed form.', err);
     }
@@ -2838,7 +3000,7 @@ async function startServer() {
       res.json({
         account: data.account,
         swimmers: data.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
-        required: data.required,
+        required: await formPrefills(data, false),
         missing: missingFormLabels(data),
         canViewMedical: roleHasCapability(ctx.active.role, 'admin:medical_view'),
       });
@@ -2921,6 +3083,13 @@ async function startServer() {
         (await db.insert(users).values({ uid: `pending:${guardianEmail}`, email: guardianEmail, displayName: guardianName }).returning())[0]!;
       const programmeId = Number(b['preferredProgrammeId']) || null;
       const packageId = Number(b['preferredPackageId']) || null;
+      const [progRow, pkgRow] = await Promise.all([
+        programmeId ? db.select().from(academyProgrammes).where(eq(academyProgrammes.id, programmeId)).then((r) => r[0]) : undefined,
+        packageId ? db.select().from(academyPackages).where(eq(academyPackages.id, packageId)).then((r) => r[0]) : undefined,
+      ]);
+      if (programmeId && progRow?.branchId !== branchId) return sendSafeError(res, 400, 'Choose a squad at that branch.');
+      if (packageId && (!pkgRow || pkgRow.programmeId !== programmeId)) return sendSafeError(res, 400, 'Choose a package for that squad.');
+      const guardianRelationship = RELATIONSHIPS.includes(String(b['guardianRelationship'])) ? String(b['guardianRelationship']) : '';
       const inserted = await db
         .insert(crmAccounts)
         .values({
@@ -2933,6 +3102,7 @@ async function startServer() {
           whatsappNumber: String(b['whatsappNumber'] ?? guardianPhone).trim() || guardianPhone,
           emergencyContactName: '',
           emergencyContactPhone: '',
+          guardianRelationship,
           onboardingStatus: 'draft',
           preferredProgrammeId: programmeId,
           preferredPackageId: packageId,
@@ -2994,7 +3164,7 @@ async function startServer() {
       const b = req.body as Record<string, unknown>;
       const found = await assistedAccount(req, res, Number(b['accountId']));
       if (!found) return;
-      const result = await signForm({
+      const result = await signForms({
         account: found.account,
         formType: b['formType'],
         swimmerId: b['swimmerId'] ?? null,
@@ -3004,9 +3174,9 @@ async function startServer() {
         signatureImage: b['signatureImage'],
         signatureInputType: b['signatureInputType'],
         capture: { method: 'assisted', uid: req.user!.uid, email: found.ctx.user.email, presenceConfirmed: b['presenceConfirmed'] === true },
-      });
+      }, b['alsoSwimmerIds']);
       if ('error' in result) return sendSafeError(res, result.error.status, result.error.message);
-      res.json({ ok: true, formId: result.form.id, contentHash: result.form.contentHash });
+      res.json({ ok: true, formId: result.formIds[0], formIds: result.formIds, contentHash: result.contentHash });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to save the signed form.', err);
     }
@@ -3057,8 +3227,6 @@ async function startServer() {
   });
 
   // ==================== OPERATIONS: PAYMENT CHANNEL, SLOTS, ATTENDANCE LOG, CALENDAR ====================
-  const ALLOW_SINGLE_ADMIN_APPROVAL = process.env['ALLOW_SINGLE_ADMIN_APPROVAL'] === 'true';
-
   // Staff access for coach AND admin accounts. Admin roles must have passed MFA; coaches are
   // confined to the venue on their membership.
   async function requireStaffScope(req: AuthRequest, res: Response, capability: string) {
@@ -3114,6 +3282,7 @@ async function startServer() {
           ? {
               channelType: channel.channelType,
               shortcode: channel.shortcode,
+              accountNumber: channel.accountNumber,
               displayName: channel.displayName,
               instructions: channel.instructions,
             }
@@ -3149,7 +3318,7 @@ async function startServer() {
     try {
       const ctx = await requirePrivilegedStaff(req, res, 'finance:payment_settings');
       if (!ctx) return;
-      const body = req.body as { branchId?: number | null; channelType?: unknown; shortcode?: unknown; displayName?: unknown; instructions?: unknown };
+      const body = req.body as { branchId?: number | null; channelType?: unknown; shortcode?: unknown; accountNumber?: unknown; displayName?: unknown; instructions?: unknown };
       const v = validatePaymentChannel(body);
       if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
       const branchId = body.branchId === null || body.branchId === undefined || body.branchId === 0 ? null : Number(body.branchId);
@@ -3173,6 +3342,7 @@ async function startServer() {
           branchId,
           channelType: v.value.channelType,
           shortcode: v.value.shortcode,
+          accountNumber: v.value.accountNumber,
           displayName: v.value.displayName,
           instructions: v.value.instructions,
           status: 'pending',

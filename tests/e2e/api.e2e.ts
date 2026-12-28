@@ -632,6 +632,205 @@ async function main() {
     assert.equal((await call(null, 'GET', '/sitemap.xml', undefined, STAFF_HOST)).status, 404);
   });
 
+  // ------------------------------------------------------------------ onboarding pipeline, admin -> client
+  const mom = { uid: 'newmom', email: 'newmom@test.local' };
+  const overview = async (who: Who = mom) => (await call(who, 'GET', '/api/parent/overview', undefined, CLIENT_HOST)).json;
+  const catalog = (await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json;
+  const rProg = catalog.programmes.find((p: any) => p.branchId === rongai && p.name.startsWith('Development'));
+  const rPkg = catalog.packages.find((p: any) => p.programmeId === rProg.id);
+  const kid = (firstName: string, over = {}) => ({ firstName, lastName: 'Wanjiru', dob: '2015-05-05', gender: 'Female', hasHealthInfo: false, ...over });
+  const signup = (over = {}) => ({
+    guardianName: 'Mary Wanjiru', guardianRelationship: 'Mother', guardianPhone: '0712 345 678', guardianEmail: mom.email, whatsappNumber: '',
+    emergencyContactName: 'John Wanjiru', emergencyContactPhone: '0722 000 111', emergencyContactRelationship: 'Father',
+    branchId: rongai, preferredProgrammeId: rProg.id, preferredPackageId: rPkg.id, preferredTrainingDays: ['Monday'],
+    safeguardingAccepted: true, dataPrivacyAccepted: true, photoMediaOptIn: false,
+    swimmers: [kid('Njeri', { hasHealthInfo: true, conditions: 'Asthma' }), kid('Kamau')], ...over,
+  });
+  const PNG = 'data:image/png;base64,' + 'A'.repeat(2000);
+  const signAll = async (who: Who) => {
+    const { json } = await call(who, 'GET', '/api/parent/forms', undefined, CLIENT_HOST);
+    const { FORM_TEMPLATES } = await import('../../src/shared/formTemplates.ts');
+    for (const r of json.required.filter((x: any) => !x.signed)) {
+      const tpl = (FORM_TEMPLATES as any)[r.formType];
+      const data: any = { ...r.prefill, __ack: tpl.declarations.map(() => true) };
+      for (const f of tpl.sections.flatMap((x: any) => x.fields)) if (f.type === 'yesno' && f.required && !data[f.key]) data[f.key] = 'No';
+      const again = (await call(who, 'GET', '/api/parent/forms', undefined, CLIENT_HOST)).json.required.find((x: any) => x.formType === r.formType && x.swimmerId === r.swimmerId);
+      if (again.signed) continue;
+      const also = r.formType === 'consent_agreement' ? json.required.filter((x: any) => x.formType === r.formType && !x.signed && x.swimmerId !== r.swimmerId).map((x: any) => x.swimmerId) : undefined;
+      const out = await call(who, 'POST', '/api/parent/forms/sign', { formType: r.formType, swimmerId: r.swimmerId, data, signerName: 'Mary Wanjiru', signerRole: 'parent', signatureImage: PNG, signatureInputType: 'touch', alsoSwimmerIds: also }, CLIENT_HOST);
+      assert.equal(out.status, 200, `${r.formType}: ${out.text}`);
+    }
+  };
+  let momAcc = 0;
+  let kids: any[] = [];
+  const rGroup = (await db.query('select id, enrolled_count, capacity from training_groups where branch_id=$1 and enrolled_count < capacity order by id limit 1', [rongai])).rows[0];
+  const kGroup = (await db.query('select id from training_groups where branch_id=$1 order by id limit 1', [karen])).rows[0];
+
+  await t('sign-up: no OTP needed; bad details are refused with a clear message', async () => {
+    await call(mom, 'POST', '/api/auth/bootstrap', {}, CLIENT_HOST);
+    for (const bad of [{ guardianRelationship: '' }, { guardianPhone: 'abc' }, { emergencyContactPhone: '' }, { dataPrivacyAccepted: false }, { preferredProgrammeId: progKaren }, { preferredPackageId: 999999 }, { swimmers: [] }, { swimmers: [kid('X', { hasHealthInfo: undefined })] }, { swimmers: [kid('X', { dob: '2050-01-01' })] }]) {
+      assert.equal((await call(mom, 'POST', '/api/parent/onboarding', signup(bad), CLIENT_HOST)).status, 400, JSON.stringify(bad));
+    }
+    const ok = await call(mom, 'POST', '/api/parent/onboarding', signup(), CLIENT_HOST);
+    assert.equal(ok.status, 200, ok.text);
+    momAcc = ok.json.accountId;
+    const o = await overview();
+    kids = o.swimmers;
+    assert.equal(o.stage, 'submitted');
+    assert.equal(o.documents.total, 5);
+    assert.equal(kids.length, 2);
+    assert.equal(o.swimmerMedical.find((m: any) => m.swimmerId === kids.find((k) => k.firstName === 'Njeri').id).conditions, 'Asthma');
+    assert.deepEqual(o.account.preferredTrainingDays, ['Monday']);
+  });
+  await t('approval inbox says what is missing before the button is pressed; approve is refused until signed', async () => {
+    const a = (await call(owner1, 'GET', '/api/admin/inbox')).json.accounts.find((x: any) => x.id === momAcc);
+    assert.equal(a.missingDocuments.length, 5);
+    assert.equal(a.conflict, null);
+    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 409);
+  });
+  await t('forms arrive filled in: squad, relationship and contacts; one signature covers siblings\' consent', async () => {
+    const f = (await call(mom, 'GET', '/api/parent/forms', undefined, CLIENT_HOST)).json.required;
+    const consent = f.find((x: any) => x.formType === 'consent_agreement');
+    assert.deepEqual(consent.prefill, { programme: rProg.name, signerRelationship: 'Mother' });
+    assert.equal(f.find((x: any) => x.formType === 'registration').prefill.ecRelationship, 'Father');
+    const njeri = f.find((x: any) => x.formType === 'medical' && x.swimmerId === kids.find((k) => k.firstName === 'Njeri').id);
+    assert.ok(njeri.prefill.mhOther === 'Yes' && njeri.prefill.mhDetails === 'Asthma', 'what was reported at sign-up is carried into the medical form');
+    const other = p1.ids[0];
+    const bad = await call(mom, 'POST', '/api/parent/forms/sign', { formType: 'consent_agreement', swimmerId: kids[0].id, data: { ...consent.prefill, __ack: [true, true, true] }, signerName: 'Mary Wanjiru', signerRole: 'parent', signatureImage: PNG, alsoSwimmerIds: [other] }, CLIENT_HOST);
+    assert.equal(bad.status, 400, 'cannot sign for another family\'s child');
+    const tampered = await call(mom, 'POST', '/api/parent/forms/sign', { formType: 'consent_agreement', swimmerId: kids[0].id, data: { programme: 'Free lessons', signerRelationship: 'Mother', __ack: [true, true, true] }, signerName: 'Mary Wanjiru', signerRole: 'parent', signatureImage: PNG, alsoSwimmerIds: [kids[1].id] }, CLIENT_HOST);
+    assert.equal(tampered.status, 200, tampered.text);
+    assert.equal(tampered.json.formIds.length, 2);
+    const rows = (await db.query("select form_data_json->>'programme' p from crm_signed_forms where account_id=$1 and form_type='consent_agreement'", [momAcc])).rows;
+    assert.ok(rows.length === 2 && rows.every((r) => r.p === rProg.name), 'squad on the form is the chosen one');
+    await signAll(mom);
+    const after = await overview();
+    assert.deepEqual(after.documents, { signed: 5, total: 5 });
+    assert.match(after.swimmerMedical.find((m: any) => m.swimmerId === njeri.swimmerId).conditions, /Asthma/, 'signing the form does not erase it');
+  });
+  await t('staff never receive a family\'s health answers through form prefills', async () => {
+    const f = (await call(owner1, 'GET', `/api/admin/forms/${momAcc}`)).json.required.find((x: any) => x.formType === 'medical');
+    assert.ok(f.signed && !Object.keys(f.prefill).some((k) => /^(mh|sw|allergy|med|has|on)/.test(k)), JSON.stringify(f.prefill));
+  });
+  await t('waiving before approval is refused; approve is one tap; the client dashboard follows each step', async () => {
+    const place = (id: number, groupId: number, who: Who = owner1) => call(who, 'POST', `/api/admin/swimmers/${id}/place`, { groupId, waive: true, reason: 'Known swimmer' });
+    assert.equal((await place(kids[0].id, rGroup.id)).status, 409);
+    const ok = await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' });
+    assert.equal(ok.status, 200, ok.text);
+    assert.equal((await overview()).stage, 'approved');
+    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 409, 'cannot decide twice');
+
+    assert.equal((await place(kids[0].id, kGroup.id)).status, 400, 'group must be at the family branch');
+    assert.equal((await place(kids[0].id, rGroup.id, adminK)).status, 403, 'branch admins cannot place');
+    assert.equal((await call(owner1, 'POST', `/api/admin/swimmers/${kids[0].id}/place`, { groupId: rGroup.id })).status, 400, 'needs an explicit waiver');
+    assert.equal((await place(kids[0].id, rGroup.id)).status, 200);
+    let o = await overview();
+    const first = o.swimmers.find((x: any) => x.id === kids[0].id);
+    assert.equal(first.enrolmentStatus, 'waived_placed');
+    assert.equal(first.currentGroupId, rGroup.id);
+    assert.equal(o.stage, 'assessment', 'one of two placed');
+    assert.equal((await place(kids[0].id, rGroup.id)).status, 409, 'not twice');
+
+    // second child goes through a real booking, moved once, assessed by the coach, then placed
+    const book = (at: string) => call(owner1, 'POST', '/api/admin/assessments/schedule', { swimmerId: kids[1].id, coachName: 'Coach Victor', scheduledFor: at });
+    assert.equal((await book('soon')).status, 400);
+    assert.equal((await book('2027-01-05T10:00')).status, 200);
+    const b2 = await book('2027-01-06T10:00');
+    assert.equal(b2.json.assessment.branchId, rongai, 'booked at the family branch');
+    o = await overview();
+    const mine = o.swimmerAssessments.filter((a: any) => a.swimmerId === kids[1].id);
+    assert.ok(mine.length === 1 && mine[0].scheduledFor === '2027-01-06 10:00', 'rebooking moves the booking');
+    const done = await call(coachR, 'POST', '/api/coach/assessments', { assessmentId: b2.json.assessment.id, waterConfidence: 4, buoyancy: 4, breathing: 4, bodyPosition: 4, propulsion: 4, strokeAbility: 4, endurance: 4, safety: 4, observations: 'Good', recommendedGroupId: rGroup.id });
+    assert.equal(done.status, 200, done.text);
+    const viaOld = await call(owner1, 'POST', `/api/admin/assessments/${b2.json.assessment.id}/approve-placement`, { groupId: rGroup.id });
+    assert.equal(viaOld.status, 200, viaOld.text);
+    assert.equal((await overview()).stage, 'placed');
+    const g = (await db.query('select enrolled_count from training_groups where id=$1', [rGroup.id])).rows[0].enrolled_count;
+    assert.equal(g, rGroup.enrolled_count + 2);
+    assert.equal((await db.query("select count(*)::int c from ops_audit_logs where action in ('ASSESSMENT_WAIVED','PLACEMENT_APPROVED')")).rows[0].c, 2);
+  });
+  await t('two admins placing the same swimmer at once place them once', async () => {
+    const extra = await call(mom, 'POST', '/api/parent/swimmers', kid('Wairimu'), CLIENT_HOST);
+    assert.equal(extra.status, 201, extra.text);
+    assert.equal((await call(mom, 'POST', '/api/parent/swimmers', kid('Wairimu'), CLIENT_HOST)).status, 409);
+    const id = extra.json.swimmerId;
+    const place = (who: Who) => call(who, 'POST', `/api/admin/swimmers/${id}/place`, { groupId: rGroup.id, waive: true, reason: 'Sibling of placed swimmers' });
+    assert.equal((await place(owner1)).status, 409, 'new swimmer still needs their documents');
+    await signAll(mom);
+    const res = await Promise.all([place(owner1), place(owner2)]);
+    assert.deepEqual(res.map((r) => r.status).sort(), [200, 409]);
+  });
+  await t('health information: parent and staff can update it, each sees the other\'s change, audited without content', async () => {
+    const id = kids[0].id;
+    const upd = { allergies: 'Penicillin', conditions: 'Asthma', medications: 'Inhaler', notes: 'Inhaler in blue bag' };
+    assert.equal((await call(p1.who, 'PUT', `/api/parent/swimmers/${id}/medical`, upd, CLIENT_HOST)).status, 404, 'not another family');
+    assert.equal((await call(mom, 'PUT', `/api/parent/swimmers/${id}/medical`, { ...upd, allergies: '' }, CLIENT_HOST)).status, 400);
+    assert.equal((await call(mom, 'PUT', `/api/parent/swimmers/${id}/medical`, upd, CLIENT_HOST)).status, 200);
+    assert.equal((await call(owner1, 'GET', `/api/admin/swimmers/${id}/medical`)).json.medical.allergies, 'Penicillin');
+    assert.equal((await call(adminK, 'PUT', `/api/admin/swimmers/${id}/medical`, upd)).status, 404, 'other venue');
+    assert.equal((await call(coachR, 'PUT', `/api/admin/swimmers/${id}/medical`, upd)).status, 403);
+    assert.equal((await call(owner1, 'PUT', `/api/admin/swimmers/${id}/medical`, { ...upd, medications: 'None' })).status, 200);
+    assert.equal((await overview()).swimmerMedical.find((m: any) => m.swimmerId === id).medications, 'None');
+    const form = (await call(mom, 'GET', '/api/parent/forms', undefined, CLIENT_HOST)).json.required.find((x: any) => x.formType === 'medical' && x.swimmerId === id);
+    assert.ok(form.prefill.hasAllergies !== 'Yes' || form.prefill.allergyOther === 'Penicillin');
+    const logs = (await db.query("select details from ops_audit_logs where action in ('PARENT_MEDICAL_UPDATED','STAFF_MEDICAL_UPDATED')")).rows;
+    assert.ok(logs.length === 2 && logs.every((l) => !/penicillin|asthma/i.test(l.details)));
+  });
+  await t('asking for more info reaches the parent, who can correct and resubmit the same swimmers', async () => {
+    const dad = { uid: 'newdad', email: 'newdad@test.local' };
+    await call(dad, 'POST', '/api/auth/bootstrap', {}, CLIENT_HOST);
+    const s1 = await call(dad, 'POST', '/api/parent/onboarding', signup({ guardianEmail: dad.email, swimmers: [kid('Otieno')] }), CLIENT_HOST);
+    assert.equal(s1.status, 200, s1.text);
+    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${s1.json.accountId}/decide`, { decision: 'request_info' })).status, 400, 'parent must be told why');
+    await call(owner1, 'POST', `/api/admin/inbox/${s1.json.accountId}/decide`, { decision: 'request_info', reason: 'Please confirm asthma details' });
+    let o = await overview(dad);
+    assert.equal(o.stage, 'info_requested');
+    assert.equal(o.account.statusReason, 'Please confirm asthma details');
+    await call(dad, 'POST', '/api/parent/onboarding', signup({ guardianEmail: dad.email, photoMediaOptIn: true, swimmers: [kid('Otieno', { hasHealthInfo: true, conditions: 'Mild asthma' })] }), CLIENT_HOST);
+    o = await overview(dad);
+    assert.equal(o.stage, 'submitted');
+    assert.equal(o.swimmers.length, 1);
+    assert.equal(o.swimmerMedical[0].conditions, 'Mild asthma', 'corrected health details are kept');
+    assert.equal(o.consents.photoMediaOptIn, true, 'latest consent wins');
+  });
+  await t('notices reach exactly the chosen families; draft invoices and discount reasons stay internal', async () => {
+    const send = (b: object) => call(owner1, 'POST', '/api/admin/comms/broadcast', { subject: 'Hi', message: 'Pool closed', branchId: null, ...b });
+    assert.equal((await send({ targetScope: 'account', targetId: momAcc })).json.broadcast.recipientCount, 1);
+    assert.equal((await send({ targetScope: 'group' })).status, 400);
+    assert.equal((await call(adminK, 'POST', '/api/admin/comms/broadcast', { subject: 'x', message: 'y', targetScope: 'all', branchId: rongai })).status, 403);
+    assert.equal((await overview()).notices.filter((n: any) => n.message === 'Pool closed').length, 1);
+    assert.equal((await overview(p1.who)).notices.filter((n: any) => n.message === 'Pool closed').length, 0);
+    await db.query("insert into billing_invoices(account_id,branch_id,invoice_number,billing_month,category,description,amount_kes,paid_kes,status,due_date) values ($1,$2,'INV-DRAFT-X','2026-12','tuition','d',100,0,'draft','2026-12-10')", [momAcc, rongai]);
+    await db.query("insert into billing_price_overrides(account_id,discount_percent,reason,effective_from,effective_to,status,proposed_by_uid,proposed_by_email) values ($1,10,'private hardship','2020-01-01','2099-01-01','approved','x','x')", [momAcc]);
+    const o = await overview();
+    assert.ok(!o.invoices.some((i: any) => i.invoiceNumber === 'INV-DRAFT-X'));
+    assert.equal(o.discount.percent, 10);
+    assert.ok(!JSON.stringify(o).includes('private hardship'));
+  });
+  await t('attendance marked by staff shows on the parent dashboard', async () => {
+    const o = await overview(p1.who);
+    assert.ok(o.attendance.length > 0 && o.attendance.every((a: any) => p1.ids.includes(a.swimmerId)));
+  });
+  await t('nobody approves an account they own or helped to sign up', async () => {
+    await db.query('update crm_accounts set onboarding_status=$2, assisted_by_email=$3 where id=$1', [momAcc, 'pending_approval', owner1.email]);
+    const a = (await call(owner1, 'GET', '/api/admin/inbox')).json.accounts.find((x: any) => x.id === momAcc);
+    assert.match(a.conflict, /another admin/);
+    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 403);
+    assert.equal((await call(owner2, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 200);
+  });
+  await t('native app origin: only the listed origin, only client APIs', async () => {
+    const req = (origin: string, path: string) => new Promise<http.IncomingMessage>((ok, no) => {
+      const q = http.request({ host: 'localhost', port: 3999, method: 'OPTIONS', path, headers: { Host: CLIENT_HOST, Origin: origin } }, (r) => { r.resume(); ok(r); });
+      q.on('error', no); q.end();
+    });
+    const good = await req('capacitor://localhost', '/api/parent/overview');
+    assert.equal(good.statusCode, 204);
+    assert.equal(good.headers['access-control-allow-origin'], 'capacitor://localhost');
+    assert.equal(good.headers['access-control-allow-credentials'], undefined);
+    assert.equal((await req('https://evil.test', '/api/parent/overview')).headers['access-control-allow-origin'], undefined);
+    assert.equal((await req('capacitor://localhost', '/api/admin/inbox')).headers['access-control-allow-origin'], undefined);
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   await db.end();
   process.exit(failed ? 1 : 0);

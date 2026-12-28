@@ -33,3 +33,36 @@
     display: none !important;
   }
 }
+
+/* Phones and tablets: no zoom-on-focus (iOS zooms any field under 16px), no sideways scroll, clear of the notch. */
+@media (max-width: 1023px) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  main select {
+    font-size: 16px !important;
+    min-height: 2.75rem;
+  }
+  html,
+  body {
+    overflow-x: clip;
+    -webkit-text-size-adjust: 100%;
+  }
+  header.sticky {
+    padding-top: env(safe-area-inset-top);
+    height: auto;
+    min-height: calc(3.5rem + env(safe-area-inset-top));
+  }
+  main label {
+    min-width: 0;
+    max-width: 100%;
+  }
+  main select {
+    max-width: 100%;
+  }
+  button,
+  a,
+  label {
+    touch-action: manipulation;
+    -webkit-tap-highlight-color: transparent;
+  }
+}

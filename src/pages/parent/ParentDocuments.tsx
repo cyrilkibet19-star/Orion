@@ -1,9 +1,10 @@
+import { useLiveRefresh } from '../../lib/api';
 import React, { useCallback, useEffect, useState } from 'react';
 import { authFetch } from '../../lib/firebase';
 import { FORM_TEMPLATES } from '../../shared/formTemplates';
 import { FormSigner, type SignPayload } from '../../components/FormSigner';
 import { SignedFormView, type SignedFormRecord } from '../../components/SignedFormView';
-import { DocumentChecklist, type FormSwimmer, type RequiredForm } from '../../components/DocumentChecklist';
+import { DocumentChecklist, siblingsNeeding, type FormSwimmer, type RequiredForm } from '../../components/DocumentChecklist';
 
 interface Ctx {
   account: { id: number; accountCode: string; guardianName: string; guardianPhone: string; guardianEmail: string; emergencyContactName: string; emergencyContactPhone: string; onboardingStatus: string };
@@ -30,6 +31,7 @@ export default function ParentDocuments() {
     }
   }, []);
   useEffect(() => { void load(); }, [load]);
+  useLiveRefresh(() => { if (mode.kind === 'list') void load(); });
 
   useEffect(() => {
     if (mode.kind !== 'view') return;
@@ -55,21 +57,17 @@ export default function ParentDocuments() {
     const template = FORM_TEMPLATES[item.formType];
     const swimmer = ctx.swimmers.find((s) => s.id === item.swimmerId) ?? null;
     const a = ctx.account;
-    const initial: Record<string, unknown> =
-      item.formType === 'registration'
-        ? { fullLegalName: a.guardianName, mobile: a.guardianPhone, email: a.guardianEmail, ecName: a.emergencyContactName, ecPhone: a.emergencyContactPhone }
-        : item.formType === 'medical'
-          ? { emName: a.emergencyContactName, emPhone: a.emergencyContactPhone }
-          : {};
+    const siblings = siblingsNeeding(item, ctx.required, ctx.swimmers);
     const submit = async (p: SignPayload) => {
       const res = await authFetch('/api/parent/forms/sign', { method: 'POST', body: JSON.stringify(p) });
       const d = await res.json();
       if (!res.ok) return d.error ?? 'Could not save your signed form.';
       await load();
       setMode({ kind: 'list' });
+      window.scrollTo({ top: 0 });
       return null;
     };
-    return <FormSigner template={template} swimmer={swimmer} initial={initial} defaultSignerName={a.guardianName} onSubmit={submit} onCancel={() => setMode({ kind: 'list' })} />;
+    return <FormSigner template={template} key={`${item.formType}-${item.swimmerId}`} swimmer={swimmer} initial={item.prefill} siblings={siblings} defaultSignerName={a.guardianName} onSubmit={submit} onCancel={() => setMode({ kind: 'list' })} />;
   }
 
   const done = ctx.required.filter((r) => r.signed).length;
@@ -78,7 +76,7 @@ export default function ParentDocuments() {
       <div>
         <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Your documents</h1>
         <p className="text-sm text-slate-600">
-          Sign the registration form, plus a medical form and a consent agreement for each swimmer. Your application can be approved once all {ctx.required.length} are signed.
+          What you already told us is filled in. Check it, complete what is missing and sign. One signature can cover the consent agreement for all your children.
         </p>
         <div className="mt-3 h-2 overflow-hidden rounded-full bg-slate-200" aria-label={`${done} of ${ctx.required.length} signed`}>
           <div className="h-full rounded-full bg-[#0284C7] transition-all" style={{ width: `${(done / Math.max(1, ctx.required.length)) * 100}%` }} />
@@ -87,7 +85,7 @@ export default function ParentDocuments() {
       </div>
       {ctx.swimmers.length === 0 && (
         <p className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
-          Add your swimmers in Onboarding first. A medical form and consent agreement are needed for each swimmer.
+          Finish your sign-up first. A medical form and consent agreement are needed for each swimmer.
         </p>
       )}
       {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}

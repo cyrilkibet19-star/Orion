@@ -1,3 +1,4 @@
+import { apiUrl, useLiveRefresh } from '../../lib/api';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Calendar, MapPin, ShieldCheck } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
@@ -44,7 +45,7 @@ export default function ParentEvents() {
 
   const load = useCallback(async () => {
     const [cat, ov] = await Promise.all([
-      fetch('/api/public/catalog').then((r) => r.json()),
+      fetch(apiUrl('/api/public/catalog')).then((r) => r.json()),
       authFetch('/api/parent/overview').then((r) => r.json()),
     ]);
     setEvents(cat.events ?? []);
@@ -55,6 +56,7 @@ export default function ParentEvents() {
   useEffect(() => {
     load().catch(() => {});
   }, [load]);
+  useLiveRefresh(() => load().catch(() => {}));
 
   const handleRegister = async (eventId: number) => {
     setError(null);

@@ -1,6 +1,8 @@
+import { useLiveRefresh } from '../../lib/api';
+import { STAGE_LABEL, swimmerStatusLabel, type OnboardingStage } from '../../shared/onboarding';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ExternalLink, ShieldAlert } from 'lucide-react';
+import { ArrowLeft, Check, ExternalLink, ShieldAlert } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useAuth } from '../../lib/authContext';
 
@@ -17,7 +19,17 @@ interface InboxData {
     onboardingStatus: string;
     statusReason: string;
     submittedAt: string;
+    stage: OnboardingStage;
+    guardianRelationship: string;
+    emergencyContactRelationship: string;
+    preferredTrainingDays: string[];
+    preferredProgrammeId: number | null;
+    preferredPackageId: number | null;
+    missingDocuments: string[];
+    conflict: string | null;
   }>;
+  programmes: Array<{ id: number; name: string }>;
+  packages: Array<{ id: number; name: string; priceKes: number }>;
   swimmers: Array<{
     id: number;
     accountId: number;
@@ -59,6 +71,10 @@ export default function AdminInbox() {
   const [effectiveTo, setEffectiveTo] = useState('2027-03-31');
   const [feedback, setFeedback] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<'waiting' | 'all'>('waiting');
+  const [showDetail, setShowDetail] = useState(false); // phones show the list or one family, not both
+  const [asking, setAsking] = useState<'request_info' | 'reject' | null>(null);
+  const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
     const qs = selectedBranchId ? `?branchId=${selectedBranchId}` : '';
@@ -66,48 +82,57 @@ export default function AdminInbox() {
     const d = (await res.json()) as InboxData & { error?: string };
     if (!res.ok) throw new Error(d.error || 'Failed to load inbox');
     setData(d);
-    if (d.accounts[0]) {
-      setSelectedId((prev) =>
-        prev && d.accounts.some((a) => a.id === prev) ? prev : d.accounts[0]!.id,
-      );
-    } else {
-      setSelectedId(null);
-    }
+    setError(null);
   }, [selectedBranchId]);
 
   useEffect(() => {
     load().catch((e) => setError(e instanceof Error ? e.message : 'Inbox error'));
   }, [load]);
+  useLiveRefresh(() => load().catch(() => {}));
+
+  const waiting = (data?.accounts ?? []).filter((a) => a.stage === 'submitted');
+  const listed = tab === 'waiting' ? waiting : (data?.accounts ?? []);
+  const selected = listed.find((a) => a.id === selectedId) ?? listed[0] ?? null;
 
   const handleDecision = async (decision: 'approve' | 'request_info' | 'reject') => {
-    if (!selectedId) return;
+    if (!selected || busy) return;
     setError(null);
     setFeedback(null);
+    setBusy(true);
     try {
-      const res = await authFetch(`/api/admin/inbox/${selectedId}/decide`, {
+      const res = await authFetch(`/api/admin/inbox/${selected.id}/decide`, {
         method: 'POST',
         body: JSON.stringify({ decision, reason: decisionReason }),
       });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Decision failed');
-      setFeedback(`Updated status to ${d.account.onboardingStatus}.`);
+      setFeedback(
+        decision === 'approve' ? `${selected.guardianName} is approved. The family sees it now.`
+        : decision === 'reject' ? `${selected.guardianName} was rejected.` : `${selected.guardianName} was asked for more information.`,
+      );
       setDecisionReason('');
-      await load();
+      setAsking(null);
+      setShowDetail(false);
+      setSelectedId(null);
+      window.scrollTo({ top: 0 });
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Failed to update decision');
+    } finally {
+      setBusy(false);
+      await load().catch(() => {});
     }
   };
 
   const handleProposeOverride = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedId) return;
+    if (!selected) return;
     setError(null);
     setFeedback(null);
     try {
       const res = await authFetch('/api/admin/price-overrides', {
         method: 'POST',
         body: JSON.stringify({
-          accountId: selectedId,
+          accountId: selected.id,
           discountPercent: Number(discountPercent),
           reason: overrideReason,
           effectiveFrom,
@@ -141,7 +166,6 @@ export default function AdminInbox() {
     }
   };
 
-  const selected = data?.accounts.find((a) => a.id === selectedId) ?? null;
   const swimmers = (data?.swimmers ?? []).filter((s) => s.accountId === selected?.id);
   const consent = (data?.consents ?? []).find((c) => c.accountId === selected?.id);
   const overrides = (data?.overrides ?? []).filter((o) => o.accountId === selected?.id);
@@ -149,13 +173,14 @@ export default function AdminInbox() {
   return (
     <div className="space-y-5">
       <div>
-        <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-          Client Approval Inbox (Oldest First)
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Master-detail review queue filtered by your active branch. Approvals require mandatory
-          audit reasons, and price overrides enforce maker-checker separation.
-        </p>
+        <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">Client approvals</h1>
+        <p className="mt-1 text-sm text-slate-600">New families waiting for you, oldest first. One tap approves.</p>
+      </div>
+      <div className="grid grid-cols-2 gap-2 sm:inline-grid" role="tablist">
+        {([['waiting', `Waiting (${waiting.length})`], ['all', `All families (${data?.accounts.length ?? 0})`]] as const).map(([k, text]) => (
+          <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => { setTab(k); setSelectedId(null); setShowDetail(false); }}
+            className={`min-h-11 rounded-lg px-4 text-sm font-semibold ${tab === k ? 'bg-[#0B1F3A] text-white' : 'border border-slate-200 bg-white text-slate-700'}`}>{text}</button>
+        ))}
       </div>
 
       {feedback && (
@@ -171,14 +196,15 @@ export default function AdminInbox() {
 
       <div className="grid lg:grid-cols-12 gap-6">
         {/* Left List */}
-        <div className="lg:col-span-5 rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 self-start">
-          {(data?.accounts ?? []).map((acc) => {
-            const active = acc.id === selectedId;
+        <div className={`lg:col-span-5 rounded-2xl border border-slate-200 bg-white divide-y divide-slate-100 self-start ${showDetail ? 'hidden lg:block' : ''}`}>
+          {data && listed.length === 0 && <p className="p-6 text-sm text-slate-600">{tab === 'waiting' ? 'Nobody is waiting for approval.' : 'No families yet.'}</p>}
+          {listed.map((acc) => {
+            const active = acc.id === selected?.id;
             return (
               <button
                 key={acc.id}
                 type="button"
-                onClick={() => setSelectedId(acc.id)}
+                onClick={() => { setSelectedId(acc.id); setShowDetail(true); setAsking(null); setError(null); window.scrollTo({ top: 0 }); }}
                 className={`w-full p-4 text-left transition-colors ${
                   active ? 'bg-sky-50/80' : 'hover:bg-slate-50'
                 }`}
@@ -187,19 +213,21 @@ export default function AdminInbox() {
                   <span className="font-mono-num font-semibold text-[#0B1F3A]">
                     {acc.accountCode}
                   </span>
-                  <span className="capitalize">{acc.onboardingStatus.replace('_', ' ')}</span>
+                  <span>{STAGE_LABEL[acc.stage]}</span>
                 </div>
                 <div className="mt-1 font-semibold text-sm text-[#0B1F3A]">{acc.guardianName}</div>
                 <div className="mt-0.5 text-xs text-slate-500">
                   Submitted {new Date(acc.submittedAt).toLocaleString()}
                 </div>
+                {acc.stage === 'submitted' && <div className={`mt-1 text-xs font-semibold ${acc.missingDocuments.length || acc.conflict ? 'text-amber-700' : 'text-emerald-700'}`}>{acc.missingDocuments.length ? `Waiting for ${acc.missingDocuments.length} signed document${acc.missingDocuments.length === 1 ? '' : 's'}` : acc.conflict ? 'Another admin must decide' : 'Ready to approve'}</div>}
               </button>
             );
           })}
         </div>
 
         {/* Right Detail */}
-        <div className="lg:col-span-7 space-y-5">
+        <div className={`lg:col-span-7 space-y-5 ${showDetail ? '' : 'hidden lg:block'}`}>
+          <button type="button" onClick={() => setShowDetail(false)} className="flex min-h-11 items-center gap-1.5 text-sm font-semibold text-[#0284C7] lg:hidden"><ArrowLeft className="h-4 w-4" /> Back to list</button>
           {!selected ? (
             <div className="rounded-2xl border border-slate-200 bg-white p-8 text-center text-sm text-slate-500">
               Select a client account to inspect.
@@ -207,16 +235,20 @@ export default function AdminInbox() {
           ) : (
             <>
               <div className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-                <div className="flex items-start justify-between gap-4">
-                  <div>
+                <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:gap-4">
+                  <div className="min-w-0 break-words">
                     <div className="text-xs text-slate-500 font-mono-num">
-                      {selected.accountCode} · {selected.onboardingStatus.replace('_', ' ')}
+                      {selected.accountCode} · {STAGE_LABEL[selected.stage]}
                     </div>
                     <h2 className="mt-1 font-display text-xl font-bold text-[#0B1F3A]">
                       {selected.guardianName}
                     </h2>
                     <div className="mt-1 text-xs text-slate-600">
-                      {selected.guardianPhone} · {selected.guardianEmail}
+                      {selected.guardianRelationship && `${selected.guardianRelationship} · `}{selected.guardianPhone} · {selected.guardianEmail}
+                    </div>
+                    <div className="text-xs text-slate-600">
+                      {data?.programmes.find((x) => x.id === selected.preferredProgrammeId)?.name ?? 'No squad chosen'} · {data?.packages.find((x) => x.id === selected.preferredPackageId)?.name ?? 'no package'}
+                      {(selected.preferredTrainingDays ?? []).length > 0 && ` · prefers ${selected.preferredTrainingDays.join(', ')}`}
                     </div>
                     <div className="text-xs text-slate-500">
                       Emergency: {selected.emergencyContactName} ({selected.emergencyContactPhone})
@@ -242,7 +274,7 @@ export default function AdminInbox() {
                         <strong className="text-[#0B1F3A]">
                           {sw.firstName} {sw.lastName}
                         </strong>{' '}
-                        · DOB {sw.dob} · {sw.gender}
+                        · born {sw.dob} · {swimmerStatusLabel(sw.enrolmentStatus)}
                       </div>
                       {sw.swimCloudUrl && (
                         <a
@@ -268,38 +300,42 @@ export default function AdminInbox() {
                   </div>
                 </div>
 
-                {/* Approval Action Bar */}
-                <div className="pt-3 border-t border-slate-100 space-y-3">
-                  <input
-                    value={decisionReason}
-                    onChange={(e) => setDecisionReason(e.target.value)}
-                    placeholder="Mandatory reason for Approve / Request Info / Reject..."
-                    className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                  />
-                  <div className="flex flex-wrap gap-2">
+                {/* Decision: always visible, and always says why if it cannot be used yet. */}
+                {['submitted', 'info_requested'].includes(selected.stage) && (
+                  <div className="space-y-3 border-t border-slate-100 pt-4">
+                    {selected.missingDocuments.length > 0 && (
+                      <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">The family still has to sign: {selected.missingDocuments.join(', ')}.</p>
+                    )}
+                    {selected.conflict && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{selected.conflict}</p>}
                     <button
                       type="button"
                       onClick={() => handleDecision('approve')}
-                      className="rounded-lg bg-emerald-600 px-4 py-2 text-xs font-semibold text-white hover:bg-emerald-700"
+                      disabled={busy || selected.missingDocuments.length > 0 || Boolean(selected.conflict)}
+                      className="flex min-h-14 w-full items-center justify-center gap-2 rounded-xl bg-emerald-600 text-base font-bold text-white hover:bg-emerald-700 disabled:bg-slate-300 disabled:text-slate-600"
                     >
-                      Approve Account
+                      <Check className="h-5 w-5" /> {busy ? 'Saving…' : 'Approve account'}
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDecision('request_info')}
-                      className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-900"
-                    >
-                      Request Info
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDecision('reject')}
-                      className="rounded-lg border border-red-200 bg-red-50 px-4 py-2 text-xs font-semibold text-red-700"
-                    >
-                      Reject
-                    </button>
+                    {asking ? (
+                      <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50 p-3">
+                        <label className="block text-xs font-semibold text-slate-700">{asking === 'reject' ? 'Why is this not approved? The parent will read this.' : 'What do you need? The parent will read this.'}
+                          <textarea rows={2} value={decisionReason} onChange={(e) => setDecisionReason(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm" />
+                        </label>
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => { setAsking(null); setDecisionReason(''); }} className="min-h-11 rounded-lg border border-slate-300 bg-white px-4 text-xs font-semibold text-slate-700">Cancel</button>
+                          <button type="button" disabled={busy || decisionReason.trim().length < 4} onClick={() => handleDecision(asking)} className={`min-h-11 flex-1 rounded-lg text-xs font-semibold text-white disabled:opacity-40 ${asking === 'reject' ? 'bg-red-600' : 'bg-[#0B1F3A]'}`}>{asking === 'reject' ? 'Reject application' : 'Send request'}</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button type="button" onClick={() => setAsking('request_info')} className="min-h-11 rounded-lg border border-amber-300 bg-amber-50 text-xs font-semibold text-amber-900">Ask for more info</button>
+                        <button type="button" onClick={() => setAsking('reject')} className="min-h-11 rounded-lg border border-red-200 bg-red-50 text-xs font-semibold text-red-700">Reject</button>
+                      </div>
+                    )}
                   </div>
-                </div>
+                )}
+                {['approved', 'assessment'].includes(selected.stage) && (
+                  <Link to="/admin/assessments" className="flex min-h-12 items-center justify-center rounded-xl bg-[#0284C7] text-sm font-semibold text-white">Next: assess or place the swimmers</Link>
+                )}
               </div>
 
               {/* Inline Pricing Review & Override Panel */}

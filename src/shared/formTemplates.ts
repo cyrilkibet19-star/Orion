@@ -1,6 +1,7 @@
 // Single source of truth for Orion's digital forms. Imported by the server (validation, hashing)
 // and by the screens (rendering), so a form can never be validated against different fields
 // than the ones the signer saw.
+import { RELATIONSHIPS } from './onboarding.ts';
 
 export type FormType = 'registration' | 'medical' | 'consent_agreement';
 export type FieldType =
@@ -30,12 +31,17 @@ export interface FormTemplate {
   declarations: string[];
 }
 
-const yn = ['Yes', 'No'];
+/** Questions removed from newer versions. Still shown on forms that were signed when they existed. */
+export const RETIRED_FIELD_LABELS: Record<string, string> = {
+  idNumber: 'National ID / passport number',
+  residentialArea: 'Residential area',
+  postalAddress: 'Postal address',
+};
 
 export const FORM_TEMPLATES: Record<FormType, FormTemplate> = {
   registration: {
     type: 'registration',
-    version: '1.0',
+    version: '1.1',
     title: 'Client & Swimmer Registration Form',
     scope: 'account',
     sections: [
@@ -43,13 +49,10 @@ export const FORM_TEMPLATES: Record<FormType, FormTemplate> = {
         title: 'A. Parent / guardian / client details',
         fields: [
           { key: 'fullLegalName', label: 'Full legal name', type: 'text', required: true },
-          { key: 'relationship', label: 'Relationship to swimmer', type: 'text', required: true },
-          { key: 'idNumber', label: 'National ID / passport number (where necessary)', type: 'text' },
+          { key: 'relationship', label: 'Relationship to swimmer', type: 'select', options: RELATIONSHIPS, required: true },
           { key: 'mobile', label: 'Mobile number', type: 'tel', required: true },
           { key: 'altPhone', label: 'Alternative telephone number', type: 'tel' },
           { key: 'email', label: 'Email address', type: 'email', required: true },
-          { key: 'residentialArea', label: 'Residential area', type: 'text', required: true },
-          { key: 'postalAddress', label: 'Postal address (optional)', type: 'text' },
         ],
       },
       {
@@ -67,7 +70,7 @@ export const FORM_TEMPLATES: Record<FormType, FormTemplate> = {
         title: 'C. Emergency contact',
         fields: [
           { key: 'ecName', label: 'Emergency contact name', type: 'text', required: true },
-          { key: 'ecRelationship', label: 'Relationship to swimmer', type: 'text', required: true },
+          { key: 'ecRelationship', label: 'Relationship to swimmer', type: 'select', options: RELATIONSHIPS, required: true },
           { key: 'ecPhone', label: 'Primary telephone number', type: 'tel', required: true },
           { key: 'ecAltPhone', label: 'Alternative telephone number', type: 'tel' },
           { key: 'ecFacility', label: 'Preferred medical facility (optional)', type: 'text' },
@@ -163,7 +166,7 @@ export const FORM_TEMPLATES: Record<FormType, FormTemplate> = {
         title: 'E. Emergency information',
         fields: [
           { key: 'emName', label: 'Emergency contact name', type: 'text', required: true },
-          { key: 'emRelationship', label: 'Relationship', type: 'text', required: true },
+          { key: 'emRelationship', label: 'Relationship', type: 'select', options: RELATIONSHIPS, required: true },
           { key: 'emPhone', label: 'Telephone', type: 'tel', required: true },
           { key: 'emAltPhone', label: 'Alternative contact', type: 'tel' },
           { key: 'emFacility', label: 'Preferred hospital / medical facility', type: 'text' },
@@ -191,7 +194,7 @@ export const FORM_TEMPLATES: Record<FormType, FormTemplate> = {
         title: 'Participation details',
         fields: [
           { key: 'programme', label: 'Programme', type: 'text', required: true },
-          { key: 'signerRelationship', label: 'Your relationship to the swimmer (or "Self" for an adult swimmer)', type: 'text', required: true },
+          { key: 'signerRelationship', label: 'Your relationship to the swimmer', type: 'select', options: RELATIONSHIPS, required: true },
         ],
       },
       {
@@ -257,4 +260,60 @@ export function canonicalJson(value: unknown): string {
     return `{${Object.keys(o).sort().map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`).join(',')}}`;
   }
   return JSON.stringify(value) ?? 'null';
+}
+
+export interface PrefillSource {
+  account: {
+    guardianName: string; guardianPhone: string; guardianEmail: string; guardianRelationship: string;
+    emergencyContactName: string; emergencyContactPhone: string; emergencyContactRelationship: string;
+  };
+  programmeName: string;
+  /** Latest signed registration form, if any. */
+  registration: Record<string, unknown> | null;
+  /** Latest signed medical form of a sibling: only its emergency section is reused, never health answers. */
+  siblingMedical: Record<string, unknown> | null;
+  /** This same form if it was signed before (an update starts from the previous answers). */
+  previous: Record<string, unknown> | null;
+  isAdult: boolean;
+  /** Health details the family already gave (sign-up or a later update). Only passed to the family itself. */
+  reported?: { allergies: string; conditions: string; medications: string } | null;
+}
+
+/** Fills in what the family already told us so nothing is typed twice. Health answers are never guessed. */
+export function buildPrefill(type: FormType, src: PrefillSource): Record<string, string> {
+  const a = src.account;
+  const reg = src.registration ?? {};
+  const pick = (...v: unknown[]) => String(v.find((x) => x !== undefined && x !== null && String(x).trim() !== '') ?? '');
+  const relationship = src.isAdult ? 'Self (adult swimmer)' : pick(a.guardianRelationship, reg['relationship']);
+  let out: Record<string, string> = {};
+  if (type === 'registration') {
+    out = {
+      fullLegalName: a.guardianName, relationship: pick(a.guardianRelationship), mobile: a.guardianPhone, email: a.guardianEmail,
+      ecName: a.emergencyContactName, ecPhone: a.emergencyContactPhone, ecRelationship: a.emergencyContactRelationship,
+    };
+  } else if (type === 'medical') {
+    const sib = src.siblingMedical ?? {};
+    out = {
+      emName: pick(sib['emName'], reg['ecName'], a.emergencyContactName),
+      emPhone: pick(sib['emPhone'], reg['ecPhone'], a.emergencyContactPhone),
+      emRelationship: pick(sib['emRelationship'], reg['ecRelationship'], a.emergencyContactRelationship),
+      emAltPhone: pick(sib['emAltPhone'], reg['ecAltPhone']),
+      emFacility: pick(sib['emFacility'], reg['ecFacility']),
+    };
+  } else {
+    out = { programme: src.programmeName, signerRelationship: relationship };
+  }
+  if (src.previous) {
+    for (const [k, v] of Object.entries(src.previous)) if (!k.startsWith('__') && typeof v === 'string' && v) out[k] = v;
+    if (type === 'consent_agreement' && src.programmeName) out['programme'] = src.programmeName;
+  }
+  // Something already reported can never be lost by skimming the form: it arrives answered "Yes".
+  if (type === 'medical' && src.reported) {
+    const told = (v: string) => (v && !/^none( reported)?\.?$/i.test(v.trim()) ? v.trim() : '');
+    const { allergies, conditions, medications } = src.reported;
+    if (told(allergies)) Object.assign(out, { hasAllergies: 'Yes', allergyOther: told(allergies) });
+    if (told(conditions)) Object.assign(out, { mhOther: 'Yes', mhDetails: told(conditions) });
+    if (told(medications)) Object.assign(out, { onMedication: 'Yes', medName: told(medications) });
+  }
+  return Object.fromEntries(Object.entries(out).filter(([, v]) => v));
 }

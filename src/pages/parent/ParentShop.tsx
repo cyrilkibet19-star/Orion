@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { apiUrl, useLiveRefresh } from '../../lib/api';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ShoppingBag, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { ProductVisual } from '../../components/BrandMark';
@@ -58,21 +59,25 @@ export default function ParentShop() {
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const branchPicked = useRef(false);
   const load = useCallback(async () => {
     const [catRes, ovRes] = await Promise.all([
-      fetch('/api/public/catalog').then((r) => r.json()),
+      fetch(apiUrl('/api/public/catalog')).then((r) => r.json()),
       authFetch('/api/parent/overview').then((r) => r.json()),
     ]);
     setProducts(catRes.products ?? []);
     setBranches(catRes.branches ?? []);
     setSwimmers(ovRes.swimmers ?? []);
     setOrders(ovRes.orders ?? []);
-    if (ovRes.account?.branchId) setBranchId(ovRes.account.branchId);
+    // Only the first load picks the branch; a background refresh must not undo the parent's choice.
+    if (ovRes.account?.branchId && !branchPicked.current) setBranchId(ovRes.account.branchId);
+    branchPicked.current = true;
   }, []);
 
   useEffect(() => {
     load().catch(() => {});
   }, [load]);
+  useLiveRefresh(() => load().catch(() => {}));
 
   const activeBranch = branches.find((b) => b.id === branchId) ?? branches[0];
 

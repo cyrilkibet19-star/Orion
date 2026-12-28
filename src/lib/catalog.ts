@@ -1,3 +1,4 @@
+import { apiUrl } from './api';
 import { useEffect, useState } from 'react';
 
 export interface PublicSlot {
@@ -17,7 +18,7 @@ export interface PublicCatalogData {
 let inflight: Promise<PublicCatalogData | null> | null = null;
 export function loadCatalog(force = false): Promise<PublicCatalogData | null> {
   if (!inflight || force) {
-    inflight = fetch('/api/public/catalog')
+    inflight = fetch(apiUrl('/api/public/catalog'))
       .then((r) => (r.ok ? r.json() : null))
       .catch(() => null);
     // Keep the cache short-lived so admin changes show up on the next visit.

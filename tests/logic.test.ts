@@ -18,6 +18,9 @@ import { buildFeed, clampRange, validateCalendarEvent, type FeedInput } from '..
 
 import { buildRobotsTxt, buildSitemap, cleanBaseUrl, renderIndexHtml } from '../src/shared/seo.ts';
 
+import { broadcastReaches, medicalFromSwimmer, onboardingStage, overrideAppliesTo, validateMedical, validateSwimmer } from '../src/shared/onboarding.ts';
+import { FORM_TEMPLATES, buildPrefill } from '../src/shared/formTemplates.ts';
+
 let passed = 0;
 function check(name: string, fn: () => void) {
   try {
@@ -249,5 +252,60 @@ check('seo: private and unknown pages are noindex with no structured data; branc
   assert.ok(!evil.includes('"><b>'));
   const staff = renderIndexHtml(SHELL, { base: 'https://orion.example', path: '/', indexable: false, branches: [] });
   assert.ok(staff.includes('noindex'));
+});
+
+check('onboarding stage follows the account decision and every swimmer', () => {
+  const sw = (...x: string[]) => x.map((enrolmentStatus) => ({ enrolmentStatus }));
+  assert.equal(onboardingStage('draft', sw('pending')), 'draft');
+  assert.equal(onboardingStage('pending_approval', sw('waived_placed')), 'submitted');
+  assert.equal(onboardingStage('approved', sw('pending')), 'approved');
+  assert.equal(onboardingStage('approved', sw('assessment_scheduled')), 'assessment');
+  assert.equal(onboardingStage('approved', sw('waived_placed', 'pending')), 'assessment');
+  assert.equal(onboardingStage('approved', sw('waived_placed', 'placed')), 'placed');
+  assert.equal(onboardingStage('info_requested', []), 'info_requested');
+});
+check('swimmer health answer is never assumed', () => {
+  const base = { firstName: 'A', lastName: 'B', dob: '2016-01-01', gender: 'F' };
+  assert.equal(validateSwimmer(base).ok, false);
+  assert.equal(validateSwimmer({ ...base, hasHealthInfo: true }).ok, false);
+  assert.equal(validateSwimmer({ ...base, dob: '2016-02-31', hasHealthInfo: false }).ok, false);
+  const no = validateSwimmer({ ...base, hasHealthInfo: false, allergies: 'left over' });
+  assert.ok(no.ok && medicalFromSwimmer(no.value).allergies === 'None reported');
+  const yes = validateSwimmer({ ...base, hasHealthInfo: true, conditions: 'Asthma' });
+  assert.ok(yes.ok && medicalFromSwimmer(yes.value).conditions === 'Asthma');
+  assert.equal(validateMedical({ allergies: '', conditions: 'x', medications: 'x' }).ok, false);
+});
+check('registration form no longer asks for residential area or national ID', () => {
+  const keys = FORM_TEMPLATES.registration.sections.flatMap((x) => x.fields.map((f) => f.key));
+  assert.ok(!keys.includes('idNumber') && !keys.includes('residentialArea'));
+});
+check('prefill: squad and relationship come from sign-up; a sibling\'s health answers are never copied', () => {
+  const src = {
+    account: { guardianName: 'P', guardianPhone: '0712', guardianEmail: 'p@x.co', guardianRelationship: 'Mother', emergencyContactName: 'E', emergencyContactPhone: '0733', emergencyContactRelationship: 'Aunt / Uncle' },
+    programmeName: 'Development Squad', registration: null, siblingMedical: { mhAsthma: 'Yes', allergyFood: 'nuts', emName: 'E2', emFacility: 'Karen Hosp' }, previous: null, isAdult: false,
+  };
+  assert.deepEqual(buildPrefill('consent_agreement', src), { programme: 'Development Squad', signerRelationship: 'Mother' });
+  const med = buildPrefill('medical', src);
+  assert.equal(med['emName'], 'E2');
+  assert.equal(med['emRelationship'], 'Aunt / Uncle');
+  assert.ok(!('mhAsthma' in med) && !('allergyFood' in med));
+});
+check('till is one field; paybill can carry a fixed account number', () => {
+  const till = validatePaymentChannel({ channelType: 'till', shortcode: '5012345', accountNumber: '99', displayName: 'X', instructions: 'Y' }).value!;
+  assert.deepEqual(till, { channelType: 'till', shortcode: '5012345', accountNumber: '', displayName: '', instructions: '' });
+  const pb = validatePaymentChannel({ channelType: 'paybill', shortcode: '522522', accountNumber: '1234567' }).value!;
+  assert.equal(buildPaymentInstructions(pb, 'OA-1').fields[1]!.value, '1234567');
+  assert.equal(buildPaymentInstructions({ ...pb, accountNumber: '' }, 'OA-1').fields[1]!.value, 'OA-1');
+  assert.ok(validatePaymentChannel({ channelType: 'paybill', shortcode: '522522', accountNumber: '<b>' }).errors.length > 0);
+});
+check('discounts only count inside their dates; notices reach only their audience', () => {
+  const o = { status: 'approved', effectiveFrom: '2026-12-01', effectiveTo: '2027-03-31' };
+  assert.ok(overrideAppliesTo(o, '2026-12') && overrideAppliesTo(o, '2027-03'));
+  assert.ok(!overrideAppliesTo(o, '2027-04') && !overrideAppliesTo({ ...o, status: 'proposed' }, '2026-12'));
+  const fam = { accountId: 5, branchId: 1, programmeName: 'Dev', groupIds: [9] };
+  const b = (targetScope: string, x = {}) => ({ branchId: null, targetScope, targetLabel: '', targetId: null, ...x });
+  assert.ok(broadcastReaches(b('all'), fam) && !broadcastReaches(b('all', { branchId: 2 }), fam));
+  assert.ok(broadcastReaches(b('group', { targetId: 9 }), fam) && !broadcastReaches(b('group'), fam));
+  assert.ok(broadcastReaches(b('account', { targetId: 5 }), fam) && !broadcastReaches(b('account', { targetId: 6 }), fam));
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

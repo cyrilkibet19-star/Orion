@@ -15,6 +15,9 @@ interface CommsData {
     sentByEmail: string;
     createdAt: string;
   }>;
+  accounts: Array<{ id: number; guardianName: string; accountCode: string }>;
+  programmes: Array<{ id: number; name: string }>;
+  groups: Array<{ id: number; name: string }>;
 }
 
 const TEMPLATES = [
@@ -45,11 +48,12 @@ const TEMPLATES = [
 ];
 
 export default function AdminComms() {
-  const { selectedBranchId } = useAuth();
+  const { selectedBranchId, session } = useAuth();
+  const [error, setError] = useState<string | null>(null);
+  const [targetId, setTargetId] = useState(0);
   const [data, setData] = useState<CommsData | null>(null);
-  const [targetScope, setTargetScope] = useState('branch');
-  const [targetLabel, setTargetLabel] = useState('Maasai Schools Swimming Pool Kerarapon — Active Families');
-  const [channel, setChannel] = useState('whatsapp');
+  const [targetScope, setTargetScope] = useState('all');
+  const [targetLabel, setTargetLabel] = useState('');
   const [templateName, setTemplateName] = useState(TEMPLATES[0]!.name);
   const [subject, setSubject] = useState(TEMPLATES[0]!.subject);
   const [message, setMessage] = useState(TEMPLATES[0]!.message);
@@ -77,13 +81,14 @@ export default function AdminComms() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     setNotice(null);
+    setError(null);
     const res = await authFetch('/api/admin/comms/broadcast', {
       method: 'POST',
       body: JSON.stringify({
         branchId: selectedBranchId || null,
         targetScope,
         targetLabel,
-        channel,
+        targetId,
         templateName,
         subject,
         message,
@@ -91,9 +96,9 @@ export default function AdminComms() {
     });
     const d = await res.json();
     if (res.ok) {
-      setNotice(`Dispatched ${d.broadcast.channel} broadcast to ${d.broadcast.recipientCount} recipients.`);
+      setNotice(`Published to ${d.broadcast.recipientCount} ${d.broadcast.recipientCount === 1 ? 'family' : 'families'}. They see it on their home screen now.`);
       await load();
-    }
+    } else setError(d.error ?? 'Could not publish the notice.');
   };
 
   return (
@@ -103,10 +108,11 @@ export default function AdminComms() {
           Communications Centre
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Targeted WhatsApp, SMS, and Email broadcasts backed by templates and delivery logs.
+          Notices appear on each family's home screen in the parent portal. WhatsApp, SMS and email sending is not connected yet.
         </p>
       </div>
 
+      {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
       {notice && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs font-medium text-emerald-800">
           {notice}
@@ -118,44 +124,32 @@ export default function AdminComms() {
           onSubmit={handleSend}
           className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-6 space-y-4"
         >
-          <h2 className="font-display text-base font-bold text-[#0B1F3A]">Compose Broadcast</h2>
+          <h2 className="font-display text-base font-bold text-[#0B1F3A]">Write a notice</h2>
           <div className="grid sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-xs font-medium text-slate-700">Audience Scope</label>
               <select
                 value={targetScope}
-                onChange={(e) => setTargetScope(e.target.value)}
+                onChange={(e) => { setTargetScope(e.target.value); setTargetId(0); setTargetLabel(''); }}
                 className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
               >
-                <option value="all">All Parents</option>
-                <option value="branch">Selected Branch</option>
+                <option value="all">{selectedBranchId ? 'Everyone at the selected branch' : 'All families'}</option>
                 <option value="programme">Programme</option>
                 <option value="group">Squad Group</option>
                 <option value="account">Single Account</option>
               </select>
             </div>
-            <div>
-              <label className="block text-xs font-medium text-slate-700">Channel</label>
-              <select
-                value={channel}
-                onChange={(e) => setChannel(e.target.value)}
-                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-              >
-                <option value="whatsapp">WhatsApp First</option>
-                <option value="sms">SMS Priority</option>
-                <option value="email">Email</option>
-              </select>
-            </div>
+            {targetScope === 'programme' && (
+              <Pick label="Squad" value={targetLabel} onChange={setTargetLabel} options={[...new Set((data?.programmes ?? []).map((x) => x.name))].map((n) => [n, n])} />
+            )}
+            {targetScope === 'group' && (
+              <Pick label="Training group" value={String(targetId || '')} onChange={(v) => setTargetId(Number(v))} options={(data?.groups ?? []).map((g) => [String(g.id), g.name])} />
+            )}
+            {targetScope === 'account' && (
+              <Pick label="Family" value={String(targetId || '')} onChange={(v) => setTargetId(Number(v))} options={(data?.accounts ?? []).map((a) => [String(a.id), `${a.guardianName} (${a.accountCode})`])} />
+            )}
           </div>
-
-          <div>
-            <label className="block text-xs font-medium text-slate-700">Target Label</label>
-            <input
-              value={targetLabel}
-              onChange={(e) => setTargetLabel(e.target.value)}
-              className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-            />
-          </div>
+          <p className="text-xs text-slate-500">Branch: {selectedBranchId ? session?.branches.find((b) => b.id === selectedBranchId)?.name : 'all branches'} (change it at the top of the page).</p>
 
           <div>
             <label className="block text-xs font-medium text-slate-700">Template</label>
@@ -190,19 +184,19 @@ export default function AdminComms() {
             type="submit"
             className="w-full rounded-xl bg-[#0284C7] py-2.5 text-xs font-semibold text-white hover:bg-[#0369A1]"
           >
-            Send Targeted Broadcast
+            Publish notice
           </button>
         </form>
 
         <div className="lg:col-span-6 rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-          <h2 className="font-display text-base font-bold text-[#0B1F3A]">Delivery Logs</h2>
+          <h2 className="font-display text-base font-bold text-[#0B1F3A]">Published</h2>
           <div className="divide-y divide-slate-100">
             {(data?.broadcasts ?? []).map((b) => (
               <div key={b.id} className="py-3 text-xs space-y-1">
                 <div className="flex items-center justify-between font-semibold text-[#0B1F3A]">
                   <span>{b.subject}</span>
                   <span className="font-mono-num text-[#0284C7]">
-                    {b.channel.toUpperCase()} · {b.recipientCount} sent
+                    {b.recipientCount} {b.recipientCount === 1 ? 'family' : 'families'}
                   </span>
                 </div>
                 <div className="text-slate-500">
@@ -217,3 +211,12 @@ export default function AdminComms() {
     </div>
   );
 }
+
+const Pick: React.FC<{ label: string; value: string; onChange: (v: string) => void; options: Array<[string, string]> }> = ({ label, value, onChange, options }) => (
+  <label className="block text-xs font-medium text-slate-700">{label}
+    <select required value={value} onChange={(e) => onChange(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-xs">
+      <option value="">Select…</option>
+      {options.map(([v, t]) => <option key={v} value={v}>{t}</option>)}
+    </select>
+  </label>
+);

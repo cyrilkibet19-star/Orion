@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../lib/api';
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
@@ -52,6 +53,7 @@ function useFeed(from: string, to: string) {
   useEffect(() => {
     load();
   }, [load]);
+  useLiveRefresh(load);
   return { data, error, loading, reload: load };
 }
 

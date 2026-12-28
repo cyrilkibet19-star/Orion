@@ -1,3 +1,4 @@
+import { apiUrl } from './api';
 import React, { createContext, useContext, useEffect, useState } from 'react';
 
 // "client" = parent-facing hostname, "staff" = in-house hostname, "combined" = local development.
@@ -15,7 +16,7 @@ export const SurfaceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [value, setValue] = useState<SurfaceValue>({ surface: 'client', clientUrl: null, ready: false });
   useEffect(() => {
     let cancelled = false;
-    fetch('/api/public/surface')
+    fetch(apiUrl('/api/public/surface'))
       .then((r) => r.json())
       .then((d: { surface?: Surface; clientUrl?: string | null }) => {
         if (cancelled) return;

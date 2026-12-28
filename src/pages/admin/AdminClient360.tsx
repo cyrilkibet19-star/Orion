@@ -1,4 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import { useLiveRefresh } from '../../lib/api';
+import { MedicalEditor } from '../../components/MedicalEditor';
+import { STAGE_LABEL, swimmerStatusLabel, type MedicalInput, type OnboardingStage } from '../../shared/onboarding';
+import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ExternalLink, Shield } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
@@ -15,6 +18,8 @@ interface Client360Data {
     emergencyContactPhone: string;
     onboardingStatus: string;
   };
+  stage: OnboardingStage;
+  medicalUpdates: Array<{ swimmerId: number; updatedAt: string; updatedByEmail: string }>;
   swimmers: Array<{
     id: number;
     firstName: string;
@@ -35,38 +40,34 @@ interface Client360Data {
   }>;
 }
 
-interface MedicalInfo {
-  allergies: string;
-  conditions: string;
-  medications: string;
-  doctorName: string;
-  doctorPhone: string;
-  notes: string;
-}
-
 export default function AdminClient360() {
   const { id } = useParams();
   const [data, setData] = useState<Client360Data | null>(null);
-  const [medicalBySwimmer, setMedicalBySwimmer] = useState<Record<number, MedicalInfo>>({});
+  const [medicalBySwimmer, setMedicalBySwimmer] = useState<Record<number, MedicalInput>>({});
   const [auditNotice, setAuditNotice] = useState<string | null>(null);
 
-  useEffect(() => {
+  const [editing, setEditing] = useState<number | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const load = useCallback(async () => {
     if (!id) return;
-    authFetch(`/api/admin/clients/${id}`)
-      .then((r) => r.json())
-      .then((d) => setData(d));
+    const res = await authFetch(`/api/admin/clients/${id}`);
+    const d = await res.json();
+    if (res.ok) { setData(d); setLoadError(null); } else setLoadError(d.error ?? 'Could not load this family.');
   }, [id]);
+  useEffect(() => { void load().catch(() => setLoadError('Could not load this family.')); }, [load]);
+  useLiveRefresh(() => load().catch(() => {}));
 
   const handleFetchMedical = async (swimmerId: number) => {
     const res = await authFetch(`/api/admin/swimmers/${swimmerId}/medical`);
     const d = await res.json();
     if (res.ok && d.medical) {
       setMedicalBySwimmer((p) => ({ ...p, [swimmerId]: d.medical }));
-      setAuditNotice(`Audit log recorded for viewing swimmer #${swimmerId} medical disclosure.`);
-    }
+      setAuditNotice('Your view of this health information was recorded in the audit log.');
+    } else setAuditNotice(res.ok ? 'No health information is recorded for this swimmer yet.' : d.error ?? 'Could not open health information.');
   };
 
   if (!data?.account) {
+    if (loadError) return <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">{loadError}</p>;
     return <div className="h-48 rounded-2xl bg-slate-200 animate-pulse" />;
   }
 
@@ -74,14 +75,15 @@ export default function AdminClient360() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
-        <div>
+      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+        <div className="min-w-0">
           <Link to="/admin/inbox" className="text-xs font-semibold text-[#0284C7]">
             ← Back to Inbox
           </Link>
           <h1 className="mt-1 font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-            Client 360 · {acc.guardianName} ({acc.accountCode})
+            {acc.guardianName} ({acc.accountCode})
           </h1>
+          <p className="text-xs font-semibold text-[#0284C7]">{STAGE_LABEL[data.stage]}</p>
           <p className="text-xs text-slate-600">
             {acc.guardianPhone} · WhatsApp {acc.whatsappNumber} · Emergency:{' '}
             {acc.emergencyContactName} ({acc.emergencyContactPhone})
@@ -110,11 +112,14 @@ export default function AdminClient360() {
                     {sw.firstName} {sw.lastName}
                   </h3>
                   <div className="text-xs text-slate-500">
-                    DOB {sw.dob} · {sw.gender} · {sw.assessedLevel} · Status:{' '}
-                    {sw.enrolmentStatus}
+                    DOB {sw.dob} · {sw.gender} · {sw.assessedLevel} · {swimmerStatusLabel(sw.enrolmentStatus)}
                   </div>
+                  {(() => {
+                    const u = data.medicalUpdates.find((x) => x.swimmerId === sw.id);
+                    return u ? <div className="text-xs text-slate-500">Health information updated {new Date(u.updatedAt).toLocaleDateString()}{u.updatedByEmail ? ` by ${u.updatedByEmail}` : ''}</div> : null;
+                  })()}
                 </div>
-                <div className="flex items-center gap-2.5">
+                <div className="flex flex-wrap items-center gap-2.5">
                   {sw.swimCloudUrl && (
                     <a
                       href={sw.swimCloudUrl}
@@ -131,12 +136,23 @@ export default function AdminClient360() {
                     className="inline-flex items-center gap-1.5 rounded-lg bg-[#0B1F3A] px-3 py-1.5 text-xs font-semibold text-white"
                   >
                     <Shield className="h-3.5 w-3.5 text-cyan-300" />
-                    View Medical Info (Audit Logged)
+                    View health information
                   </button>
                 </div>
               </div>
 
-              {med && (
+              {med && editing === sw.id && (
+                <MedicalEditor initial={med} onCancel={() => setEditing(null)} onSave={async (v) => {
+                  const res = await authFetch(`/api/admin/swimmers/${sw.id}/medical`, { method: 'PUT', body: JSON.stringify(v) });
+                  const d = await res.json();
+                  if (!res.ok) return d.error ?? 'Could not save.';
+                  setMedicalBySwimmer((p) => ({ ...p, [sw.id]: d.medical }));
+                  setEditing(null);
+                  await load();
+                  return null;
+                }} />
+              )}
+              {med && editing !== sw.id && (
                 <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 grid sm:grid-cols-3 gap-3 text-xs">
                   <div>
                     <div className="text-slate-500">Allergies</div>
@@ -153,6 +169,7 @@ export default function AdminClient360() {
                   <div className="sm:col-span-3 text-slate-600">
                     Physician: {med.doctorName || 'N/A'} ({med.doctorPhone || 'N/A'}) · {med.notes}
                   </div>
+                  <button type="button" onClick={() => setEditing(sw.id)} className="min-h-11 rounded-lg border border-[#0284C7] bg-white px-4 text-xs font-semibold text-[#0284C7] sm:justify-self-start">Update</button>
                 </div>
               )}
             </div>

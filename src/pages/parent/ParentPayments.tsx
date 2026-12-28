@@ -1,3 +1,4 @@
+import { useLiveRefresh } from '../../lib/api';
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FileText, Info } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
@@ -49,6 +50,7 @@ interface PaymentOverview {
   payments: PaymentSub[];
   venueFees: VenueFee[];
   balanceKes: number;
+  discount?: { percent: number; until: string } | null;
 }
 
 function parseMpesaSms(sms: string) {
@@ -95,16 +97,20 @@ export default function ParentPayments() {
     }
   }, []);
 
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useEffect(() => {
-    authFetch('/api/parent/payment-channel')
-      .then((r) => r.json())
-      .then((d) => setChannel(d.channel ?? null))
-      .catch(() => setChannel(null));
+  const loadChannel = useCallback(async () => {
+    try {
+      const res = await authFetch('/api/parent/payment-channel');
+      const d = await res.json();
+      if (res.ok) setChannel(d.channel ?? null);
+      // A failed refresh keeps the details already on screen; it never shows "not set up" by mistake.
+      else setChannel((c) => (c === undefined ? null : c));
+    } catch { setChannel((c) => (c === undefined ? null : c)); }
   }, []);
+  useEffect(() => {
+    void load();
+    void loadChannel();
+  }, [load, loadChannel]);
+  useLiveRefresh(() => { void load(); void loadChannel(); });
 
   const handleCopy = async (label: string, val: string) => {
     await navigator.clipboard.writeText(val);
@@ -188,6 +194,7 @@ export default function ParentPayments() {
           <div className="font-mono-num text-2xl font-bold text-cyan-300">
             KES {(data?.balanceKes ?? 0).toLocaleString()}
           </div>
+          {data?.discount && <div className="mt-1 text-xs text-emerald-300">{data.discount.percent}% discount until {data.discount.until}</div>}
         </div>
       </div>
 
@@ -427,7 +434,7 @@ export default function ParentPayments() {
                     </div>
                     <div className="mt-0.5 text-sm font-medium text-[#0B1F3A]">{inv.description}</div>
                     <div className="mt-1 text-xs text-slate-500">
-                      Status: <span className="font-semibold">{inv.status.replace('_', ' ')}</span>
+                      Status: <span className="font-semibold">{inv.status.replace(/_/g, ' ')}</span>
                     </div>
                   </div>
                   <div className="text-right shrink-0">

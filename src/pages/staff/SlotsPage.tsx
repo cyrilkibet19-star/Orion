@@ -160,7 +160,7 @@ export default function SlotsPage() {
           <h1 className="font-display text-xl font-bold text-[#0B1F3A]">Training slots</h1>
           <p className="text-sm text-slate-600">Weekly pool time per venue and programme. Lanes cannot be double-booked.</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
           {data.branches.length > 1 && (
             <select aria-label="Venue" value={venue} onChange={(e) => setVenue(Number(e.target.value))} className="rounded-lg border border-slate-200 bg-white px-2.5 py-2 text-xs font-medium">
               <option value={0}>All venues</option>

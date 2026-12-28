@@ -1,3 +1,4 @@
+import { apiUrl } from '../lib/api';
 import React, { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, Calendar, MapPin, ShieldCheck } from 'lucide-react';
@@ -67,7 +68,7 @@ export default function PublicLanding() {
   const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
-    fetch('/api/public/catalog')
+    fetch(apiUrl('/api/public/catalog'))
       .then((r) => r.json())
       .then((d) => setCatalog(d))
       .catch(() => {});

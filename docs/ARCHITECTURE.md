@@ -145,3 +145,28 @@ Service worker precaches the app shell; attendance changes queue in IndexedDB an
 | 3 | Constraints in Postgres, not only code | Clashes/immutability hold under concurrency and bugs |
 | 4 | Shared pure logic in `src/shared` | Same rules client/server; unit-testable |
 | 5 | Test stub confined to tests | No auth bypass in product code |
+
+## Onboarding pipeline (one source of truth)
+
+1. **Sign up** (5 steps, no OTP; the Google account already proves the email). `POST /api/parent/onboarding`. Health is an explicit yes/no per swimmer and is never assumed.
+2. **Sign documents.** Forms arrive pre-filled (`buildPrefill`). One signature may cover the consent agreement of several under-18 siblings; medical forms are always one per swimmer. Health details already reported are carried into the form, so skimming it cannot erase them.
+3. **Approve.** One tap, no reason needed. Blocked, with the reason on screen, while documents are missing or when the admin owns or assisted the account (`ALLOW_SINGLE_ADMIN_APPROVAL=true` lifts the second rule; audited). Asking for information or rejecting needs a message, which the parent reads.
+4. **Assess, or waive.** `POST /api/admin/assessments/schedule` (rebooking moves the booking), `POST /api/admin/swimmers/:id/place` (`waive: true` with a reason). Placement is one locked transaction and needs an approved account and that swimmer's signed forms.
+
+The stage a parent sees is derived by `onboardingStage()` in `src/shared/onboarding.ts` from the account decision and every swimmer. It is not stored, so it cannot fall out of step with what an admin did.
+
+### Admin change -> where the family sees it
+| Admin action | Parent sees it on |
+|---|---|
+| Approve, ask for info, reject | Home, Sign-up & swimmers |
+| Book, assess, waive, place | Home swimmer card, progress bar |
+| Health information edited | Health |
+| Attendance marked | Home swimmer card |
+| Slot, calendar, event | Calendar, Events |
+| Invoice issued, payment verified, discount approved | Payments, balance |
+| Paybill / Till activated | Payments |
+| Notice published | Home |
+| Order status, products | Shop |
+| Fees, squads, venues, pool charges | Sign-up, Payments |
+
+Screens refresh on return to the app and every 30 seconds while open.

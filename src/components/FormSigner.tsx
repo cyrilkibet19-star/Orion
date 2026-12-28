@@ -7,7 +7,7 @@ export type FormValues = Record<string, unknown>;
 
 const inputCls = 'w-full rounded-lg border border-slate-300 bg-white px-3 py-2.5 text-sm text-[#0B1F3A] focus:border-[#0284C7] focus:outline-none focus:ring-2 focus:ring-sky-200';
 
-const Field: React.FC<{ field: FormField; value: unknown; onChange: (v: string) => void }> = ({ field, value, onChange }) => {
+const Field: React.FC<{ field: FormField; value: unknown; readOnly?: boolean; onChange: (v: string) => void }> = ({ field, value, readOnly, onChange }) => {
   const id = `f-${field.key}`;
   const v = String(value ?? '');
   const label = (
@@ -27,7 +27,7 @@ const Field: React.FC<{ field: FormField; value: unknown; onChange: (v: string) 
         <span className="text-sm text-slate-800">{field.label}{field.required && <span className="text-red-600"> *</span>}</span>
         <span className="flex gap-2">
           {opts.map((o) => (
-            <label key={o} className={`cursor-pointer rounded-lg border px-4 py-1.5 text-xs font-semibold ${v === o ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]' : 'border-slate-200 text-slate-600'}`}>
+            <label key={o} className={`flex min-h-11 min-w-14 cursor-pointer items-center justify-center rounded-lg border px-4 text-sm font-semibold ${v === o ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]' : 'border-slate-200 text-slate-600'}`}>
               <input type="radio" className="sr-only" name={field.key} checked={v === o} onChange={() => onChange(o)} />
               {o}
             </label>
@@ -44,13 +44,15 @@ const Field: React.FC<{ field: FormField; value: unknown; onChange: (v: string) 
       <div>{label}
         <select id={id} value={v} onChange={(e) => onChange(e.target.value)} className={inputCls}>
           <option value="">Select…</option>
+          {/* An answer from an older version of the form stays selectable. */}
+          {v && !(field.options ?? []).includes(v) && <option>{v}</option>}
           {(field.options ?? []).map((o) => <option key={o}>{o}</option>)}
         </select>
       </div>
     );
   }
   const htmlType = field.type === 'tel' ? 'tel' : field.type === 'email' ? 'email' : field.type === 'date' ? 'date' : 'text';
-  return <div>{label}<input id={id} type={htmlType} value={v} onChange={(e) => onChange(e.target.value)} className={inputCls} autoComplete="off" /></div>;
+  return <div>{label}<input id={id} type={htmlType} value={v} readOnly={readOnly} onChange={(e) => onChange(e.target.value)} className={`${inputCls} ${readOnly ? 'bg-slate-100' : ''}`} autoComplete="off" /></div>;
 };
 
 export interface SignPayload {
@@ -62,6 +64,8 @@ export interface SignPayload {
   signatureImage: string;
   signatureInputType: SignatureInputType;
   presenceConfirmed: boolean;
+  /** Consent agreement only: siblings this same signature also covers. */
+  alsoSwimmerIds?: number[];
 }
 
 interface Props {
@@ -71,19 +75,22 @@ interface Props {
   assisted?: boolean;
   initial?: FormValues;
   defaultSignerName?: string;
+  /** Other under-18 swimmers who still need this same form. */
+  siblings?: Array<{ id: number; firstName: string }>;
   /** Resolve with an error message to show, or null on success. */
   onSubmit: (payload: SignPayload) => Promise<string | null>;
   onCancel: () => void;
 }
 
-export const FormSigner: React.FC<Props> = ({ template, swimmer, assisted, initial, defaultSignerName, onSubmit, onCancel }) => {
+export const FormSigner: React.FC<Props> = ({ template, swimmer, assisted, initial, defaultSignerName, siblings = [], onSubmit, onCancel }) => {
   const [data, setData] = useState<FormValues>({ ...(initial ?? {}), __ack: template.declarations.map(() => false) });
   const [signerName, setSignerName] = useState(defaultSignerName ?? '');
   const age = swimmer ? ageOn(swimmer.dob) : null;
   const isAdult = age !== null && age >= 18;
-  const [role, setRole] = useState<'parent' | 'guardian' | 'adult_swimmer'>(isAdult ? 'adult_swimmer' : 'parent');
+  const [role, setRole] = useState<'parent' | 'guardian' | 'adult_swimmer'>(isAdult ? 'adult_swimmer' : initial && /^(legal guardian|grandparent|aunt|sibling|other)/i.test(String(initial['signerRelationship'] ?? initial['relationship'] ?? '')) ? 'guardian' : 'parent');
   const [sig, setSig] = useState<{ png: string | null; type: SignatureInputType }>({ png: null, type: 'unknown' });
   const [present, setPresent] = useState(false);
+  const [also, setAlso] = useState<number[]>(() => (template.type === 'consent_agreement' ? siblings.map((s) => s.id) : []));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -105,6 +112,7 @@ export const FormSigner: React.FC<Props> = ({ template, swimmer, assisted, initi
       signatureImage: sig.png,
       signatureInputType: sig.type,
       presenceConfirmed: present,
+      ...(also.length > 0 ? { alsoSwimmerIds: also } : {}),
     });
     setBusy(false);
     if (msg) setError(msg);
@@ -130,11 +138,20 @@ export const FormSigner: React.FC<Props> = ({ template, swimmer, assisted, initi
           <div>
             <h3 className="text-sm font-bold text-[#0B1F3A]">{section.title}</h3>
             {section.description && <p className="text-xs text-slate-500">{section.description}</p>}
+            {section.fields.filter((f) => f.type === 'yesno' && f.required && !f.showIf).length >= 3 && (
+              <button
+                type="button"
+                onClick={() => setData((d) => ({ ...d, ...Object.fromEntries(section.fields.filter((f) => f.type === 'yesno' && f.required && !f.showIf && !d[f.key]).map((f) => [f.key, 'No'])) }))}
+                className="mt-2 min-h-11 rounded-lg border border-[#0284C7] px-4 text-xs font-semibold text-[#0284C7]"
+              >
+                None of these apply: answer No to the rest
+              </button>
+            )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             {section.fields.filter((f) => isVisible(f, data)).map((f) => (
               <div key={f.key} className={f.type === 'textarea' || f.type === 'yesno' || f.type === 'statement' ? 'sm:col-span-2' : ''}>
-                <Field field={f} value={data[f.key]} onChange={(v) => set(f.key, v)} />
+                <Field field={f} value={data[f.key]} readOnly={f.key === 'programme' && Boolean(initial?.['programme'])} onChange={(v) => set(f.key, v)} />
               </div>
             ))}
           </div>
@@ -179,6 +196,18 @@ export const FormSigner: React.FC<Props> = ({ template, swimmer, assisted, initi
             </select>
           </div>
         </div>
+        {template.type === 'consent_agreement' && siblings.length > 0 && !isAdult && (
+          <fieldset className="rounded-lg border border-slate-200 bg-white p-3">
+            <legend className="sr-only">Also sign for</legend>
+            <p className="text-sm font-semibold text-[#0B1F3A]">This signature also covers</p>
+            {siblings.map((s) => (
+              <label key={s.id} className="flex min-h-11 items-center gap-3 text-sm text-slate-700">
+                <input type="checkbox" className="h-5 w-5 accent-[#0284C7]" checked={also.includes(s.id)} onChange={(e) => setAlso((a) => (e.target.checked ? [...a, s.id] : a.filter((x) => x !== s.id)))} />
+                {s.firstName}
+              </label>
+            ))}
+          </fieldset>
+        )}
         <SignaturePad onChange={(png, type) => setSig({ png, type })} disabled={busy} />
         {assisted && (
           <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">

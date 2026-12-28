@@ -18,7 +18,7 @@ PSQL=(psql -h "$SQL_HOST" -p "${SQL_PORT:-5432}" -U "$SQL_USER" -d "$SQL_DB_NAME
 npx drizzle-kit push --force >/dev/null
 "${PSQL[@]}" -f db/hardening.sql >/dev/null 2>&1
 export NODE_ENV=production SEED_DEMO_DATA=true SUPERADMIN_EMAIL=root@test.local \
-  STAFF_HOSTS=staff.test PORT=3999 CLIENT_URL=https://client.test
+  STAFF_HOSTS=staff.test PORT=3999 CLIENT_URL=https://client.test APP_ORIGINS=capacitor://localhost
 if (echo > /dev/tcp/127.0.0.1/3999) 2>/dev/null; then echo "Port 3999 already in use"; exit 2; fi
 node --import tsx server.ts >"$WORK/server.log" 2>&1 &
 SERVER_PID=$!

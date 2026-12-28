@@ -38,3 +38,7 @@ Re-run `drizzle-kit push` then `db/hardening.sql`. Take a backup first.
 - The server injects the page description, canonical URL, Open Graph/Twitter tags and schema.org structured data (organisation plus one location per active branch) into the page, so crawlers get them without running JavaScript.
 - `/robots.txt` and `/sitemap.xml` are served by the app. Portals (`/staff`, `/admin`, `/superadmin`, `/coach`, `/parent`) and `/api` are sent with `X-Robots-Tag: noindex`; the staff hostname is blocked entirely.
 - After going live: add the site in Google Search Console, submit `https://<your-site>/sitemap.xml`, and request indexing of the home page. Claim a Google Business Profile for each branch.
+
+## Upgrade: onboarding, notices and mobile (December 2026)
+
+Existing databases: run `psql -f db/migrations/2026-12-onboarding-sync.sql` before starting the new version. It only adds columns and is safe to run twice.

@@ -100,6 +100,10 @@ export const crmAccounts = pgTable('crm_accounts', {
   whatsappNumber: text('whatsapp_number').notNull(),
   emergencyContactName: text('emergency_contact_name').notNull(),
   emergencyContactPhone: text('emergency_contact_phone').notNull(),
+  // Asked once at sign-up and reused to pre-fill every form.
+  guardianRelationship: text('guardian_relationship').notNull().default(''),
+  emergencyContactRelationship: text('emergency_contact_relationship').notNull().default(''),
+  preferredTrainingDays: jsonb('preferred_training_days').$type<string[]>().notNull().default([]),
   onboardingStatus: text('onboarding_status').notNull().default('pending_approval'),
   statusReason: text('status_reason').notNull().default(''),
   subscriptionPaused: boolean('subscription_paused').notNull().default(false),
@@ -140,6 +144,7 @@ export const crmSwimmerMedicalInfo = pgTable('crm_swimmer_medical_info', {
   doctorName: text('doctor_name').notNull().default(''),
   doctorPhone: text('doctor_phone').notNull().default(''),
   notes: text('notes').notNull().default(''),
+  updatedByEmail: text('updated_by_email').notNull().default(''),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 });
 
@@ -395,6 +400,7 @@ export const commsBroadcasts = pgTable('comms_broadcasts', {
   branchId: integer('branch_id').references(() => coreBranches.id),
   targetScope: text('target_scope').notNull(), // all | branch | programme | group | account
   targetLabel: text('target_label').notNull(),
+  targetId: integer('target_id'), // group or account id when the scope is group | account
   channel: text('channel').notNull(), // whatsapp | sms | email
   templateName: text('template_name').notNull(),
   subject: text('subject').notNull(),
@@ -462,6 +468,8 @@ export const billingPaymentChannels = pgTable('billing_payment_channels', {
   branchId: integer('branch_id').references(() => coreBranches.id),
   channelType: text('channel_type').notNull(), // till | paybill
   shortcode: text('shortcode').notNull(), // Till number or Paybill business number (5-7 digits)
+  // Paybill only. Blank = each family pays with its own Orion account code.
+  accountNumber: text('account_number').notNull().default(''),
   displayName: text('display_name').notNull().default(''), // name the payer sees on the M-Pesa prompt
   instructions: text('instructions').notNull().default(''), // optional extra guidance shown to parents
   status: text('status').notNull().default('pending'), // pending | active | retired | rejected

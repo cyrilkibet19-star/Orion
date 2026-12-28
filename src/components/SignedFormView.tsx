@@ -1,6 +1,6 @@
 import React from 'react';
 import { Printer } from 'lucide-react';
-import { FORM_TEMPLATES, isVisible, type FormType } from '../shared/formTemplates';
+import { FORM_TEMPLATES, RETIRED_FIELD_LABELS, isVisible, type FormType } from '../shared/formTemplates';
 import { OrionCrest } from './BrandMark';
 
 export interface SignedFormRecord {
@@ -81,6 +81,18 @@ export const SignedFormView: React.FC<{
             </section>
           );
         })}
+
+        {/* A signed form always shows everything that was signed, even questions since removed. */}
+        {Object.keys(RETIRED_FIELD_LABELS).some((k) => data[k]) && (
+          <section className="break-inside-avoid">
+            <h2 className="mb-2 text-sm font-bold text-[#0B1F3A]">Also answered on this version</h2>
+            <dl className="grid gap-x-6 gap-y-2 sm:grid-cols-2">
+              {Object.entries(RETIRED_FIELD_LABELS).filter(([k]) => data[k]).map(([k, label]) => (
+                <div key={k}><dt className="text-xs text-slate-500">{label}</dt><dd className="text-sm font-medium text-[#0B1F3A]">{String(data[k])}</dd></div>
+              ))}
+            </dl>
+          </section>
+        )}
 
         <section className="break-inside-avoid">
           <h2 className="mb-2 text-sm font-bold text-[#0B1F3A]">Declaration accepted</h2>

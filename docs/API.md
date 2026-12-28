@@ -26,6 +26,8 @@
 | GET | `/api/parent/pool-charges` | Signed-in user |  | Both |
 | GET | `/api/parent/overview` | Parent (own account) |  | Both |
 | POST | `/api/parent/onboarding` | Parent (own account) |  | Both |
+| POST | `/api/parent/swimmers` | Parent (own account) |  | Both |
+| PUT | `/api/parent/swimmers/:id/medical` | Parent (own account) |  | Both |
 | POST | `/api/parent/payments/submit` | Parent (own account) |  | Both |
 | POST | `/api/parent/shop/checkout` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/register` | Parent (own account) |  | Both |
@@ -72,11 +74,13 @@
 | GET | `/api/admin/inbox` | Admin (MFA, venue-scoped) | `admin:inbox` | Staff host only |
 | GET | `/api/admin/clients/:id` | Admin (MFA, venue-scoped) | `admin:clients` | Staff host only |
 | GET | `/api/admin/swimmers/:id/medical` | Admin (MFA, venue-scoped) | `admin:medical_view` | Staff host only |
+| PUT | `/api/admin/swimmers/:id/medical` | Admin (MFA, venue-scoped) | `admin:medical_view` | Staff host only |
 | POST | `/api/admin/inbox/:id/decide` | Admin (MFA, venue-scoped) | `admin:account_approve` | Staff host only |
 | POST | `/api/admin/price-overrides` | Admin (MFA, venue-scoped) | `admin:clients` | Staff host only |
 | POST | `/api/admin/price-overrides/:id/decide` | Admin (MFA, venue-scoped) | `admin:price_approve` | Staff host only |
 | GET | `/api/admin/assessments` | Admin (MFA, venue-scoped) | `admin:assessments` | Staff host only |
 | POST | `/api/admin/assessments/schedule` | Admin (MFA, venue-scoped) | `admin:assessments` | Staff host only |
+| POST | `/api/admin/swimmers/:id/place` | Admin (MFA, venue-scoped) | `admin:placement_approve` | Staff host only |
 | POST | `/api/admin/assessments/:id/approve-placement` | Admin (MFA, venue-scoped) | `admin:placement_approve` | Staff host only |
 | GET | `/api/admin/training` | Admin (MFA, venue-scoped) | `admin:training` | Staff host only |
 | POST | `/api/admin/training/groups` | Admin (MFA, venue-scoped) | `admin:training` | Staff host only |

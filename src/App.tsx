@@ -16,6 +16,7 @@ const ParentPayments = lazy(() => import('./pages/parent/ParentPayments'));
 const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
+const ParentHealth = lazy(() => import('./pages/parent/ParentHealth'));
 const ParentDocuments = lazy(() => import('./pages/parent/ParentDocuments'));
 
 // Coach PWA bundle
@@ -268,6 +269,7 @@ export default function App() {
               {/* Parent PWA */}
               <Route path="/parent" element={parentPage(<ParentHome />)} />
               <Route path="/parent/onboarding" element={parentPage(<ParentOnboarding />)} />
+              <Route path="/parent/health" element={parentPage(<ParentHealth />)} />
               <Route path="/parent/documents" element={parentPage(<ParentDocuments />)} />
               <Route path="/parent/payments" element={parentPage(<ParentPayments />)} />
               <Route path="/parent/shop" element={parentPage(<ParentShop />)} />

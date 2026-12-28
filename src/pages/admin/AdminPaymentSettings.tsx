@@ -4,7 +4,7 @@ import { authFetch } from '../../lib/firebase';
 import { buildPaymentInstructions, channelLabel, type ChannelType } from '../../shared/paymentChannel';
 
 interface Channel {
-  id: number; branchId: number | null; channelType: ChannelType; shortcode: string; displayName: string; instructions: string;
+  id: number; branchId: number | null; channelType: ChannelType; shortcode: string; accountNumber: string; displayName: string; instructions: string;
   status: string; proposedByEmail: string; approvedByEmail: string; decisionReason: string; proposedAt: string; activatedAt: string | null;
 }
 interface Data {
@@ -22,8 +22,7 @@ export default function AdminPaymentSettings() {
   const [scope, setScope] = useState(0);
   const [type, setType] = useState<ChannelType>('till');
   const [code, setCode] = useState('');
-  const [name, setName] = useState('');
-  const [extra, setExtra] = useState('');
+  const [account, setAccount] = useState('');
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(async () => {
@@ -39,11 +38,11 @@ export default function AdminPaymentSettings() {
     e.preventDefault();
     setBusy(true); setError(null); setNotice(null);
     try {
-      const res = await authFetch('/api/admin/payment-channels', { method: 'POST', body: JSON.stringify({ branchId: scope || null, channelType: type, shortcode: code, displayName: name, instructions: extra }) });
+      const res = await authFetch('/api/admin/payment-channels', { method: 'POST', body: JSON.stringify({ branchId: scope || null, channelType: type, shortcode: code, ...(type === 'paybill' ? { accountNumber: account } : {}) }) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Could not submit the change.');
-      setNotice('Change submitted. It takes effect once a second approver activates it.');
-      setCode(''); setName(''); setExtra('');
+      setNotice(data?.selfApprovalAllowed ? 'Submitted. Press Activate below to make it live.' : 'Change submitted. It takes effect once a second approver activates it.');
+      setCode(''); setAccount('');
       load();
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not submit the change.'); }
     finally { setBusy(false); }
@@ -64,7 +63,7 @@ export default function AdminPaymentSettings() {
   const pending = data.channels.filter((c) => c.status === 'pending');
   const history = data.channels.filter((c) => c.status === 'retired' || c.status === 'rejected').slice(0, 8);
   const previewOk = /^\d{5,7}$/.test(code.trim());
-  const preview = previewOk ? buildPaymentInstructions({ channelType: type, shortcode: code.trim(), displayName: name.trim(), instructions: extra }, 'OA-1042') : null;
+  const preview = previewOk ? buildPaymentInstructions({ channelType: type, shortcode: code.trim(), accountNumber: type === 'paybill' ? account.trim() : '', displayName: '', instructions: '' }, 'OA-1042') : null;
   const field = 'mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0284C7] focus:outline-none';
 
   return (
@@ -83,7 +82,7 @@ export default function AdminPaymentSettings() {
             <div className="flex items-center justify-between"><span className="text-xs font-semibold text-slate-500">{venueName(c.branchId)}</span><span className={`rounded px-2 py-0.5 text-[11px] font-semibold ${STATUS_STYLE['active']}`}>Active</span></div>
             <div className="mt-2 text-xs text-slate-500">{channelLabel(c.channelType)}</div>
             <div className="font-mono-num text-2xl font-bold text-[#0B1F3A]">{c.shortcode}</div>
-            {c.displayName && <div className="text-xs text-slate-500">Shows as “{c.displayName}”</div>}
+            {c.channelType === 'paybill' && <div className="text-xs text-slate-500">Account number: {c.accountNumber || 'each family’s Orion code'}</div>}
             <div className="mt-2 text-[11px] text-slate-400">Activated by {c.approvedByEmail || c.proposedByEmail}</div>
           </div>
         ))}
@@ -122,11 +121,11 @@ export default function AdminPaymentSettings() {
           </label>
           <fieldset><legend className="text-xs font-semibold text-slate-600">Channel</legend>
             <div className="mt-1 grid grid-cols-2 gap-2">
-              {(['till', 'paybill'] as const).map((t) => (
+              {(['paybill', 'till'] as const).map((t) => (
                 <label key={t} className={`cursor-pointer rounded-lg border p-3 text-sm ${type === t ? 'border-[#0284C7] bg-sky-50 ring-1 ring-[#0284C7]' : 'border-slate-200'}`}>
                   <input type="radio" name="ch" className="sr-only" checked={type === t} onChange={() => setType(t)} />
                   <div className="font-semibold text-[#0B1F3A]">{channelLabel(t)}</div>
-                  <div className="text-xs text-slate-500">{t === 'till' ? 'Buy Goods and Services. No account number.' : 'Business number plus account number.'}</div>
+                  <div className="text-xs text-slate-500">{t === 'till' ? 'One till number.' : 'Business number and account number.'}</div>
                 </label>
               ))}
             </div>
@@ -134,14 +133,14 @@ export default function AdminPaymentSettings() {
           <label className="block text-xs font-semibold text-slate-600">{type === 'till' ? 'Till number' : 'Business number'}
             <input className={field} inputMode="numeric" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, '').slice(0, 7))} placeholder="5 to 7 digits" required />
           </label>
-          <label className="block text-xs font-semibold text-slate-600">Name shown on the M-Pesa prompt (optional)
-            <input className={field} value={name} maxLength={80} onChange={(e) => setName(e.target.value)} />
-          </label>
-          <label className="block text-xs font-semibold text-slate-600">Extra guidance for parents (optional)
-            <textarea className={field} rows={2} maxLength={500} value={extra} onChange={(e) => setExtra(e.target.value)} />
-          </label>
+          {type === 'paybill' && (
+            <label className="block text-xs font-semibold text-slate-600">Account number
+              <input className={field} value={account} maxLength={20} onChange={(e) => setAccount(e.target.value)} placeholder="Blank = each family’s Orion code" />
+              <span className="mt-1 block font-normal text-slate-500">Leave blank so payments match to families automatically. Fill it in only if your bank gives you one fixed account number.</span>
+            </label>
+          )}
           <button type="submit" disabled={busy || !previewOk} className="rounded-lg bg-[#0B1F3A] px-4 py-2.5 text-sm font-semibold text-white disabled:opacity-40">{busy ? 'Submitting…' : 'Submit for approval'}</button>
-          <p className="flex items-start gap-1.5 text-xs text-slate-500"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />Changing where money is paid is high risk, so a second owner must activate it. Every step is audit-logged.</p>
+          <p className="flex items-start gap-1.5 text-xs text-slate-500"><ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />Changing where money is paid is high risk, so {data.selfApprovalAllowed ? 'it is confirmed in a second step' : 'a second owner must activate it'}. Every step is audit-logged.</p>
         </div>
         <div>
           <h2 className="font-display text-sm font-bold text-[#0B1F3A]">What parents will see</h2>
@@ -151,7 +150,6 @@ export default function AdminPaymentSettings() {
               <div className="grid grid-cols-2 gap-2">{preview.fields.map((f) => <div key={f.key} className="rounded-lg border border-slate-200 bg-white p-2"><div className="text-[11px] text-slate-500">{f.label}</div><div className="font-mono-num font-bold">{f.value}</div></div>)}</div>
               <ol className="list-decimal space-y-1 pl-5 text-slate-700">{preview.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
               <p className="text-xs text-amber-800">{preview.note}</p>
-              {extra && <p className="text-xs text-slate-600">{extra}</p>}
             </div>
           ) : <p className="mt-2 rounded-xl border border-dashed border-slate-300 p-4 text-sm text-slate-500">Enter a 5 to 7 digit number to preview the parent instructions.</p>}
         </div>

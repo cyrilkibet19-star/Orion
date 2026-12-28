@@ -10,6 +10,7 @@ import {
   type MultiFactorResolver,
   type TotpSecret,
 } from 'firebase/auth';
+import { apiUrl } from './api';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
@@ -31,7 +32,7 @@ export async function authFetch(input: string, init: RequestInit = {}): Promise<
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {
     headers.set('Content-Type', 'application/json');
   }
-  return fetch(input, { ...init, headers });
+  return fetch(apiUrl(input), { ...init, headers });
 }
 
 // ---------------------------------------------------------------------------

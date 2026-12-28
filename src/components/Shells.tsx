@@ -27,6 +27,9 @@ import {
   Users,
   Waves,
   SlidersHorizontal,
+  HeartPulse,
+  MoreHorizontal,
+  X,
 } from 'lucide-react';
 import { useAuth, useCapabilities } from '../lib/authContext';
 import { useSurface } from '../lib/surface';
@@ -53,6 +56,7 @@ const SUPERADMIN_JUMP_GROUPS = [
       { path: '/parent', label: 'Parent · Home' },
       { path: '/parent/onboarding', label: 'Parent · Onboarding' },
       { path: '/parent/documents', label: 'Parent · Documents & Signatures' },
+      { path: '/parent/health', label: 'Parent · Health information' },
       { path: '/parent/calendar', label: 'Parent · Calendar' },
       { path: '/parent/payments', label: 'Parent · Payments' },
       { path: '/parent/shop', label: 'Parent · Shop' },
@@ -182,16 +186,51 @@ export const PortalRoleSwitcher: React.FC = () => {
   );
 };
 
+interface TabItem { to: string; label: string; icon: React.ComponentType<{ className?: string }>; end?: boolean }
+
+/** Phone navigation: up to four main tabs plus "More", clear of the home indicator. Nothing is hidden behind a sideways scroll. */
+const MobileTabs: React.FC<{ main: TabItem[]; more: TabItem[]; extra?: React.ReactNode }> = ({ main, more, extra }) => {
+  const [open, setOpen] = useState(false);
+  const { pathname } = useLocation();
+  const { signOutUser } = useAuth();
+  const inMore = more.some((m) => m.to === pathname);
+  const cls = (on: boolean) => `flex flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-semibold ${on ? 'text-[#0284C7]' : 'text-slate-500'}`;
+  return (
+    <div className="md:hidden no-print">
+      {open && (
+        <div className="fixed inset-0 z-40 bg-[#0B1F3A]/50" onClick={() => setOpen(false)}>
+          <div role="dialog" aria-label="More" onClick={(e) => e.stopPropagation()} className="absolute inset-x-0 bottom-0 max-h-[80vh] space-y-1 overflow-y-auto rounded-t-2xl bg-white p-4 pb-[calc(5rem+env(safe-area-inset-bottom))]">
+            <div className="flex items-center justify-between"><span className="font-display text-base font-bold text-[#0B1F3A]">More</span>
+              <button type="button" aria-label="Close" onClick={() => setOpen(false)} className="flex h-11 w-11 items-center justify-center text-slate-500"><X className="h-5 w-5" /></button></div>
+            {more.map(({ to, label, icon: Icon }) => (
+              <NavLink key={to} to={to} onClick={() => setOpen(false)} className="flex min-h-12 items-center gap-3 rounded-xl px-2 text-sm font-semibold text-[#0B1F3A]"><Icon className="h-5 w-5 text-[#0284C7]" />{label}</NavLink>
+            ))}
+            {extra && <div className="flex flex-wrap gap-2 border-t border-slate-100 py-3">{extra}</div>}
+            <button type="button" onClick={signOutUser} className="flex min-h-12 w-full items-center gap-3 rounded-xl px-2 text-sm font-semibold text-red-700"><LogOut className="h-5 w-5" />Sign out</button>
+          </div>
+        </div>
+      )}
+      <nav aria-label="Main" className="fixed inset-x-0 bottom-0 z-50 flex h-[calc(3.75rem+env(safe-area-inset-bottom))] border-t border-slate-200 bg-white pb-[env(safe-area-inset-bottom)]">
+        {main.map(({ to, label, icon: Icon, end }) => (
+          <NavLink key={to} to={to} end={end} onClick={() => setOpen(false)} className={({ isActive }) => cls(isActive && !open)}><Icon className="h-5 w-5" /><span>{label}</span></NavLink>
+        ))}
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} className={cls(open || inMore)}><MoreHorizontal className="h-5 w-5" /><span>More</span></button>
+      </nav>
+    </div>
+  );
+};
+
 export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { session, signOutUser } = useAuth();
   const navItems = [
     { to: '/parent', label: 'Home', icon: Home, end: true },
-    { to: '/parent/onboarding', label: 'Onboard', icon: UserCheck },
-    { to: '/parent/documents', label: 'Documents', icon: FileText },
+    { to: '/parent/calendar', label: 'Calendar', icon: CalendarDays },
     { to: '/parent/payments', label: 'Payments', icon: CreditCard },
+    { to: '/parent/documents', label: 'Documents', icon: FileText },
+    { to: '/parent/onboarding', label: 'Sign-up & swimmers', icon: UserCheck },
+    { to: '/parent/health', label: 'Health', icon: HeartPulse },
     { to: '/parent/shop', label: 'Shop', icon: ShoppingBag },
     { to: '/parent/events', label: 'Events', icon: Calendar },
-    { to: '/parent/calendar', label: 'Calendar', icon: CalendarDays },
   ];
 
   return (
@@ -205,7 +244,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
             </span>
           </Link>
 
-          <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-300">
+          <nav className="hidden md:flex min-w-0 items-center gap-5 overflow-x-auto text-sm font-medium text-slate-300">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
@@ -234,21 +273,13 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton />
-            <SuperadminPageJump />
-            <PortalRoleSwitcher />
-            <Link
-              to="/parent/preferences"
-              title="Communication preferences"
-              className="md:hidden p-2 rounded-lg text-slate-300 hover:text-white"
-            >
-              <Settings className="h-4 w-4" />
-            </Link>
+            <div className="hidden items-center gap-2.5 md:flex"><SuperadminPageJump /><PortalRoleSwitcher /></div>
             {session && (
               <button
                 type="button"
                 onClick={signOutUser}
                 title="Sign out"
-                className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
+                className="hidden md:block p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 transition-colors"
               >
                 <LogOut className="h-4 w-4" />
               </button>
@@ -257,30 +288,15 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
         </div>
       </header>
 
-      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 md:pb-10">
+      <main className="flex-1 max-w-6xl w-full mx-auto px-4 sm:px-6 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:py-6 md:pb-10">
         {children}
       </main>
 
-      <nav className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 flex overflow-x-auto h-14 no-print">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.end}
-              className={({ isActive }) =>
-                `flex min-w-[4.25rem] flex-1 flex-col items-center justify-center gap-0.5 text-[11px] font-medium transition-colors ${
-                  isActive ? 'text-[#0284C7]' : 'text-slate-500 hover:text-slate-900'
-                }`
-              }
-            >
-              <Icon className="h-4 w-4" />
-              <span>{item.label}</span>
-            </NavLink>
-          );
-        })}
-      </nav>
+      <MobileTabs
+        main={navItems.slice(0, 4)}
+        more={[...navItems.slice(4), { to: '/parent/preferences', label: 'Message preferences', icon: Settings }]}
+        extra={<><SuperadminPageJump /><PortalRoleSwitcher /></>}
+      />
 
       <OfflineIndicator />
     </div>
@@ -308,7 +324,7 @@ export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }
             </span>
           </Link>
 
-          <nav className="flex items-center gap-5 overflow-x-auto text-sm font-medium text-slate-300">
+          <nav className="hidden md:flex min-w-0 items-center gap-5 overflow-x-auto text-sm font-medium text-slate-300">
             {navItems.map((item) => (
               <NavLink
                 key={item.to}
@@ -327,13 +343,12 @@ export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton />
-            <SuperadminPageJump />
-            <PortalRoleSwitcher />
+            <div className="hidden items-center gap-2.5 md:flex"><SuperadminPageJump /><PortalRoleSwitcher /></div>
             <button
               type="button"
               onClick={signOutUser}
               title="Sign out"
-              className="p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
+              className="hidden md:block p-2 rounded-lg text-slate-300 hover:text-white hover:bg-white/10"
             >
               <LogOut className="h-4 w-4" />
             </button>
@@ -341,9 +356,10 @@ export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }
         </div>
       </header>
 
-      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-6 pb-20">
+      <main className="flex-1 max-w-5xl w-full mx-auto px-4 sm:px-6 py-5 pb-[calc(6rem+env(safe-area-inset-bottom))] md:py-6">
         {children}
       </main>
+      <MobileTabs main={navItems.slice(0, 4)} more={navItems.slice(4)} extra={<><SuperadminPageJump /><PortalRoleSwitcher /></>} />
       <OfflineIndicator />
     </div>
   );
@@ -377,8 +393,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
         { to: '/admin/attendance', label: 'Attendance', icon: ClipboardCheck, show: isSuperadmin || has('attendance:record') },
         { to: '/admin/calendar', label: 'Calendar', icon: CalendarDays, show: true },
         { to: '/admin', label: 'Owner Exceptions', icon: ShieldAlert, show: isSuperadmin || role === 'owner' || has('owner:dashboard') || true, end: true },
-        { to: '/admin/inbox', label: 'Client Inbox', icon: Inbox, show: isSuperadmin || has('admin:inbox') || true },
-        { to: '/admin/clients/1', label: 'Client 360 (OA-1042)', icon: Users, show: isSuperadmin },
+        { to: '/admin/inbox', label: 'Client Approvals', icon: Inbox, show: isSuperadmin || has('admin:inbox') || true },
         { to: '/admin/assessments', label: 'Assessments', icon: ClipboardCheck, show: isSuperadmin || has('admin:assessments') || true },
         { to: '/admin/training', label: 'Timetables & Groups', icon: Waves, show: isSuperadmin || has('admin:training') || true },
         { to: '/admin/attendance/conflicts', label: 'Sync Conflicts', icon: GitCompareArrows, show: isSuperadmin || has('admin:conflicts') || true },
@@ -488,11 +503,12 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
             <button
               type="button"
               onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              className="lg:hidden rounded-lg border border-slate-200 px-2.5 py-1.5 text-xs font-medium text-slate-700"
+              aria-expanded={mobileMenuOpen}
+              className="lg:hidden min-h-11 rounded-lg border border-slate-200 px-3.5 text-sm font-semibold text-slate-700"
             >
               Menu
             </button>
-            <div className="text-sm font-semibold text-[#0B1F3A] truncate">{currentTitle}</div>
+            <div className="hidden truncate text-sm font-semibold text-[#0B1F3A] sm:block">{currentTitle}</div>
           </div>
 
           <div className="flex items-center gap-3 shrink-0">
@@ -503,7 +519,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
                 aria-label="Select active branch"
                 value={selectedBranchId}
                 onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-[#0B1F3A] focus:border-[#0284C7] focus:outline-none"
+                className="rounded-lg border border-slate-200 max-w-[11rem] bg-slate-50 px-2.5 py-1.5 text-xs font-medium text-[#0B1F3A] focus:border-[#0284C7] focus:outline-none"
               >
                 <option value={0}>All Branches</option>
                 {session?.branches.map((b) => (
@@ -514,8 +530,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
               </select>
             </div>
 
-            <SuperadminPageJump />
-            <PortalRoleSwitcher />
+            <div className="hidden items-center gap-3 lg:flex"><SuperadminPageJump /><PortalRoleSwitcher /></div>
 
             <button
               type="button"
@@ -529,24 +544,21 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
         </header>
 
         {mobileMenuOpen && (
-          <div className="lg:hidden bg-[#0B1F3A] text-white px-4 py-3 border-b border-slate-800 grid grid-cols-2 gap-2">
-            {navGroups
-              .flatMap((g) => g.items)
-              .map((item) => (
-                <NavLink
-                  key={item.to}
-                  to={item.to}
-                  end={item.end}
-                  onClick={() => setMobileMenuOpen(false)}
-                  className={({ isActive }) =>
-                    `rounded-lg px-3 py-2 text-xs font-medium ${
-                      isActive ? 'bg-[#0284C7] text-white' : 'text-slate-300 bg-white/5'
-                    }`
-                  }
-                >
-                  {item.label}
-                </NavLink>
-              ))}
+          <div className="max-h-[75vh] space-y-4 overflow-y-auto border-b border-slate-800 bg-[#0B1F3A] px-4 py-4 text-white lg:hidden">
+            {navGroups.map((g) => ({ ...g, items: g.items.filter((i) => i.show) })).filter((g) => g.items.length > 0).map((g) => (
+              <div key={g.label}>
+                <div className="mb-1.5 text-xs font-semibold text-slate-400">{g.label}</div>
+                <div className="grid grid-cols-2 gap-2">
+                  {g.items.map((item) => (
+                    <NavLink key={item.to} to={item.to} end={item.end} onClick={() => setMobileMenuOpen(false)}
+                      className={({ isActive }) => `flex min-h-11 items-center rounded-lg px-3 text-sm font-medium ${isActive ? 'bg-[#0284C7] text-white' : 'bg-white/5 text-slate-200'}`}>
+                      {item.label}
+                    </NavLink>
+                  ))}
+                </div>
+              </div>
+            ))}
+            <div className="flex flex-wrap gap-2 border-t border-white/10 pt-3"><SuperadminPageJump /><PortalRoleSwitcher /></div>
           </div>
         )}
 
