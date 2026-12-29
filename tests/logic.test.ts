@@ -335,6 +335,24 @@ check('new client pays 900 for each session left this month, later months at the
   assert.ok(!quoteNewPlan(s, 4, '2027-01-18', plan('2027-01-18')).ok, 'at most 3 months');
   assert.ok(!quoteNewPlan([1, 2, 3, 4, 5, 6].map((d) => mk(d, d)), 1, '2027-01-18', plan('2027-01-18')).ok, 'no 6-session package');
 });
+check('sessions that start in week 2, 3 or 4 are counted, even for a client who joined before the month', () => {
+  // February 2027: Mondays 1 8 15 22, Wednesdays 3 10 17 24.
+  const from = (d: string, to: string | null = null) => [mk(1, 1), mk(2, 3)].map((s) => ({ ...s, effectiveFrom: d, effectiveTo: to }));
+  const q = (s: ReturnType<typeof from>, months = 1, start = '2027-02-01', today = '2027-01-28') => quoteNewPlan(s, months, start, plan(today));
+  assert.equal(total(q(from('2027-02-01'))), 7200, 'all four weeks');
+  assert.equal(total(q(from('2027-02-08'))), 6 * 900, 'from week 2');
+  assert.equal(total(q(from('2027-02-15'))), 4 * 900, 'from week 3');
+  assert.equal(total(q(from('2027-02-22'))), 2 * 900, 'from week 4');
+  assert.equal(total(q(from('2027-02-15'), 2)), 4 * 900 + 7200, 'then a full March');
+  assert.equal(total(q(from('2027-02-15'), 1, '2027-01-28')), 4 * 900, 'nothing left in January: February is month one, still counted');
+  assert.equal(total(q(from('2026-01-01', '2027-02-12'))), 4 * 900, 'sessions that stop early');
+  assert.ok(!q(from('2026-01-01', '2027-02-12'), 2).ok, 'no month without sessions is sold');
+  const rate = quoteNewPlan(from('2027-02-15'), 1, '2027-02-01', plan('2027-01-28', { rules: { ...DEFAULT_BILLING_RULES, sessionRateKes: 1000 } }));
+  assert.equal(total(rate), 4000, 'the price from Settings');
+  const running = [{ startDate: '2027-01-01', endDate: '2027-03-31', sessionsPerWeek: 2, monthlyFeeKes: 7200 }];
+  const extra = { ...mk(3, 5), effectiveFrom: '2027-02-19' }; // Fridays 19 and 26
+  assert.equal(total(quoteChange(running, [mk(1, 1), mk(2, 3), extra], [extra], plan('2027-02-03'))), 2 * 900 + 3600, 'an added day that starts late');
+});
 check('upgrade: full difference before the 15th, half from the 15th, full for later paid months', () => {
   const now = [{ startDate: '2027-02-01', endDate: '2027-03-31', sessionsPerWeek: 2, monthlyFeeKes: 7200 }];
   const s = [mk(1, 1), mk(2, 3), mk(3, 5)];

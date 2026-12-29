@@ -167,7 +167,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
           if (others.some((o) => o.s.id === to!.id)) throw new HttpError(409, `${sw.firstName} is already in ${describeSlot(to!)}.`);
           if (others.some((o) => o.s.id !== from.id && swimmerClash(o.s, to!))) throw new HttpError(409, `${sw.firstName} has another session at that time.`);
           await releaseBooking(tx, r);
-          await tx.insert(opsSlotBookings).values({ slotId: to!.id, swimmerId: r.swimmerId, accountId: r.accountId, status: 'booked', confirmation: 'confirmed', startsOn: r.startsOn, endsOn: r.endsOn, createdByEmail: ctx.user.email });
+          await tx.insert(opsSlotBookings).values({ slotId: to!.id, swimmerId: r.swimmerId, accountId: r.accountId, status: 'booked', confirmation: 'confirmed', startsOn: r.startsOn ?? new Date(r.createdAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10), endsOn: r.endsOn, createdByEmail: ctx.user.email });
           await notifyFamily(tx, account, `${sw.firstName}'s training time has changed`, `${sw.firstName} now trains on ${describeSlot(to!)} instead of ${describeSlot(from)}.${note ? ` ${note}` : ''}`, ctx.user.email);
         }
         await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, `SLOT_PICK_${{ confirm: 'CONFIRMED', decline: 'DECLINED', move: 'MOVED' }[action]}`, 'ops_slot_bookings', r.id, `${account.accountCode} ${sw.firstName}: ${describeSlot(from)}${to ? ` -> ${describeSlot(to)}` : ''}${note ? ` (${note})` : ''}`));

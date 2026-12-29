@@ -89,7 +89,7 @@ import {
   type FormType,
 } from './src/shared/formTemplates.ts';
 
-import { lastDayOf } from './src/shared/billing.ts';
+import { lastDayOf, monthCharge } from './src/shared/billing.ts';
 import { effectiveCapabilities } from './src/shared/authority.ts';
 import { can, type Deps } from './src/server/deps.ts';
 import { HttpError, allocate, applyCredit, applyPayment, balanceOf, creditFor, isLive, raiseInvoice, newNumber, undoPayment, type Tx } from './src/server/money.ts';
@@ -1737,14 +1737,16 @@ async function startServer() {
    * slots after a plan ended. Issuing a run gives them a one-month plan, so nobody is charged twice.
    */
   async function runCandidates(ctx: { scopeBranchId: number | null }, month: string) {
-    const [accounts, swimmers, bookings, packages, overrides, covered] = await Promise.all([
+    const [accounts, swimmers, bookings, packages, overrides, covered, rules, closures] = await Promise.all([
       db.select().from(crmAccounts).orderBy(asc(crmAccounts.id)),
       db.select().from(crmSwimmers).orderBy(asc(crmSwimmers.id)),
-      db.select({ swimmerId: opsSlotBookings.swimmerId, endsOn: opsSlotBookings.endsOn, startsOn: opsSlotBookings.startsOn, programmeId: opsSlots.programmeId }).from(opsSlotBookings)
+      db.select({ swimmerId: opsSlotBookings.swimmerId, endsOn: opsSlotBookings.endsOn, startsOn: opsSlotBookings.startsOn, createdAt: opsSlotBookings.createdAt, programmeId: opsSlots.programmeId, slot: opsSlots }).from(opsSlotBookings)
         .innerJoin(opsSlots, eq(opsSlots.id, opsSlotBookings.slotId)).where(and(eq(opsSlotBookings.status, 'booked'), eq(opsSlots.kind, 'regular'), eq(opsSlots.status, 'active'))),
       db.select().from(academyPackages).where(eq(academyPackages.active, true)),
       db.select().from(billingPriceOverrides),
       coveredSwimmers(db, month),
+      loadBillingRules(),
+      db.select().from(opsCalendarEvents).where(and(eq(opsCalendarEvents.kind, 'closure'), eq(opsCalendarEvents.status, 'active'))),
     ]);
     return accounts.filter((a) => branchAllowed(ctx, a.branchId)).map((acc) => {
       const approved = BILLABLE_STATUSES.includes(acc.onboardingStatus);
@@ -1753,8 +1755,15 @@ async function startServer() {
       const lines = all.map((sw) => {
         const held = bookings.filter((b) => b.swimmerId === sw.id && (!b.endsOn || b.endsOn > `${month}-01`) && (!b.startsOn || b.startsOn <= `${month}-31`));
         const days = held.length;
-        const fee = packages.find((k) => k.programmeId === (sw.programmeId ?? acc.preferredProgrammeId ?? held[0]?.programmeId) && k.sessionsIncluded === days * WEEKS_PER_MONTH)?.priceKes ?? 0;
-        return { sw, days, fee, onPlan: covered.has(sw.id) };
+        const tier = packages.find((k) => k.programmeId === (sw.programmeId ?? acc.preferredProgrammeId ?? held[0]?.programmeId) && k.sessionsIncluded === days * WEEKS_PER_MONTH)?.priceKes ?? 0;
+        // Each day counts from when the swimmer got it to when it stops, so a part month is charged per session.
+        const slots = held.map(({ slot, ...b }) => {
+          const since = b.startsOn ?? new Date(b.createdAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10);
+          return { ...slot, effectiveFrom: since > slot.effectiveFrom ? since : slot.effectiveFrom, effectiveTo: [b.endsOn, slot.effectiveTo].filter((x): x is string => x !== null).sort()[0] ?? null };
+        });
+        const isClosed = (d: string) => closures.some((c) => (c.branchId === null || c.branchId === acc.branchId) && c.startDate <= d && d <= c.endDate);
+        const charge = tier > 0 ? monthCharge(slots, month, `${month}-01`, tier, { today: '', now: '00:00', isClosed, rules }) : null;
+        return { sw, days, tier, fee: charge?.amountKes ?? 0, label: charge?.label ?? '', onPlan: covered.has(sw.id) };
       });
       const bill = approved && !acc.subscriptionPaused ? lines.filter((l) => !l.onPlan && l.days > 0 && l.fee > 0) : [];
       const baseKes = bill.reduce((n, l) => n + l.fee, 0);
@@ -1763,7 +1772,7 @@ async function startServer() {
       if (!approved) flags.push('Account not approved');
       if (approved && lines.some((l) => l.onPlan)) flags.push('Paid through a plan');
       if (approved && lines.some((l) => !l.onPlan && l.days === 0)) flags.push('No training days picked');
-      if (approved && lines.some((l) => !l.onPlan && l.days > 0 && l.fee === 0)) flags.push('No package for that number of days');
+      if (approved && lines.some((l) => !l.onPlan && l.days > 0 && l.tier === 0)) flags.push('No package for that number of days');
       return { acc, bill, discount, baseKes, discountKes: bill.reduce((n, l) => n + Math.round((l.fee * discount) / 100), 0), flags, swimmerCount: all.length };
     });
   }
@@ -1803,7 +1812,7 @@ async function startServer() {
           const amountKes = l.fee - Math.round((l.fee * r.discount) / 100);
           const made = await db.insert(billingInvoices).values({
             accountId: r.acc.id, branchId: r.acc.branchId, invoiceNumber: number(r.acc.accountCode, l.sw.id), billingMonth, category: 'tuition',
-            description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week, ${billingMonth}${r.discount ? ` (${r.discount}% discount)` : ''}`,
+            description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week. ${l.label}${r.discount ? ` (${r.discount}% discount)` : ''}`,
             amountKes, status: 'draft', dueDate: `${billingMonth}-10`,
           }).onConflictDoNothing().returning();
           createdCount += made.length;
@@ -1828,7 +1837,7 @@ async function startServer() {
             droppedCount++;
             return;
           }
-          await tx.insert(billingSubscriptions).values({ accountId: draft.accountId, swimmerId: sid, sessionsPerWeek: line.days, monthlyFeeKes: line.fee, startDate: `${billingMonth}-01`, endDate: lastDayOf(billingMonth), createdByEmail: ctx.user.email });
+          await tx.insert(billingSubscriptions).values({ accountId: draft.accountId, swimmerId: sid, sessionsPerWeek: line.days, monthlyFeeKes: line.tier, startDate: `${billingMonth}-01`, endDate: lastDayOf(billingMonth), createdByEmail: ctx.user.email });
           await tx.update(billingInvoices).set({ status: draft.amountKes === 0 ? 'paid' : 'issued' }).where(eq(billingInvoices.id, draft.id));
           await applyCredit(tx, draft.accountId);
           issuedCount++;

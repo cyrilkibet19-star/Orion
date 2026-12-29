@@ -943,6 +943,19 @@ async function main() {
     assert.ok(both.every((r) => r.status === 200));
     assert.equal((await balance(fam.who)).balanceKes, before + q.totalKes);
   });
+  await t('slots that start later in a month are charged per session, at the price in Settings', async () => {
+    const m1 = addMonths(today.slice(0, 7), 1);
+    const late = (await mkSlots([1], { effectiveFrom: `${m1}-15`, startTime: '06:00', endTime: '07:00' }))[0]!;
+    let n = 0;
+    for (let d = `${m1}-15`; d.slice(0, 7) === m1; d = addDays(d, 1)) if (dayOfWeekOf(d) === 1) n++;
+    const price = async () => (await planPost(fam.who, 'quote', { swimmerId: tomi, slotIds: [late], months: 1, startDate: start })).json.quote;
+    const q = await price();
+    assert.equal(q.totalKes, n * 900);
+    assert.match(q.lines[0].label, /sessions? × 900/);
+    assert.equal((await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 800 })).status, 200);
+    assert.equal((await price()).totalKes, n * 800);
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 900 });
+  });
   await t('two families, one place left: one gets it, the other is charged nothing', async () => {
     const last = (await mkSlots([3], { capacity: 1, startTime: '20:00', endTime: '21:00' }))[0]!;
     const before = (await balance(fam.who)).balanceKes + (await balance(p2.who)).balanceKes;

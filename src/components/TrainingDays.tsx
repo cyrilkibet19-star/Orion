@@ -4,7 +4,7 @@ import { authFetch } from '../lib/firebase';
 import { useLiveRefresh } from '../lib/api';
 import { DAY_LONG, DAY_ORDER, clock12 } from '../lib/catalog';
 import { dateLabel, type Quote, type SlotLevel } from '../shared/billing';
-import { addDays } from '../shared/slots';
+import { addDays, todayInNairobi } from '../shared/slots';
 import { fieldCls, labelCls } from './SwimmerFields';
 
 export interface SlotOption { id: number; branchId: number; programmeId: number; title: string; dayOfWeek: number; startTime: string; endTime: string; coachName: string; effectiveFrom: string; level: SlotLevel }
@@ -43,6 +43,7 @@ export const SlotPicker: React.FC<{ slots: SlotOption[]; value: number[]; held?:
                 <span className="min-w-0">
                   <span className="block text-sm font-semibold text-[#0B1F3A]">{clock12(s.startTime)} to {clock12(s.endTime)}</span>
                   <span className="block truncate text-xs text-slate-500">{s.title}{s.coachName ? `, ${s.coachName}` : ''}</span>
+                  {s.effectiveFrom > todayInNairobi() && <span className="block text-xs font-semibold text-[#0369A1]">Starts {dateLabel(s.effectiveFrom)}</span>}
                 </span>
                 {on ? <Check className="h-5 w-5 shrink-0 text-[#0284C7]" /> : (
                   <span className={`shrink-0 text-[11px] font-semibold ${full ? 'text-slate-500' : s.level === 'recommended' ? 'text-emerald-700' : 'text-amber-700'}`}>{full ? 'Full' : s.level === 'recommended' ? 'Recommended' : 'Almost full'}</span>

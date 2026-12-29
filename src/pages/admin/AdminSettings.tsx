@@ -91,6 +91,7 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
   });
   const [rows, setRows] = useState(init);
   const [rate, setRate] = useState('');
+  const [part, setPart] = useState(String(cfg.billing.sessionRateKes));
   const [rec, setRec] = useState(String(cfg.settings.recommendedSessionsPerWeek));
   const locked = !cfg.can.pricing;
 
@@ -107,7 +108,7 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
         <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Monthly training fees</h2>
         <p className="mt-1 text-xs text-slate-500">One price per sessions-per-week, applied to every squad and venue. Issued invoices never change; new billing runs and sign-ups use these prices.</p>
         <div className="mt-4 flex flex-wrap items-end gap-2">
-          <label className="text-xs font-semibold text-slate-600">Per-session rate (KES)
+          <label className="text-xs font-semibold text-slate-600">Fill all prices from one session price (KES)
             <input className={`${inputBase} w-36`} inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} disabled={locked} />
           </label>
           <button type="button" className={ghost} onClick={fill} disabled={locked}>Fill offered tiers (rate × sessions)</button>
@@ -130,6 +131,15 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
           onClick={() => send('PUT', '/api/admin/config/fees', { tiers: rows.filter((r) => r.offered).map((r) => ({ sessionsPerWeek: r.n, monthlyFeeKes: Number(r.fee) })) }, 'Fees saved. They now apply to new sign-ups and billing runs.')}>
           Save fees
         </button>
+      </div>
+
+      <div className="rounded-2xl border border-slate-200 bg-white p-6">
+        <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Part months: price per session</h2>
+        <p className="mt-1 text-sm text-slate-600">When training does not cover every week of a month, because it starts in the second, third or fourth week or stops early, the sessions are counted and each is charged this price. The total is never more than the monthly fee.</p>
+        <div className="mt-3 flex items-end gap-2">
+          <label className="text-xs font-semibold text-slate-600">Price per session (KES)<input className={`${inputBase} block w-36`} inputMode="numeric" value={part} disabled={locked} onChange={(e) => setPart(e.target.value.replace(/\D/g, ''))} /></label>
+          <button type="button" className={`${btn} min-h-11`} disabled={locked || !Number(part)} onClick={() => send('PUT', '/api/admin/config/billing-rules', { sessionRateKes: Number(part) }, 'Session price saved. It applies to new charges only.')}>Save session price</button>
+        </div>
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
@@ -158,7 +168,7 @@ function useRules(cfg: Config, keys: NumKey[]) {
 }
 
 function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
-  const { v, set, body } = useRules(cfg, ['sessionRateKes', 'upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes']);
+  const { v, set, body } = useRules(cfg, ['upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes']);
   const [approve, setApprove] = useState(cfg.billing.requireSlotApproval);
   const off = !cfg.can.pricing;
   const f = (k: NumKey, label: string, help?: string) => <Num label={label} help={help} value={v[k]!} disabled={off} onChange={(x) => set(k, x)} />;
@@ -166,7 +176,6 @@ function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
     <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
       {off && <p className="rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800">You can view these. Someone with permission to change fees can edit them.</p>}
       <div className="grid gap-5 sm:grid-cols-2">
-        {f('sessionRateKes', 'Price per session in the joining month (KES)', 'A new client pays this for each session left that month, never more than the full month.')}
         {f('upgradeHalfFromDay', 'Upgrades cost half from day', 'From this day of the month, only half of that month\'s extra fee is added.')}
         {f('maxMonths', 'Most months a client can pay for at once')}
         {f('renewalNoticeDays', 'Ask to renew this many days before the end')}

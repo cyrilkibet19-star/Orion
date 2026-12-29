@@ -5,7 +5,7 @@
 import { addDays, dayOfWeekOf, isValidDate, slotOccurrences, timeToMinutes, type SlotShape } from './slots.ts';
 
 export interface BillingRules {
-  /** Price of one session when a new client joins part-way through a month. */
+  /** Price of one session in a month that training does not fully cover. */
   sessionRateKes: number;
   /** Upgrades made on this day of the month or later pay half of that month's difference. */
   upgradeHalfFromDay: number;
@@ -119,32 +119,56 @@ function finish(q: Omit<Quote, 'totalKes' | 'lines'> & { lines: QuoteLine[] }, c
   return { ...q, lines, totalKes: Math.max(0, lines.reduce((s, l) => s + l.amountKes, 0)) };
 }
 
+type CountContext = Pick<QuoteContext, 'today' | 'now' | 'isClosed'>;
+/** True when the slots' own dates cover every one of their weekdays in the month. */
+export function runsAllMonth(slots: SlotShape[], month: string): boolean {
+  return slots.every((s) => {
+    const id = s.id ?? 0;
+    const n = (x: SlotShape) => slotOccurrences({ ...x, id }, `${month}-01`, lastDayOf(month)).length;
+    return n(s) === n({ ...s, effectiveFrom: `${month}-01`, effectiveTo: null });
+  });
+}
+export interface MonthCharge { amountKes: number; sessions: number; full: boolean; label: string }
 /**
- * A new plan. The month the client joins in counts as month one: its remaining sessions are counted
- * at the session rate and never cost more than a full month. Later months are the package price.
+ * What one month costs. Training that covers every week is the package price. When it does not
+ * (the client joins later, or the sessions start in week 2, 3 or 4, or stop early) the sessions
+ * are counted and charged one by one, never more than the package price.
  */
+export function monthCharge(slots: SlotShape[], month: string, from: string, fee: number, ctx: CountContext & { rules: Pick<BillingRules, 'sessionRateKes'> }): MonthCharge {
+  const start = from > `${month}-01` ? from : `${month}-01`;
+  const open = { ...ctx, isClosed: () => false };
+  const all = slots.reduce((n, s) => n + slotOccurrences({ ...s, id: s.id ?? 0, effectiveFrom: `${month}-01`, effectiveTo: null }, `${month}-01`, lastDayOf(month)).length, 0);
+  if (countSessions(slots, start, open) === all) return { amountKes: fee, sessions: all, full: true, label: `${monthLabel(month)}, full month` };
+  const n = countSessions(slots, start, ctx);
+  const raw = n * ctx.rules.sessionRateKes;
+  return {
+    amountKes: Math.min(raw, fee), sessions: n, full: false,
+    label: raw > fee ? `${monthLabel(month)}, ${n} sessions (full-month price)` : `${monthLabel(month)}, ${n} session${n === 1 ? '' : 's'} × ${ctx.rules.sessionRateKes.toLocaleString()}`,
+  };
+}
+
+/** A new or renewed plan. The first month with a session left counts as month one. */
 export function quoteNewPlan(slots: SlotShape[], months: number, startDate: string, ctx: QuoteContext, kind: 'new' | 'renewal' = 'new'): QuoteResult {
   const t = tierFor(slots.length, ctx.tiers);
   if (!t.ok) return t;
   if (!Number.isInteger(months) || months < 1 || months > ctx.rules.maxMonths) return { ok: false, error: `Choose 1 to ${ctx.rules.maxMonths} months.` };
   if (!isValidDate(startDate) || startDate < ctx.today) return { ok: false, error: 'The start date cannot be in the past.' };
   const fee = t.tier.monthlyFeeKes;
-  // Joining after the month's last session on these days: the months paid for start with the next one.
-  const left = startDate.endsWith('-01') ? null : countSessions(slots, startDate, ctx);
-  const first = left === 0 ? addMonths(monthOf(startDate), 1) : monthOf(startDate);
-  const lines: QuoteLine[] = [];
-  if (left === null || left === 0) lines.push({ month: first, label: `${monthLabel(first)}, full month`, amountKes: fee });
-  else {
-    const n = left;
-    const raw = n * ctx.rules.sessionRateKes;
-    lines.push({
-      month: first,
-      label: raw > fee ? `${monthLabel(first)}, ${n} sessions left (full-month price)` : `${monthLabel(first)}, ${n} session${n === 1 ? '' : 's'} left × ${ctx.rules.sessionRateKes.toLocaleString()}`,
-      amountKes: Math.min(raw, fee),
-    });
+  const charge = (m: string) => monthCharge(slots, m, startDate, fee, ctx);
+  let first = monthOf(startDate);
+  for (let i = 0; charge(first).sessions === 0; i++) {
+    if (i === 3) return { ok: false, error: 'These sessions have no dates in the next few months. Pick other days.' };
+    first = addMonths(first, 1);
   }
-  for (let i = 1; i < months; i++) { const m = addMonths(first, i); lines.push({ month: m, label: `${monthLabel(m)}, full month`, amountKes: fee }); }
-  return { ok: true, quote: finish({ kind, sessionsPerWeek: slots.length, monthlyFeeKes: fee, startDate, endDate: lastDayOf(addMonths(first, months - 1)), lines }, ctx) };
+  const lines: QuoteLine[] = [];
+  for (let i = 0; i < months; i++) {
+    const m = addMonths(first, i);
+    const c = charge(m);
+    if (c.sessions === 0) return { ok: false, error: `These sessions have no dates in ${monthLabel(m)}. Choose fewer months.` };
+    lines.push({ month: m, label: c.label, amountKes: c.amountKes });
+  }
+  const from = first === monthOf(startDate) ? startDate : `${first}-01`;
+  return { ok: true, quote: finish({ kind, sessionsPerWeek: slots.length, monthlyFeeKes: fee, startDate: from, endDate: lastDayOf(addMonths(first, months - 1)), lines }, ctx) };
 }
 
 export interface Period { startDate: string; endDate: string; sessionsPerWeek: number; monthlyFeeKes: number }
@@ -174,8 +198,9 @@ export function quoteChange(periods: Period[], slots: SlotShape[], added: SlotSh
       const half = Number(ref.slice(8, 10)) >= ctx.rules.upgradeHalfFromDay;
       let amount = half ? Math.round(diff / 2) : diff;
       let label = `${monthLabel(month)}, ${half ? `half of the extra ${diff.toLocaleString()}` : 'extra for this month'}`;
-      // In the month a client joined they pay per session, so an added day is never dearer than its own sessions.
-      if (monthOf(p.startDate) === month && !p.startDate.endsWith('-01')) {
+      // In the month a client joined, or when the added day itself starts part-way through the
+      // month, an added day is never dearer than its own sessions.
+      if ((monthOf(p.startDate) === month && !p.startDate.endsWith('-01')) || !runsAllMonth(added, month)) {
         const n = countSessions(added, ref, ctx);
         const bySession = n * ctx.rules.sessionRateKes;
         if (bySession < amount) { amount = bySession; label = `${monthLabel(month)}, ${n} added session${n === 1 ? '' : 's'} left × ${ctx.rules.sessionRateKes.toLocaleString()}`; }
@@ -183,7 +208,10 @@ export function quoteChange(periods: Period[], slots: SlotShape[], added: SlotSh
       if (amount > 0) lines.push({ month, label, amountKes: amount });
       month = addMonths(month, 1);
     }
-    for (; month <= monthOf(p.endDate); month = addMonths(month, 1)) lines.push({ month, label: `${monthLabel(month)}, extra for the month`, amountKes: diff });
+    for (; month <= monthOf(p.endDate); month = addMonths(month, 1)) {
+      const c = monthCharge(added, month, `${month}-01`, diff, ctx);
+      if (c.amountKes > 0) lines.push({ month, label: c.full ? `${monthLabel(month)}, extra for the month` : c.label, amountKes: c.amountKes });
+    }
   });
   return { ok: true, quote: finish({ kind: 'upgrade', sessionsPerWeek: slots.length, monthlyFeeKes: t.tier.monthlyFeeKes, ...base, lines }, ctx) };
 }
