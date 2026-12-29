@@ -106,7 +106,7 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
       {locked && <p className="rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800">Only an owner or general manager can change fees. You can view them here.</p>}
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
         <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Monthly training fees</h2>
-        <p className="mt-1 text-xs text-slate-500">One price per sessions-per-week, applied to every squad and venue. Issued invoices never change; new billing runs and sign-ups use these prices.</p>
+        <p className="mt-1 text-xs text-slate-500">Sessions a week and the monthly price, applied to every squad and venue. Issued invoices never change; new billing runs and sign-ups use these prices.</p>
         <div className="mt-4 flex flex-wrap items-end gap-2">
           <label className="text-xs font-semibold text-slate-600">Fill all prices from one session price (KES)
             <input className={`${inputBase} w-36`} inputMode="numeric" value={rate} onChange={(e) => setRate(e.target.value.replace(/\D/g, ''))} disabled={locked} />
@@ -116,14 +116,14 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
         <div className="mt-4 divide-y divide-slate-100">
           {rows.map((r, i) => (
             <div key={r.n} className="flex items-center gap-3 py-2.5">
-              <label className="flex w-44 items-center gap-2 text-sm font-medium text-slate-800">
+              <label className="flex min-h-11 min-w-0 flex-1 items-center gap-2 text-sm font-medium text-slate-800 sm:w-44 sm:flex-none">
                 <input type="checkbox" checked={r.offered} disabled={locked} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, offered: e.target.checked } : x)))} />
-                {r.n} {r.n === 1 ? 'session' : 'sessions'} / week
+                {r.n} a week
               </label>
               <span className="text-xs text-slate-500">KES</span>
-              <input aria-label={`Monthly fee for ${r.n} sessions`} className={`${inputBase} !mt-0 w-36`} inputMode="numeric" disabled={locked || !r.offered}
+              <input aria-label={`Monthly fee for ${r.n} sessions`} className={`${inputBase} !mt-0 !w-24 sm:!w-36`} inputMode="numeric" disabled={locked || !r.offered}
                 value={r.fee} onChange={(e) => setRows(rows.map((x, j) => (j === i ? { ...x, fee: e.target.value.replace(/\D/g, '') } : x)))} />
-              <span className="text-xs text-slate-500">per month</span>
+              <span className="whitespace-nowrap text-xs text-slate-500">a month</span>
             </div>
           ))}
         </div>
@@ -136,7 +136,7 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
       <div className="rounded-2xl border border-slate-200 bg-white p-6">
         <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Part months: price per session</h2>
         <p className="mt-1 text-sm text-slate-600">When training does not cover every week of a month, because it starts in the second, third or fourth week or stops early, the sessions are counted and each is charged this price. The total is never more than the monthly fee.</p>
-        <div className="mt-3 flex items-end gap-2">
+        <div className="mt-3 flex flex-wrap items-end gap-2">
           <label className="text-xs font-semibold text-slate-600">Price per session (KES)<input className={`${inputBase} block w-36`} inputMode="numeric" value={part} disabled={locked} onChange={(e) => setPart(e.target.value.replace(/\D/g, ''))} /></label>
           <button type="button" className={`${btn} min-h-11`} disabled={locked || !Number(part)} onClick={() => send('PUT', '/api/admin/config/billing-rules', { sessionRateKes: Number(part) }, 'Session price saved. It applies to new charges only.')}>Save session price</button>
         </div>
