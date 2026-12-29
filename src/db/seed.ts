@@ -1,5 +1,6 @@
 import { FEE_TIERS, monthlyFeeKes } from '../shared/fees.ts';
-import { count, eq } from 'drizzle-orm';
+import { and, count, eq, like } from 'drizzle-orm';
+import { emailKey } from '../shared/email.ts';
 import { db } from './index.ts';
 import {
   academyAssessments,
@@ -52,6 +53,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'attendance:edit',
     'calendar:edit',
     'admin:assisted_onboard',
+    'admin:client_access',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -83,6 +85,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'calendar:edit',
     'admin:account_approve',
     'admin:assisted_onboard',
+    'admin:client_access',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -117,6 +120,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'owner:dashboard',
     'admin:account_approve',
     'admin:assisted_onboard',
+    'admin:client_access',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -160,6 +164,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'coach:assess',
     'admin:account_approve',
     'admin:assisted_onboard',
+    'admin:client_access',
     'admin:inbox',
     'admin:clients',
     'admin:medical_view',
@@ -1064,6 +1069,14 @@ async function runSeed(): Promise<void> {
   });
 }
 
+/** Account codes are unique; the usual one may already belong to an account staff opened or moved. */
+export async function freeAccountCode(q: Pick<typeof db, 'select'>, wanted: number): Promise<string> {
+  for (let n = wanted; ; n += 10_000) {
+    const code = `OA-${n}`;
+    if (!(await q.select({ id: crmAccounts.id }).from(crmAccounts).where(eq(crmAccounts.accountCode, code)))[0]) return code;
+  }
+}
+
 export async function bootstrapUserAccount(
   uid: string,
   email: string,
@@ -1076,8 +1089,9 @@ export async function bootstrapUserAccount(
   const safeName = displayName || email.split('@')[0] || 'Member';
 
   // Claim pre-delegated user row if Superadmin delegated a role to this email before first sign-in
-  const pendingUid = `pending:${normalizedEmail}`;
-  const pendingRows = await db.select().from(users).where(eq(users.uid, pendingUid));
+  // (staff role) or opened a client account for it. Matched by Google account, not by spelling.
+  const known = (await db.select({ id: users.id }).from(users).where(eq(users.uid, uid)))[0];
+  const pendingRows = known ? [] : (await db.select().from(users).where(like(users.uid, 'pending:%'))).filter((u) => emailKey(u.email) === emailKey(normalizedEmail));
   if (pendingRows[0] && !emailVerified) {
     throw new Error('EMAIL_NOT_VERIFIED');
   }
@@ -1085,7 +1099,7 @@ export async function bootstrapUserAccount(
     await db
       .update(users)
       .set({ uid, email: normalizedEmail, displayName: safeName })
-      .where(eq(users.id, pendingRows[0].id));
+      .where(and(eq(users.id, pendingRows[0].id), eq(users.uid, pendingRows[0].uid)));
   }
 
   const upserted = await db
@@ -1129,7 +1143,7 @@ export async function bootstrapUserAccount(
 
     if (ownedAccounts.length === 0 && initialRole === 'parent') {
       // Every new parent gets a fresh, empty household account. Never attach existing or sample data.
-      const code = `OA-${1100 + user.id}`;
+      const code = await freeAccountCode(db, 1100 + user.id);
       const newAcc = await db
         .insert(crmAccounts)
         .values({

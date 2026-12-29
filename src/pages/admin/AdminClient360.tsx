@@ -5,6 +5,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ExternalLink, Shield } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { ClientAccess } from '../../components/ClientAccess';
+import { useCapabilities } from '../../lib/authContext';
 import { PlanManager } from '../../components/TrainingDays';
 import { Notice, card, chip, danger, digits, inputCls, kes, labelCls, primary, secondary, type Msg } from '../../components/ui';
 
@@ -49,6 +51,7 @@ interface Client360Data {
 }
 
 export default function AdminClient360() {
+  const { has } = useCapabilities();
   const { id } = useParams();
   const [data, setData] = useState<Client360Data | null>(null);
   const [medicalBySwimmer, setMedicalBySwimmer] = useState<Record<number, MedicalInput>>({});
@@ -103,6 +106,7 @@ export default function AdminClient360() {
       </div>
 
       <Money data={data} accountId={acc.id} reload={load} />
+      {has('admin:client_access') && <ClientAccess accountId={acc.id} name={acc.guardianName} phone={acc.whatsappNumber || acc.guardianPhone} onChanged={() => void load()} />}
 
       {auditNotice && (
         <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-medium text-[#0B1F3A]">

@@ -197,3 +197,11 @@ All prices come from `src/shared/billing.ts` and are recalculated on the server;
 ## Route modules
 
 New routes live in `src/server/*.ts` and are registered by `server.ts` with a small `Deps` object (guards, audit helper). Business rules shared with the browser stay in `src/shared`.
+
+## Client access by Google email
+
+Staff open an account against the client's Google email (`Help a client sign up`). Until that person signs in, the owner is an invitation (`users.uid = pending:<email>`); the first sign-in with a verified matching email claims it. Gmail spellings (dots, `+tag`) count as one account (`emailKey`).
+
+- If the client had already signed in, their empty account is filled in. An account with real data is never overwritten.
+- `PUT /api/admin/accounts/:id/access` changes the email. Before the first sign-in any admin with `admin:client_access` can correct it. Afterwards it needs an organisation-wide role and a reason, and the previous sign-in loses the account at once. Nobody can give an account to themselves. All changes are audited.
+- No message is sent automatically: staff share the ready-made text by WhatsApp or email. The link uses `CLIENT_URL`.

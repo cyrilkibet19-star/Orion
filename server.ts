@@ -54,7 +54,7 @@ import {
   validateProduct,
 } from './src/shared/config.ts';
 import { PRIVATE_PATH_RE, buildRobotsTxt, buildSitemap, cleanBaseUrl, renderIndexHtml, type SeoBranch } from './src/shared/seo.ts';
-import { bootstrapUserAccount, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
+import { bootstrapUserAccount, freeAccountCode, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { validatePaymentChannel } from './src/shared/paymentChannel.ts';
@@ -97,6 +97,8 @@ import { activateWishes, coveredSwimmers, estimatePlan, describeSlot, housekeepi
 import { registerPlanRoutes } from './src/server/planRoutes.ts';
 import { registerMoneyRoutes } from './src/server/moneyRoutes.ts';
 import { loadRoleGrants, registerAuthorityRoutes } from './src/server/authorityRoutes.ts';
+import { findUserByEmail, isBlankAccount, registerAccessRoutes } from './src/server/access.ts';
+import { emailKey } from './src/shared/email.ts';
 import { registerMediaRoutes } from './src/server/mediaRoutes.ts';
 import { publicEvents, registerEventRoutes } from './src/server/eventRoutes.ts';
 
@@ -669,7 +671,7 @@ async function startServer() {
         };
         const id = existing
           ? (await tx.update(crmAccounts).set(details).where(eq(crmAccounts.id, existing.id)).returning())[0]!.id
-          : (await tx.insert(crmAccounts).values({ ownerUserId: ctx.user.id, accountCode: `OA-${1100 + ctx.user.id}`, ...details }).returning())[0]!.id;
+          : (await tx.insert(crmAccounts).values({ ownerUserId: ctx.user.id, accountCode: await freeAccountCode(tx, 1100 + ctx.user.id), ...details }).returning())[0]!.id;
         for (const sw of swimmers) {
           const sid = await saveSwimmer(tx, id, sw, ctx.user.email);
           await tx.update(crmSwimmers).set({ programmeId: sw.programmeId, planWish: sw.plan && { slotIds: sw.plan.slotIds, months: sw.plan.months, startDate: sw.plan.startDate } }).where(eq(crmSwimmers.id, sid));
@@ -2748,10 +2750,14 @@ async function startServer() {
       const branchId = (await resolveValidBranchId(b['branchId'], false)) ?? 1;
       if (!branchAllowed(ctx, branchId)) return sendSafeError(res, 403, 'You cannot open accounts at that branch.');
 
-      const existingUser = (await db.select().from(users).where(eq(users.email, guardianEmail)))[0];
+      const existingUser = await findUserByEmail(db, guardianEmail);
+      if (existingUser && existingUser.status !== 'active') return sendSafeError(res, 409, 'That sign-in has been deactivated. A superadmin can restore it on the Users page.');
+      // A client who already signed in has an empty account waiting. Staff fill that one in.
+      let blank: typeof crmAccounts.$inferSelect | undefined;
       if (existingUser) {
         const has = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, existingUser.id)))[0];
-        if (has) return sendSafeError(res, 409, `This email already has account ${has.accountCode}. Open it instead.`);
+        if (has && (await isBlankAccount(db, has))) blank = has;
+        else if (has) return sendSafeError(res, 409, `This email already has account ${has.accountCode}. Open it instead.`);
       }
       // A placeholder user is created now and claimed automatically when the parent later
       // signs in with this verified email address.
@@ -2767,26 +2773,16 @@ async function startServer() {
       if (programmeId && progRow?.branchId !== branchId) return sendSafeError(res, 400, 'Choose a squad at that branch.');
       if (packageId && (!pkgRow || pkgRow.programmeId !== programmeId)) return sendSafeError(res, 400, 'Choose a package for that squad.');
       const guardianRelationship = RELATIONSHIPS.includes(String(b['guardianRelationship'])) ? String(b['guardianRelationship']) : '';
-      const inserted = await db
-        .insert(crmAccounts)
-        .values({
-          ownerUserId: owner.id,
-          branchId,
-          accountCode: `OA-${Math.floor(1200 + Math.random() * 8700)}`,
-          guardianName,
-          guardianPhone,
-          guardianEmail,
-          whatsappNumber: String(b['whatsappNumber'] ?? guardianPhone).trim() || guardianPhone,
-          emergencyContactName: '',
-          emergencyContactPhone: '',
-          guardianRelationship,
-          onboardingStatus: 'draft',
-          preferredProgrammeId: programmeId,
-          preferredPackageId: packageId,
-          assistedByEmail: ctx.user.email,
-        })
-        .returning();
-      await db.insert(commsPreferences).values({ accountId: inserted[0]!.id, preferredChannel: 'whatsapp' });
+      const details = {
+        branchId, guardianName, guardianPhone, guardianEmail,
+        whatsappNumber: String(b['whatsappNumber'] ?? guardianPhone).trim() || guardianPhone,
+        guardianRelationship, preferredProgrammeId: programmeId, preferredPackageId: packageId, assistedByEmail: ctx.user.email,
+      };
+      const inserted = blank
+        ? await db.update(crmAccounts).set(details).where(and(eq(crmAccounts.id, blank.id), eq(crmAccounts.onboardingStatus, 'draft'), eq(crmAccounts.guardianPhone, ''))).returning()
+        : await db.insert(crmAccounts).values({ ...details, ownerUserId: owner.id, accountCode: await freeAccountCode(db, Math.floor(1200 + Math.random() * 8700)), emergencyContactName: '', emergencyContactPhone: '', onboardingStatus: 'draft' }).returning();
+      if (!inserted[0]) return sendSafeError(res, 409, 'The client is filling in their own sign-up right now. Let them finish, or refresh and open their account.');
+      if (!blank) await db.insert(commsPreferences).values({ accountId: inserted[0].id, preferredChannel: 'whatsapp' });
       await db.insert(opsAuditLogs).values({
         actorUid: req.user!.uid,
         actorEmail: ctx.user.email,
@@ -4054,7 +4050,7 @@ async function startServer() {
 
       const safeName = (displayName ?? '').trim() || cleanEmail.split('@')[0] || 'Team Member';
       const allUsers = await db.select().from(users);
-      let targetUser = allUsers.find((u) => u.email.trim().toLowerCase() === cleanEmail);
+      let targetUser = allUsers.find((u) => u.status !== 'deleted' && emailKey(u.email) === emailKey(cleanEmail));
 
       if (!targetUser) {
         const insertedUsers = await db
@@ -4330,6 +4326,7 @@ async function startServer() {
   registerEventRoutes(app, deps);
   registerMediaRoutes(app, deps);
   registerAuthorityRoutes(app, deps);
+  registerAccessRoutes(app, deps, SEO_BASE || null);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';

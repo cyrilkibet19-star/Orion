@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { ArrowRight, Calendar, CalendarDays, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useLiveRefresh } from '../../lib/api';
+import { useAuth } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
 import { slotTime, type PlanData } from '../../components/TrainingDays';
 import { dateLabel } from '../../shared/billing';
@@ -25,6 +26,7 @@ const ATT_STYLE: Record<string, string> = { present: 'bg-emerald-100 text-emeral
 const names = (list: Array<{ firstName: string }>) => list.map((s) => s.firstName).join(' and ');
 
 export default function ParentHome() {
+  const { session } = useAuth();
   const [data, setData] = useState<ParentOverviewData | null>(null);
   const [plan, setPlan] = useState<PlanData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +104,8 @@ export default function ParentHome() {
           ))}
         </section>
       )}
+
+      {stage === 'draft' && data.swimmers.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">Did Orion staff sign you up? You are signed in as <strong className="break-all">{session?.user.email}</strong>. If you gave them a different Google email, sign out and use that one.</p>}
 
       {acc && (
         <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">

@@ -1103,6 +1103,55 @@ async function main() {
     const c = (await call(owner1, 'GET', '/api/admin/config')).json.billing;
     assert.deepEqual([c.sessionRateKes, c.requireSlotApproval, c.maxMonths], [1000, false, 3]);
   });
+  // ------------------------------------------------------------------ client access by Google email
+  const assist = (email: string, over = {}, who: Who = adminK) => call(who, 'POST', '/api/admin/assisted/accounts', { guardianName: 'Grace Achieng', guardianPhone: '0712000111', guardianEmail: email, guardianRelationship: 'Mother', branchId: karen, preferredProgrammeId: progs, ...over });
+  const signIn = (uid: string, email: string, verified = true) => call({ uid, email, email_verified: verified } as unknown as Who, 'POST', '/api/auth/bootstrap', {}, CLIENT_HOST);
+  const mine = async (uid: string, email: string) => (await call({ uid, email }, 'GET', '/api/parent/overview', undefined, CLIENT_HOST)).json.account;
+  const access = (who: Who, id: number, body?: object) => call(who, body ? 'PUT' : 'GET', `/api/admin/accounts/${id}/access`, body);
+  await t('staff open an account for a Google email; that client, and only that client, gets it', async () => {
+    const r = await assist('grace.achieng@gmail.com');
+    assert.equal(r.status, 200, r.text);
+    const id = r.json.account.id;
+    assert.equal((await access(adminK, id)).json.signedIn, false);
+    await signIn('stranger', 'stranger@gmail.com');
+    assert.notEqual((await mine('stranger', 'stranger@gmail.com')).id, id);
+    assert.equal((await signIn('grace', 'graceachieng@gmail.com')).status, 200, 'Gmail dots do not matter');
+    assert.equal((await mine('grace', 'graceachieng@gmail.com')).id, id);
+    assert.equal((await access(adminK, id)).json.signedIn, true);
+    assert.equal((await signIn('grace', 'graceachieng@gmail.com')).status, 200, 'signing in again is fine');
+  });
+  await t('a client who signed in first can still be helped; one with a real account cannot be overwritten', async () => {
+    await signIn('early', 'early@gmail.com');
+    const before = await mine('early', 'early@gmail.com');
+    const r = await assist('Early@gmail.com');
+    assert.equal(r.status, 200, r.text);
+    assert.equal(r.json.account.id, before.id);
+    assert.equal((await mine('early', 'early@gmail.com')).guardianName, 'Grace Achieng');
+    assert.equal((await assist('early@gmail.com')).status, 409);
+    assert.equal((await assist(fam.who!.email)).status, 409);
+  });
+  await t('a mistyped email is corrected before sign-in; the wrong person gets nothing', async () => {
+    const id = (await assist('typo@gmail.com')).json.account.id;
+    await signIn('rightmom', 'right@gmail.com');
+    assert.equal((await access(coachK, id, { email: 'right@gmail.com' })).status, 403);
+    assert.equal((await access(adminK, id, { email: adminK.email })).status, 403, 'never to yourself');
+    assert.equal((await access(adminK, id, { email: fam.who!.email })).status, 409, 'that family has an account');
+    assert.equal((await access(adminK, id, { email: 'typo2@gmail.com' })).status, 200);
+    assert.equal((await access(adminK, id, { email: 'right@gmail.com' })).status, 200, 'already signed in: replaces their empty account');
+    assert.equal((await mine('rightmom', 'right@gmail.com')).id, id);
+    for (const [u, e] of [['typo', 'typo@gmail.com'], ['typo2', 'typo2@gmail.com']] as const) { assert.equal((await signIn(u, e)).status, 200); assert.notEqual((await mine(u, e)).id, id); }
+    assert.equal((await db.query("select count(*)::int c from users where uid like 'pending:typo%'")).rows[0].c, 0);
+  });
+  await t('after sign-in only organisation-wide roles move access, with a reason; the old sign-in loses it at once', async () => {
+    const id = (await mine('grace', 'graceachieng@gmail.com')).id;
+    assert.equal((await access(adminK, id, { email: 'new@gmail.com', reason: 'Lost phone' })).status, 403);
+    assert.equal((await access(owner1, id, { email: 'new@gmail.com' })).status, 400);
+    assert.equal((await access(owner1, id, { email: 'new@gmail.com', reason: 'Lost old Google account' })).status, 200);
+    assert.notEqual((await mine('grace', 'graceachieng@gmail.com'))?.id, id);
+    assert.equal((await signIn('gracenew', 'new@gmail.com')).status, 200);
+    assert.equal((await mine('gracenew', 'new@gmail.com')).id, id);
+    assert.equal((await db.query("select count(*)::int c from ops_audit_logs where action='CLIENT_ACCESS_MOVED'")).rows[0].c, 1);
+  });
   await t('native app origin: only the listed origin, only client APIs', async () => {
     const req = (origin: string, path: string) => new Promise<http.IncomingMessage>((ok, no) => {
       const q = http.request({ host: 'localhost', port: 3999, method: 'OPTIONS', path, headers: { Host: CLIENT_HOST, Origin: origin } }, (r) => { r.resume(); ok(r); });

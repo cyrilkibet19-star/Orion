@@ -130,6 +130,8 @@
 | POST | `/api/admin/shop/products` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
 | PATCH | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
 | DELETE | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
+| GET | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
+| PUT | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
 | GET | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | PATCH | `/api/admin/events/:id` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
@@ -164,7 +166,7 @@
 |---|---|---|
 | GET | `/robots.txt` | Public |
 | GET | `/sitemap.xml` | Public |
-| GET | `*` | Public |
+| GET | `*` | Admin (MFA, venue-scoped) |
 
 ## Roles and capabilities
 
@@ -176,6 +178,7 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `admin:account_approve` |  |  |  | ✓ | ✓ | ✓ |
 | `admin:assessments` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:assisted_onboard` |  |  | ✓ | ✓ | ✓ | ✓ |
+| `admin:client_access` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:clients` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:comms` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:conflicts` |  |  | ✓ | ✓ | ✓ | ✓ |

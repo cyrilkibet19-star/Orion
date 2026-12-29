@@ -20,6 +20,7 @@ export const CAPABILITIES: CapabilityDef[] = [
   c('Clients', 'admin:clients', 'Open client records and propose discounts', ADMINS),
   c('Clients', 'admin:medical_view', 'Open and update health information', ADMINS, true),
   c('Clients', 'admin:assisted_onboard', 'Sign clients up on their behalf', ADMINS),
+  c('Clients', 'admin:client_access', 'Set which Google account opens a client portal', ADMINS, true),
   c('Clients', 'admin:comms', 'Publish notices to families', ADMINS),
   c('Training', 'ops:slots_view', 'See slots and rosters', ALL),
   c('Training', 'ops:slots_manage', 'Create and edit slots, confirm or move picks', ALL, true),

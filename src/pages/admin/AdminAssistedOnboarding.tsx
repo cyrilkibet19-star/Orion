@@ -4,6 +4,7 @@ import { authFetch } from '../../lib/firebase';
 import { useCatalog } from '../../lib/catalog';
 import { RELATIONSHIPS } from '../../shared/onboarding';
 import { useAuth, useCapabilities } from '../../lib/authContext';
+import { ClientAccess } from '../../components/ClientAccess';
 import { PlanManager } from '../../components/TrainingDays';
 import { FORM_TEMPLATES } from '../../shared/formTemplates';
 import { FormSigner, type SignPayload } from '../../components/FormSigner';
@@ -85,12 +86,12 @@ export default function AdminAssistedOnboarding() {
       <div className="mx-auto max-w-xl space-y-5">
         <div>
           <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Help a client sign up</h1>
-          <p className="text-sm text-slate-600">Register a client who needs help. You will fill the forms with them, and they sign on this device. The parent can later sign in with this same email to see everything.</p>
+          <p className="text-sm text-slate-600">Register a client who needs help. You will fill the forms with them, and they sign on this device. Then they open their own portal with their Google account.</p>
         </div>
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
           <div><label className="mb-1 block text-xs font-semibold">Parent / guardian full name *</label><input className={inputCls} value={client.guardianName} onChange={(e) => setClient({ ...client, guardianName: e.target.value })} /></div>
           <div><label className="mb-1 block text-xs font-semibold">Mobile number *</label><input className={inputCls} type="tel" value={client.guardianPhone} onChange={(e) => setClient({ ...client, guardianPhone: e.target.value })} /></div>
-          <div><label className="mb-1 block text-xs font-semibold">Email address *</label><input className={inputCls} type="email" value={client.guardianEmail} onChange={(e) => setClient({ ...client, guardianEmail: e.target.value })} /></div>
+          <div><label htmlFor="client-email" className="mb-1 block text-xs font-semibold">Client's Google email *</label><input id="client-email" autoCapitalize="none" autoCorrect="off" aria-describedby="client-email-help" className={inputCls} type="email" value={client.guardianEmail} onChange={(e) => setClient({ ...client, guardianEmail: e.target.value })} /><p id="client-email-help" className="mt-1 text-xs text-slate-500">The email on their Google account, usually the one on their Android phone. Read it back to them: whoever owns this email sees the family's details.</p></div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Branch *</label>
             <select className={inputCls} value={client.branchId} onChange={(e) => setClient({ ...client, branchId: Number(e.target.value), preferredProgrammeId: 0 })}>
@@ -154,6 +155,8 @@ export default function AdminAssistedOnboarding() {
         <p className="text-xs text-slate-500">{ctx.account.guardianPhone} · {ctx.account.guardianEmail} · status {ctx.account.onboardingStatus.replace(/_/g, ' ')}</p>
       </div>
       {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
+
+      {has('admin:client_access') && <ClientAccess accountId={ctx.account.id} name={ctx.account.guardianName} phone={ctx.account.guardianPhone} onChanged={() => void load()} />}
 
       <section className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
         <h2 className="text-sm font-bold text-[#0B1F3A]">1. Swimmers</h2>
