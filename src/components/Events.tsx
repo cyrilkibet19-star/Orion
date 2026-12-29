@@ -34,6 +34,6 @@ export const Flyer: React.FC<{ url: string; title: string }> = ({ url, title }) 
   return pdf ? (
     <a href={href} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-2 rounded-lg border border-[#0284C7] px-4 text-sm font-semibold text-[#0284C7]"><FileText className="h-4 w-4" />Open the flyer</a>
   ) : (
-    <a href={href} target="_blank" rel="noopener noreferrer" aria-label={`Open the flyer for ${title}`}><img src={href} alt={`Flyer for ${title}`} loading="lazy" onError={() => setPdf(true)} className="max-h-80 w-full rounded-xl border border-slate-200 bg-slate-50 object-contain" /></a>
+    <a href={href} target="_blank" rel="noopener noreferrer" aria-label={`Open the flyer for ${title}`} className="block"><img src={href} alt={`Flyer for ${title}`} loading="lazy" onError={() => setPdf(true)} className="max-h-80 w-full rounded-xl border border-slate-200 bg-slate-50 object-contain" /></a>
   );
 };

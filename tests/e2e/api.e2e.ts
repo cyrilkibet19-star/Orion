@@ -1005,6 +1005,10 @@ async function main() {
     const decide = (who: Who) => call(who, 'POST', `/api/admin/finance/waivers/${w.json.waiver.id}/decide`, { approve: true });
     assert.equal((await decide(owner1)).status, 403, 'not your own');
     assert.equal((await decide(adminK)).status, 403, 'branch admins only propose');
+    const wasOwner = (await db.query('select owner_user_id o from crm_accounts where id=$1', [fam.acc])).rows[0].o;
+    await db.query("update crm_accounts set owner_user_id=(select id from users where uid='owner2') where id=$1", [fam.acc]);
+    assert.equal((await decide(owner2)).status, 403, 'not for your own family');
+    await db.query('update crm_accounts set owner_user_id=$2 where id=$1', [fam.acc, wasOwner]);
     assert.equal((await decide(owner2)).status, 200);
     assert.equal((await decide(owner2)).status, 409);
     const o = await balance(fam.who);

@@ -42,3 +42,20 @@ Re-run `drizzle-kit push` then `db/hardening.sql`. Take a backup first.
 ## Upgrade: onboarding, notices and mobile (December 2026)
 
 Existing databases: run `psql -f db/migrations/2026-12-onboarding-sync.sql` before starting the new version. It only adds columns and is safe to run twice.
+
+## Upgrade: plans, waivers, events and authority matrix (December 2026)
+
+On an existing database, before starting the new version:
+
+1. Back up the database.
+2. `psql -f db/migrations/2026-12-onboarding-sync.sql` (if not already run)
+3. `psql -f db/migrations/2026-12-subscriptions-and-authority.sql`
+4. `psql -f db/hardening.sql`
+
+Both migrations only add, and are safe to run twice. Run `db/hardening.sql` again after any `drizzle-kit push`: push removes the check constraints it does not know about.
+
+Then, as a superadmin or owner: set the private coaching price and check the other figures under **Settings, Billing rules** and **Camps**; add training slots for every squad; add your own flyers and product pictures.
+
+Uploaded pictures and flyers are kept in the database (`media_files`, 5 MB each at most). If they grow past a few hundred files, move them to object storage behind the same `/api/public/media/:key` address.
+
+The server runs a tidy-up on start and every hour: it frees places given up at renewal and sends renewal requests. It is safe with several servers.

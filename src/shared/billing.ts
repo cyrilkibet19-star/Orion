@@ -129,11 +129,13 @@ export function quoteNewPlan(slots: SlotShape[], months: number, startDate: stri
   if (!Number.isInteger(months) || months < 1 || months > ctx.rules.maxMonths) return { ok: false, error: `Choose 1 to ${ctx.rules.maxMonths} months.` };
   if (!isValidDate(startDate) || startDate < ctx.today) return { ok: false, error: 'The start date cannot be in the past.' };
   const fee = t.tier.monthlyFeeKes;
-  const first = monthOf(startDate);
+  // Joining after the month's last session on these days: the months paid for start with the next one.
+  const left = startDate.endsWith('-01') ? null : countSessions(slots, startDate, ctx);
+  const first = left === 0 ? addMonths(monthOf(startDate), 1) : monthOf(startDate);
   const lines: QuoteLine[] = [];
-  if (startDate.endsWith('-01')) lines.push({ month: first, label: `${monthLabel(first)}, full month`, amountKes: fee });
+  if (left === null || left === 0) lines.push({ month: first, label: `${monthLabel(first)}, full month`, amountKes: fee });
   else {
-    const n = countSessions(slots, startDate, ctx);
+    const n = left;
     const raw = n * ctx.rules.sessionRateKes;
     lines.push({
       month: first,
@@ -178,7 +180,7 @@ export function quoteChange(periods: Period[], slots: SlotShape[], added: SlotSh
         const bySession = n * ctx.rules.sessionRateKes;
         if (bySession < amount) { amount = bySession; label = `${monthLabel(month)}, ${n} added session${n === 1 ? '' : 's'} left × ${ctx.rules.sessionRateKes.toLocaleString()}`; }
       }
-      lines.push({ month, label, amountKes: amount });
+      if (amount > 0) lines.push({ month, label, amountKes: amount });
       month = addMonths(month, 1);
     }
     for (; month <= monthOf(p.endDate); month = addMonths(month, 1)) lines.push({ month, label: `${monthLabel(month)}, extra for the month`, amountKes: diff });

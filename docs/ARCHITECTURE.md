@@ -131,7 +131,9 @@ Service worker precaches the app shell; attendance changes queue in IndexedDB an
 - No rate limiting or CSP header.
 - Staff MFA flow untested against real Firebase; forms/assisted onboarding lack e2e tests.
 - Two attendance systems coexist (legacy `training_attendance` per group session vs `ops_attendance_log` per slot); consolidation pending.
-- No parent view of attendance; media-consent form not built.
+- Media-consent form not built.
+- Renewal requests and other notices appear in the portal only; no SMS, WhatsApp or email provider is connected.
+- When a plan ends the place is kept until staff release it (Slot Picks lists these).
 - Staff see calendars of all venues (read).
 - No live Daraja webhook; Till reconciliation is manual.
 - Firebase vs Supabase decision is open (Firebase is what is implemented).
@@ -162,7 +164,9 @@ The stage a parent sees is derived by `onboardingStage()` in `src/shared/onboard
 | Book, assess, waive, place | Home swimmer card, progress bar |
 | Health information edited | Health |
 | Attendance marked | Home swimmer card |
-| Slot, calendar, event | Calendar, Events |
+| Slot confirmed, moved, declined, re-timed or closed | Home notices, Training days, Calendar |
+| Special or private session, charge, waiver | Home notices, Payments, Calendar |
+| Calendar entry, event, flyer | Calendar, Events |
 | Invoice issued, payment verified, discount approved | Payments, balance |
 | Paybill / Till activated | Payments |
 | Notice published | Home |
@@ -170,3 +174,26 @@ The stage a parent sees is derived by `onboardingStage()` in `src/shared/onboard
 | Fees, squads, venues, pool charges | Sign-up, Payments |
 
 Screens refresh on return to the app and every 30 seconds while open.
+
+## Plans, training days and balances
+
+All prices come from `src/shared/billing.ts` and are recalculated on the server; the screen sends back the total it showed, and a different total is refused (409) instead of charged.
+
+- **Plan** (`billing_subscriptions`): one swimmer, N sessions a week, 1 to `maxMonths` months. N is the number of days picked. A database exclusion constraint stops two plans overlapping, so nobody is billed twice.
+- **Joining month:** sessions left on the picked days × `sessionRateKes`, never more than the month's package price; pool closures and sessions already started are not counted. It counts as the first month. If no session is left that month, the first paid month is the next one.
+- **Upgrade:** the difference to the higher package, in full before day `upgradeHalfFromDay` and half from that day, plus the full difference for later months already bought. In the joining month never dearer than the added sessions. Swapping or dropping days is free.
+- **Renewal:** offered from a month before the end; a notice goes out `renewalNoticeDays` before.
+- **Before approval** picks are only a wish (`crm_swimmers.plan_wish`). Approving the account books and charges them. A session that filled up meanwhile never blocks approval: the family is asked to pick again.
+- **Capacity:** slots are locked in id order, then counted, so the last place is sold once. Families see Recommended / Almost full / Full, never numbers.
+- **Slot Picks:** picks hold the place as `awaiting`; staff confirm, move or decline, and the family is told.
+- **Billing runs** only cover swimmers who hold days without a plan, and give them a one-month plan.
+- **Balance** = charges − payments − approved waivers − credit. A payment settles the chosen charge, then the oldest; the rest is credit and is used on the next charge. Pool charges are never part of it.
+- **Waivers** need two people unless `ALLOW_SINGLE_ADMIN_APPROVAL=true`. Families see the amount, never the reason.
+
+## Authority matrix
+
+`src/shared/authority.ts` lists every permission, who may ever hold it, and whether it is sensitive. Order of decision: superadmin (always yes) → exception for the person (`core_memberships.grants`) → role setting (`core_role_grants`) → built-in default. The "who may ever hold it" limit applies last, so even a row written straight to the database cannot give a coach a money approval. It is read on every request, so taking a permission away works at once. Only a superadmin with MFA can change it; every change is audited.
+
+## Route modules
+
+New routes live in `src/server/*.ts` and are registered by `server.ts` with a small `Deps` object (guards, audit helper). Business rules shared with the browser stay in `src/shared`.

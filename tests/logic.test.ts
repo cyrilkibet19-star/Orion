@@ -330,6 +330,8 @@ check('new client pays 900 for each session left this month, later months at the
   assert.equal(total(quoteNewPlan([mk(1, 6)], 1, '2027-01-02', plan('2027-01-02'))), 3600, 'five Saturdays never cost more than a month');
   const q = quoteNewPlan(s, 3, '2026-11-20', plan('2026-11-20'));
   assert.ok(q.ok && q.quote.endDate === '2027-01-31');
+  const late = quoteNewPlan([mk(1, 1)], 1, '2027-01-26', plan('2027-01-26'));
+  assert.ok(late.ok && late.quote.totalKes === 3600 && late.quote.endDate === '2027-02-28', 'no session left this month: the paid month is the next one');
   assert.ok(!quoteNewPlan(s, 4, '2027-01-18', plan('2027-01-18')).ok, 'at most 3 months');
   assert.ok(!quoteNewPlan([1, 2, 3, 4, 5, 6].map((d) => mk(d, d)), 1, '2027-01-18', plan('2027-01-18')).ok, 'no 6-session package');
 });

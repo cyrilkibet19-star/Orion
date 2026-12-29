@@ -68,8 +68,8 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
           <fieldset className="space-y-2">
             <legend className={labelCls}>Sessions each day, with their own times and places</legend>
             {d.sessions.map((s, i) => (
-              <div key={i} className="grid grid-cols-3 items-end gap-2 rounded-xl bg-slate-50 p-3 sm:grid-cols-[6rem_1fr_1fr_1fr_auto]">
-                <span className="col-span-2 text-sm font-bold text-[#0B1F3A] sm:col-span-1 sm:pb-3">Session {i + 1}</span>
+              <div key={i} className="grid grid-cols-2 items-end gap-2 rounded-xl bg-slate-50 p-3 sm:grid-cols-[6rem_1fr_1fr_1fr_auto]">
+                <span className="text-sm font-bold text-[#0B1F3A] sm:pb-3">Session {i + 1}</span>
                 {i > 0 && i === d.sessions.length - 1 ? <button type="button" className="min-h-11 text-sm font-semibold text-red-700 sm:order-last" onClick={() => set({ sessions: d.sessions.slice(0, -1) })}>Remove</button> : <span className="sm:order-last" />}
                 <label className={labelCls}>Starts<input type="time" required className={inputCls} value={s.startTime} onChange={(e) => setSession(i, { startTime: e.target.value })} /></label>
                 <label className={labelCls}>Ends<input type="time" required className={inputCls} value={s.endTime} onChange={(e) => setSession(i, { endTime: e.target.value })} /></label>
