@@ -555,6 +555,7 @@ async function startServer() {
         programmeName: programmes.find((p) => p.id === account.preferredProgrammeId)?.name ?? '',
         groupIds: swimmers.map((x) => x.currentGroupId).filter((x): x is number => x !== null),
       };
+      const venues = await db.select({ id: coreBranches.id, name: coreBranches.name }).from(coreBranches);
       const month = todayInNairobi().slice(0, 7);
       const activeDiscount = discounts.find((d) => overrideAppliesTo(d, month));
       const swimmerAssessments = assessments.filter((a) => swimmerIds.has(a.swimmerId));
@@ -563,7 +564,7 @@ async function startServer() {
         account,
         swimmers,
         swimmerMedical,
-        swimmerAssessments,
+        swimmerAssessments: swimmerAssessments.map((a) => ({ ...a, venueName: venues.find((v) => v.id === a.branchId)?.name ?? '' })),
         consents: consents[0] ?? null,
         stage: onboardingStage(account.onboardingStatus, swimmers),
         documents: { signed: formsCtx?.required.filter((x) => x.signed).length ?? 0, total: formsCtx?.required.length ?? 0 },

@@ -1,6 +1,6 @@
 import { useLiveRefresh } from '../../lib/api';
 import React, { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Download, FileText, Info } from 'lucide-react';
+import { Check, Copy, Download, FileText } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { buildPaymentInstructions, type PaymentChannelView } from '../../shared/paymentChannel';
@@ -13,6 +13,7 @@ interface Invoice {
   description: string;
   amountKes: number;
   paidKes: number;
+  waivedKes: number;
   status: string;
   dueDate: string;
 }
@@ -29,15 +30,6 @@ interface PaymentSub {
   createdAt: string;
 }
 
-interface VenueFee {
-  id: number;
-  venueName: string;
-  description: string;
-  amountKes: number;
-  dueDate: string;
-  note: string;
-}
-
 interface PaymentOverview {
   account: {
     id: number;
@@ -48,10 +40,12 @@ interface PaymentOverview {
   } | null;
   invoices: Invoice[];
   payments: PaymentSub[];
-  venueFees: VenueFee[];
   balanceKes: number;
+  creditKes: number;
   discount?: { percent: number; until: string } | null;
 }
+
+const CATEGORY: Record<string, string> = { tuition: 'Training', merchandise: 'Kit', event: 'Event', private_coaching: 'Private coaching', special_session: 'Special session', other_charge: 'Other' };
 
 function parseMpesaSms(sms: string) {
   const refMatch = sms.match(/\b([A-Z0-9]{10})\b/);
@@ -186,7 +180,7 @@ export default function ParentPayments() {
             Payments &amp; Statements
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Unified ORION ledger balance for tuition, merchandise orders, and gala registrations.
+            Training, kit, events and coaching, all on one balance.
           </p>
         </div>
         <div className="rounded-xl bg-[#0B1F3A] text-white px-5 py-3 text-right">
@@ -194,6 +188,7 @@ export default function ParentPayments() {
           <div className="font-mono-num text-2xl font-bold text-cyan-300">
             KES {(data?.balanceKes ?? 0).toLocaleString()}
           </div>
+          {(data?.creditKes ?? 0) > 0 && <div className="mt-1 text-xs text-emerald-300">Credit KES {data!.creditKes.toLocaleString()}, used on your next charge</div>}
           {data?.discount && <div className="mt-1 text-xs text-emerald-300">{data.discount.percent}% discount until {data.discount.until}</div>}
         </div>
       </div>
@@ -335,16 +330,16 @@ export default function ParentPayments() {
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium text-slate-700">Allocate to Invoice</label>
+                <label className="block text-xs font-medium text-slate-700">What is it for?</label>
                 <select
                   value={invoiceId}
                   onChange={(e) => setInvoiceId(e.target.value)}
                   className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
                 >
-                  <option value="">General Account Credit</option>
+                  <option value="">My balance (oldest first)</option>
                   {openInvoices.map((inv) => (
                     <option key={inv.id} value={inv.id}>
-                      {inv.invoiceNumber} (Due KES {(inv.amountKes - inv.paidKes).toLocaleString()})
+                      {inv.invoiceNumber} (Due KES {(inv.amountKes - inv.paidKes - inv.waivedKes).toLocaleString()})
                     </option>
                   ))}
                 </select>
@@ -378,41 +373,6 @@ export default function ParentPayments() {
             </button>
           </form>
 
-          {/* ISOLATED VENUE CHARGES CARD — NO PAY BUTTON, NO SUBMISSION OPTION */}
-          <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 space-y-2">
-            <div className="flex items-center gap-2 text-sm font-bold text-amber-950">
-              <Info className="h-4 w-4 text-amber-700" />
-              <span>Pool charges — payable at venue</span>
-            </div>
-            <p className="text-xs text-amber-900">
-              Facility gate fees are collected directly by the host pool venue and are excluded from
-              your Orion Aquatics statement balance.
-            </p>
-            {(data?.venueFees ?? []).length === 0 ? (
-              <div className="text-xs text-amber-800 pt-1">No venue pool charges posted.</div>
-            ) : (
-              <div className="pt-2 space-y-2">
-                {data!.venueFees.map((vf) => (
-                  <div
-                    key={vf.id}
-                    className="rounded-xl bg-white/80 border border-amber-200 p-3 flex items-start justify-between gap-4"
-                  >
-                    <div>
-                      <div className="text-xs font-semibold text-slate-900">{vf.venueName}</div>
-                      <div className="text-xs text-slate-600">{vf.description}</div>
-                      <div className="text-[11px] text-amber-800 mt-1">{vf.note}</div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="font-mono-num text-sm font-bold text-amber-950">
-                        KES {vf.amountKes.toLocaleString()}
-                      </div>
-                      <div className="text-[11px] text-slate-500">Due {vf.dueDate}</div>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
           <PoolChargesNotice branchId={data?.account?.branchId} />
         </div>
 
@@ -430,7 +390,7 @@ export default function ParentPayments() {
                       <span className="font-mono-num font-semibold text-slate-700">
                         {inv.invoiceNumber}
                       </span>{' '}
-                      · {inv.category} · Due {inv.dueDate}
+                      · {CATEGORY[inv.category] ?? inv.category} · Due {inv.dueDate}
                     </div>
                     <div className="mt-0.5 text-sm font-medium text-[#0B1F3A]">{inv.description}</div>
                     <div className="mt-1 text-xs text-slate-500">
@@ -444,6 +404,7 @@ export default function ParentPayments() {
                     <div className="font-mono-num text-xs text-emerald-700">
                       Paid KES {inv.paidKes.toLocaleString()}
                     </div>
+                    {inv.waivedKes > 0 && <div className="font-mono-num text-xs text-sky-700">Waived KES {inv.waivedKes.toLocaleString()}</div>}
                   </div>
                 </div>
               ))}

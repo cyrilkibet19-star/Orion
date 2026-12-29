@@ -1,199 +1,136 @@
-import { apiUrl, useLiveRefresh } from '../../lib/api';
-import React, { useCallback, useEffect, useState } from 'react';
-import { Calendar, MapPin, ShieldCheck } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Calendar, Clock, MapPin } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { apiUrl, useLiveRefresh } from '../../lib/api';
+import { DAY_SHORT } from '../../lib/catalog';
+import { Flyer, daysText, eventPrice, eventWhen, sessionTime, typeLabel, type PublicEvent } from '../../components/Events';
+import { fieldCls, labelCls } from '../../components/SwimmerFields';
+import { dateLabel } from '../../shared/billing';
+import { dayOfWeekOf } from '../../shared/slots';
 
-interface GalaEvent {
-  id: number;
-  title: string;
-  eventType: string;
-  eventDate: string;
-  venue: string;
-  eligibleProgrammes: string;
-  minAge: number;
-  maxAge: number;
-  feeKes: number;
-  transportNotes: string;
-  capacity: number;
-  registeredCount: number;
-  description?: string;
-}
-
-interface Swimmer {
-  id: number;
-  firstName: string;
-  lastName: string;
-  dob: string;
-}
-
-interface Registration {
-  id: number;
-  eventId: number;
-  swimmerId: number;
-  swimmerName: string;
-  paymentStatus: string;
-}
+interface Swimmer { id: number; firstName: string; lastName: string }
+interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string }
+const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free' };
 
 export default function ParentEvents() {
-  const [events, setEvents] = useState<GalaEvent[]>([]);
+  const [events, setEvents] = useState<PublicEvent[] | null>(null);
   const [swimmers, setSwimmers] = useState<Swimmer[]>([]);
-  const [registrations, setRegistrations] = useState<Registration[]>([]);
-  const [selectedSwimmer, setSelectedSwimmer] = useState<Record<number, number>>({});
-  const [consents, setConsents] = useState<Record<number, boolean>>({});
+  const [regs, setRegs] = useState<Registration[]>([]);
+  const [open, setOpen] = useState<number | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const [cat, ov] = await Promise.all([
-      fetch(apiUrl('/api/public/catalog')).then((r) => r.json()),
-      authFetch('/api/parent/overview').then((r) => r.json()),
-    ]);
+    const [cat, ov] = await Promise.all([fetch(apiUrl('/api/public/catalog')).then((r) => r.json()), authFetch('/api/parent/overview').then((r) => r.json())]);
     setEvents(cat.events ?? []);
     setSwimmers(ov.swimmers ?? []);
-    setRegistrations(ov.registrations ?? []);
+    setRegs(ov.registrations ?? []);
   }, []);
-
-  useEffect(() => {
-    load().catch(() => {});
-  }, [load]);
+  useEffect(() => { load().catch(() => setEvents([])); }, [load]);
   useLiveRefresh(() => load().catch(() => {}));
 
-  const handleRegister = async (eventId: number) => {
-    setError(null);
-    setNotice(null);
-    const swimmerId = selectedSwimmer[eventId] ?? swimmers[0]?.id;
-    if (!swimmerId) {
-      setError('No swimmer available to register.');
-      return;
-    }
-    try {
-      const res = await authFetch('/api/parent/events/register', {
-        method: 'POST',
-        body: JSON.stringify({
-          eventId,
-          swimmerId,
-          consentSigned: Boolean(consents[eventId]),
-        }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || 'Registration failed');
-      setNotice(
-        `Registered ${d.registration.swimmerName}. Invoice ${d.invoice.invoiceNumber} added to Payments.`,
-      );
-      await load();
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'Unable to register swimmer');
-    }
-  };
-
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-          Galas, Camps &amp; Swim Clinics
-        </h1>
-        <p className="mt-1 text-sm text-slate-600">
-          Age-eligible events with transport notes, event-specific consent, and unified ledger
-          billing.
-        </p>
-      </div>
-
-      {notice && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-800">
-          {notice}
-        </div>
-      )}
-      {error && (
-        <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-          {error}
-        </div>
-      )}
-
-      {events.length === 0 && (
-        <div className="rounded-2xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-sm text-slate-600">
-          No galas or camps are open right now. New events appear here as soon as the academy publishes them.
-        </div>
-      )}
-      <div className="grid md:grid-cols-2 gap-6">
-        {events.map((ev) => {
-          const evRegs = registrations.filter((r) => r.eventId === ev.id);
+    <div className="space-y-5">
+      <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Galas, camps and trips</h1>
+      {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice} <Link to="/parent/payments" className="font-semibold underline">Payments</Link></p>}
+      {events === null && <div className="h-40 animate-pulse rounded-2xl bg-slate-200" />}
+      {events?.length === 0 && <p className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">Nothing is open right now. New events appear here as soon as Orion adds them.</p>}
+      <div className="grid gap-4 md:grid-cols-2">
+        {(events ?? []).map((ev) => {
+          const mine = regs.filter((r) => r.eventId === ev.id);
           return (
-            <div key={ev.id} className="rounded-2xl border border-slate-200 bg-white p-6 space-y-4">
-              <div className="flex items-start justify-between gap-4">
-                <div>
-                  <div className="text-xs text-slate-500">
-                    {ev.eventType.toUpperCase()} · Ages {ev.minAge}–{ev.maxAge} ·{' '}
-                    {ev.registeredCount}/{ev.capacity} spots
-                  </div>
-                  <h2 className="mt-1 font-display text-xl font-bold text-[#0B1F3A]">{ev.title}</h2>
-                </div>
-                <div className="font-mono-num text-base font-bold text-[#0284C7] shrink-0">
-                  {ev.feeKes === 0 ? 'Free' : `KES ${ev.feeKes.toLocaleString()}`}
-                </div>
+            <article key={ev.id} className="space-y-3 self-start rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
+              <div>
+                <p className="text-xs font-semibold text-[#0284C7]">{typeLabel(ev.eventType)}</p>
+                <h2 className="font-display text-xl font-bold text-[#0B1F3A]">{ev.title}</h2>
+                <p className="mt-1 text-sm font-bold text-[#0B1F3A]">{eventPrice(ev)}</p>
               </div>
-              {ev.description && <p className="text-sm text-slate-600">{ev.description}</p>}
-
-              <div className="space-y-1.5 text-xs text-slate-600">
-                <div className="flex items-center gap-2">
-                  <Calendar className="h-3.5 w-3.5 text-[#0284C7]" /> {ev.eventDate}
-                </div>
-                <div className="flex items-center gap-2">
-                  <MapPin className="h-3.5 w-3.5 text-[#0284C7]" /> {ev.venue}
-                </div>
-                <div>Eligible programmes: {ev.eligibleProgrammes}</div>
-                {ev.transportNotes && (
-                  <div className="rounded-lg bg-slate-50 border border-slate-200 p-2.5 text-slate-700">
-                    {ev.transportNotes}
-                  </div>
-                )}
-              </div>
-
-              {evRegs.length > 0 && (
-                <div className="text-xs text-emerald-700 font-medium">
-                  Registered: {evRegs.map((r) => `${r.swimmerName} (${r.paymentStatus})`).join(', ')}
-                </div>
-              )}
-
-              <div className="pt-3 border-t border-slate-100 space-y-3">
-                <select
-                  value={selectedSwimmer[ev.id] ?? swimmers[0]?.id ?? ''}
-                  onChange={(e) =>
-                    setSelectedSwimmer((p) => ({ ...p, [ev.id]: Number(e.target.value) }))
-                  }
-                  className="w-full rounded-lg border border-slate-300 px-3 py-2 text-xs"
-                >
-                  {swimmers.map((s) => (
-                    <option key={s.id} value={s.id}>
-                      {s.firstName} {s.lastName} (DOB {s.dob})
-                    </option>
-                  ))}
-                </select>
-
-                <label className="flex items-start gap-2.5 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(consents[ev.id])}
-                    onChange={(e) => setConsents((p) => ({ ...p, [ev.id]: e.target.checked }))}
-                    className="mt-0.5 accent-[#0284C7]"
-                  />
-                  <span>
-                    <ShieldCheck className="inline h-3.5 w-3.5 text-[#0284C7] mr-1" />I grant
-                    event-specific medical &amp; travel consent for {ev.title}.
-                  </span>
-                </label>
-
-                <button
-                  type="button"
-                  onClick={() => handleRegister(ev.id)}
-                  className="w-full rounded-xl bg-[#0284C7] py-2.5 text-xs font-semibold text-white hover:bg-[#0369A1]"
-                >
-                  Register &amp; Invoice Ledger
-                </button>
-              </div>
-            </div>
+              <Flyer url={ev.flyerUrl} title={ev.title} />
+              <ul className="space-y-1.5 text-sm text-slate-700">
+                <li className="flex gap-2"><Calendar className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{eventWhen(ev)}{ev.eventType === 'camp' && ev.trainingDays.length > 0 ? `, ${daysText(ev.trainingDays)}` : ''}</li>
+                {ev.sessionsJson.map((s) => <li key={s.name} className="flex gap-2"><Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{sessionTime(s)}</li>)}
+                {ev.venue && <li className="flex gap-2"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{ev.venue}</li>}
+              </ul>
+              {ev.description && <p className="whitespace-pre-wrap text-sm text-slate-600">{ev.description}</p>}
+              {ev.transportNotes && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Transport: {ev.transportNotes}</p>}
+              <p className="text-xs text-slate-500">Ages {ev.minAge} to {ev.maxAge}. {ev.eligibleProgrammes}.</p>
+              {mine.map((r) => <p key={r.id} className="text-sm font-semibold text-emerald-700">{r.swimmerName} is in{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({PAID[r.paymentStatus] ?? r.paymentStatus})</p>)}
+              {open === ev.id
+                ? <Register ev={ev} swimmers={swimmers} regs={mine} onCancel={() => setOpen(null)} onDone={async (m) => { setOpen(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
+                : <button type="button" onClick={() => { setNotice(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : mine.length ? 'Register another' : 'Register'}</button>}
+            </article>
           );
         })}
       </div>
     </div>
   );
 }
+
+const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registration[]; onCancel: () => void; onDone: (msg: string) => Promise<void> }> = ({ ev, swimmers, regs, onCancel, onDone }) => {
+  const isCamp = ev.eventType === 'camp' && (ev.weeks?.length ?? 0) > 0;
+  const [swimmerId, setSwimmer] = useState(swimmers.find((s) => !regs.some((r) => r.swimmerId === s.id))?.id ?? swimmers[0]!.id);
+  const [sessionName, setSession] = useState(ev.sessionsJson[0]?.name ?? '');
+  const [weeks, setWeeks] = useState<string[]>([]);
+  const [dates, setDates] = useState<string[]>([]);
+  const [consent, setConsent] = useState(false);
+  const [price, setPrice] = useState<{ total: number | null; error: string | null }>({ total: isCamp ? null : ev.feeKes, error: null });
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const full = ev.sessionsJson.find((s) => s.name === sessionName)?.fullDates ?? [];
+  const body = { eventId: ev.id, swimmerId, sessionName, weeks, dates };
+  const key = JSON.stringify(body);
+  const latest = useRef('');
+  useEffect(() => {
+    latest.current = key;
+    if (!isCamp) return;
+    if (weeks.length + dates.length === 0) { setPrice({ total: null, error: null }); return; }
+    authFetch('/api/parent/events/quote', { method: 'POST', body: key }).then(async (r) => {
+      const d = await r.json();
+      if (latest.current === key) setPrice(r.ok ? { total: d.totalKes, error: null } : { total: null, error: d.error });
+    }).catch(() => {});
+  }, [key, isCamp, weeks.length, dates.length]);
+  const flip = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
+
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await authFetch('/api/parent/events/register', { method: 'POST', body: JSON.stringify({ ...body, consentSigned: consent, expectedTotalKes: price.total }) });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'Could not register.');
+      await onDone(`${d.registration.swimmerName} is registered for ${ev.title}.${d.invoice ? ` KES ${d.invoice.amountKes.toLocaleString()} is on your balance.` : ''}`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not register.'); setBusy(false); }
+  };
+  const chip = (on: boolean) => `min-h-11 rounded-lg border px-3 text-sm font-semibold disabled:opacity-40 ${on ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]' : 'border-slate-300 bg-white text-slate-700'}`;
+
+  return (
+    <div className="space-y-4 rounded-xl border border-sky-200 bg-sky-50/40 p-3">
+      <label className={labelCls}>Swimmer
+        <select className={fieldCls} value={swimmerId} onChange={(e) => setSwimmer(Number(e.target.value))}>{swimmers.map((s) => <option key={s.id} value={s.id}>{s.firstName} {s.lastName}</option>)}</select>
+      </label>
+      {ev.sessionsJson.length > 1 && (
+        <fieldset><legend className={labelCls}>Session</legend>
+          <div className="mt-1 grid gap-2">{ev.sessionsJson.map((s) => <button key={s.name} type="button" aria-pressed={sessionName === s.name} onClick={() => { setSession(s.name); setWeeks([]); setDates([]); }} className={chip(sessionName === s.name)}>{sessionTime(s)}</button>)}</div>
+        </fieldset>
+      )}
+      {isCamp && ev.weeks!.map((w, i) => (
+        <fieldset key={w.monday} className="space-y-2">
+          <legend className={labelCls}>Week {i + 1}, from {dateLabel(w.dates[0]!)}</legend>
+          <button type="button" aria-pressed={weeks.includes(w.monday)} disabled={w.dates.some((d) => full.includes(d))} onClick={() => { setWeeks(flip(weeks, w.monday)); setDates(dates.filter((d) => !w.dates.includes(d))); }} className={`${chip(weeks.includes(w.monday))} w-full`}>Whole week</button>
+          {!weeks.includes(w.monday) && (
+            <div className="flex flex-wrap gap-2">{w.dates.map((d) => <button key={d} type="button" aria-pressed={dates.includes(d)} disabled={full.includes(d)} onClick={() => setDates(flip(dates, d))} className={chip(dates.includes(d))}>{DAY_SHORT[dayOfWeekOf(d)]} {Number(d.slice(8))}{full.includes(d) ? ' full' : ''}</button>)}</div>
+          )}
+        </fieldset>
+      ))}
+      <label className="flex min-h-11 items-start gap-3 text-sm text-slate-700">
+        <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#0284C7]" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
+        I agree to my swimmer taking part, including travel and first aid if needed.
+      </label>
+      {price.error && <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{price.error}</p>}
+      {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
+      <div className="flex gap-2">
+        <button type="button" onClick={onCancel} className="min-h-12 rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-slate-700">Cancel</button>
+        <button type="button" disabled={busy || !consent || price.total === null} onClick={submit} className="min-h-12 flex-1 rounded-xl bg-[#0284C7] px-3 text-sm font-semibold text-white disabled:opacity-40">{busy ? 'Registering…' : price.total === null ? 'Choose days' : price.total === 0 ? 'Register, free' : `Register, KES ${price.total.toLocaleString()}`}</button>
+      </div>
+    </div>
+  );
+};

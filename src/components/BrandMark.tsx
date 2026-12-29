@@ -1,4 +1,5 @@
 import React from 'react';
+import { apiUrl } from '../lib/api';
 
 export const OrionCrest: React.FC<{ className?: string }> = ({ className = 'h-7 w-7' }) => (
   <svg viewBox="0 0 64 64" fill="none" className={className} aria-hidden="true">
@@ -85,10 +86,11 @@ export const ProductVisual: React.FC<{
     );
   }
 
+  if (!imageUrl) return <div className={`${className} flex items-center justify-center bg-slate-100`} role="img" aria-label={alt}><OrionCrest className="h-14 w-14 opacity-40" /></div>;
   return (
     <div className={`${className} relative overflow-hidden bg-[#0B1F3A]`}>
       <img
-        src={imageUrl}
+        src={apiUrl(imageUrl)}
         alt={alt}
         referrerPolicy="no-referrer"
         className="h-full w-full object-cover"

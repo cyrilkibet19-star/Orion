@@ -5,7 +5,7 @@ import { addDays, dayOfWeekOf, todayInNairobi, type AttendanceStatus } from '../
 
 interface Slot { id: number; branchId: number; title: string; dayOfWeek: number; startTime: string; endTime: string; effectiveFrom: string; effectiveTo: string | null; status: string; laneFrom: number; laneTo: number }
 interface Entry { swimmerId: number; swimmerName: string; isDropIn: boolean; status: AttendanceStatus | null; note: string; revision: number; markedByEmail: string }
-interface Register { slot: Slot; date: string; closed: boolean; canEditAny: boolean; windowError: string | null; entries: Entry[] }
+interface Register { slot: Slot; date: string; closed: boolean; canEditAny: boolean; windowError: string | null; entries: Entry[]; others: Array<{ swimmerId: number; swimmerName: string }> }
 interface LogRow { id: number; sessionDate: string; slotTitle: string; startTime: string; venue: string; swimmerName: string; status: AttendanceStatus; isDropIn: boolean; note: string; revision: number; markedByEmail: string; markedByRole: string }
 
 const CHOICES: Array<{ value: AttendanceStatus; label: string; icon: React.ElementType; on: string }> = [
@@ -26,7 +26,7 @@ const RegisterTab: React.FC = () => {
   const [slotId, setSlotId] = useState<number | null>(null);
   const [reg, setReg] = useState<Register | null>(null);
   const [draft, setDraft] = useState<Record<number, { status: AttendanceStatus; note: string; isDropIn?: boolean }>>({});
-  const [candidates, setCandidates] = useState<Array<{ swimmerId: number; swimmerName: string }>>([]);
+  const [find, setFind] = useState('');
   const [reason, setReason] = useState('');
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -51,17 +51,16 @@ const RegisterTab: React.FC = () => {
     setReg(d);
     setDraft({});
     setReason('');
-    if (d.canEditAny) {
-      const r = await authFetch(`/api/staff/slots/${slotId}/roster`);
-      const rd = await r.json();
-      setCandidates(r.ok ? rd.candidates : []);
-    } else setCandidates([]);
+    setFind('');
   }, [slotId, date]);
   useEffect(() => { loadRegister(); }, [loadRegister]);
 
   const locked = !!reg && (!!reg.windowError || reg.closed);
   const changes = Object.entries(draft).map(([id, v]) => ({ swimmerId: Number(id), status: v.status, note: v.note, isDropIn: v.isDropIn }));
   const needsReason = !!reg && reg.canEditAny && date < todayInNairobi() && reg.entries.some((e) => e.revision > 0 && draft[e.swimmerId]);
+
+  const unmarked = reg ? reg.entries.filter((e) => !e.status && !draft[e.swimmerId]).length : 0;
+  const others = (reg?.others ?? []).filter((x) => x.swimmerName.toLowerCase().includes(find.trim().toLowerCase()) || draft[x.swimmerId]);
 
   const save = async () => {
     if (!reg || changes.length === 0) return;
@@ -125,7 +124,7 @@ const RegisterTab: React.FC = () => {
       {reg && (
         <div className="rounded-2xl border border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 p-3">
-            <div className="text-sm font-semibold text-[#0B1F3A]">{reg.slot.title} · {reg.entries.length} swimmers</div>
+            <div className="text-sm font-semibold text-[#0B1F3A]">{reg.slot.title} · {reg.entries.length} booked{unmarked > 0 && !locked ? <span className="ml-2 rounded bg-amber-100 px-2 py-0.5 text-xs text-amber-900">{unmarked} not marked</span> : null}</div>
             {!locked && (
               <div className="flex gap-1.5 text-xs">
                 <button type="button" onClick={() => markAll('present')} className="rounded-lg border border-emerald-300 px-2.5 py-1.5 font-semibold text-emerald-800">Mark all present</button>
@@ -167,21 +166,27 @@ const RegisterTab: React.FC = () => {
               );
             })}
           </ul>
-          {reg.canEditAny && !locked && candidates.length > 0 && (
-            <div className="border-t border-slate-100 p-3">
-              <label className="text-xs font-semibold text-slate-600">Add a drop-in swimmer
-                <select className={`${field} mt-1 block w-full`} value="" onChange={(e) => {
-                  const c = candidates.find((x) => x.swimmerId === Number(e.target.value));
-                  if (!c) return;
-                  setReg({ ...reg, entries: [...reg.entries, { swimmerId: c.swimmerId, swimmerName: c.swimmerName, isDropIn: true, status: null, note: '', revision: 0, markedByEmail: '' }] });
-                  setDraft((p) => ({ ...p, [c.swimmerId]: { status: 'present', note: '', isDropIn: true } }));
-                  setCandidates(candidates.filter((x) => x.swimmerId !== c.swimmerId));
-                }}>
-                  <option value="">Choose…</option>
-                  {candidates.map((c) => <option key={c.swimmerId} value={c.swimmerId}>{c.swimmerName}</option>)}
-                </select>
-              </label>
-            </div>
+          {!locked && reg.others.length > 0 && (
+            <section className="border-t border-slate-100 p-3">
+              <h3 className="text-sm font-semibold text-[#0B1F3A]">Everyone else at this venue ({reg.others.length})</h3>
+              <p className="text-xs text-slate-500">Someone here who is not booked today? Mark them so they are on the record.</p>
+              <input aria-label="Find a swimmer" placeholder="Find a swimmer" value={find} onChange={(e) => setFind(e.target.value)} className={`${field} mt-2 min-h-11 w-full`} />
+              <ul className="mt-1 max-h-96 divide-y divide-slate-100 overflow-y-auto">
+                {others.length === 0 && <li className="py-3 text-sm text-slate-500">No swimmer matches.</li>}
+                {others.map((x) => (
+                  <li key={x.swimmerId} className="flex items-center justify-between gap-2 py-1.5">
+                    <span className="min-w-0 text-sm text-[#0B1F3A]">{x.swimmerName}</span>
+                    <span className="flex shrink-0 gap-1.5" role="group" aria-label={`Attendance for ${x.swimmerName}`}>
+                      {CHOICES.slice(0, 2).map((c) => {
+                        const on = draft[x.swimmerId]?.status === c.value;
+                        return <button key={c.value} type="button" aria-pressed={on} onClick={() => setDraft((p) => { const { [x.swimmerId]: _was, ...rest } = p; return on ? rest : { ...rest, [x.swimmerId]: { status: c.value, note: '', isDropIn: true } }; })}
+                          className={`min-h-11 rounded-lg border px-3 text-xs font-semibold ${on ? c.on : 'border-slate-200 bg-white text-slate-600'}`}>{c.label}</button>;
+                      })}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
           {!locked && (
             <div className="space-y-2 border-t border-slate-100 p-3">

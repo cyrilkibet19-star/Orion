@@ -6,7 +6,7 @@ import { useAuth } from '../../lib/authContext';
 import { isApprovedAccount, isPlaced, swimmerStatusLabel } from '../../shared/onboarding';
 
 interface Assessment {
-  id: number; swimmerId: number; coachName: string; scheduledFor: string; status: string;
+  id: number; swimmerId: number; branchId: number; coachName: string; scheduledFor: string; status: string;
   waterConfidence: number; buoyancy: number; breathing: number; safety: number; observations: string; recommendedGroupId: number | null; waiverReason: string;
 }
 interface Swimmer { id: number; accountId: number; firstName: string; lastName: string; dob: string; enrolmentStatus: string; currentGroupId: number | null }
@@ -14,6 +14,7 @@ interface Data {
   assessments: Assessment[];
   swimmers: Swimmer[];
   groups: Array<{ id: number; branchId: number; programmeId: number; name: string; coachName: string; capacity: number; enrolledCount: number }>;
+  branches: Array<{ id: number; name: string }>;
   accounts: Array<{ id: number; branchId: number; guardianName: string; onboardingStatus: string; preferredProgrammeId: number | null }>;
 }
 
@@ -82,7 +83,7 @@ export default function AdminAssessments() {
                 <div><h2 className="font-display text-lg font-bold text-[#0B1F3A]">{s.firstName} {s.lastName}</h2><p className="text-xs text-slate-500">{acc.guardianName} · born {s.dob}</p></div>
                 <span className="shrink-0 rounded-full bg-sky-100 px-2.5 py-1 text-[11px] font-semibold text-sky-800">{swimmerStatusLabel(s.enrolmentStatus)}</span>
               </div>
-              {a?.status === 'scheduled' && <p className="text-sm text-slate-700">{a.scheduledFor} with {a.coachName}</p>}
+              {a?.status === 'scheduled' && <p className="text-sm text-slate-700">{a.scheduledFor} at {data.branches.find((b) => b.id === a.branchId)?.name}, with {a.coachName}</p>}
               {assessed && <p className="text-sm text-slate-700"><span className="font-mono-num text-xs">Water {a!.waterConfidence}/5 · Buoyancy {a!.buoyancy}/5 · Breathing {a!.breathing}/5 · Safety {a!.safety}/5</span><span className="block text-xs text-slate-500">{a!.observations}</span></p>}
               {!approved && <p className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">The family account is not approved yet. <Link to="/admin/inbox" className="font-semibold underline">Approve it first</Link>, then place {s.firstName}.</p>}
 
@@ -94,7 +95,7 @@ export default function AdminAssessments() {
                     : <button type="button" disabled={!approved} onClick={() => setOpenRow({ id: s.id, mode: 'waive' })} className="min-h-12 rounded-xl border border-[#0284C7] px-3 text-sm font-semibold text-[#0284C7] disabled:opacity-40">Waive and place</button>}
                 </div>
               )}
-              {mode === 'schedule' && <ScheduleForm initial={a?.status === 'scheduled' ? a : null} coaches={[...new Set(groups.map((g) => g.coachName))]} onCancel={() => setOpenRow(null)}
+              {mode === 'schedule' && <ScheduleForm initial={a?.status === 'scheduled' ? a : null} coaches={[...new Set(groups.map((g) => g.coachName))]} branches={data.branches} homeBranch={acc.branchId} onCancel={() => setOpenRow(null)}
                 onSave={(v) => post('/api/admin/assessments/schedule', { swimmerId: s.id, ...v }, () => `${s.firstName}'s assessment is booked for ${v.scheduledFor.replace('T', ' ')}. The family can see it.`)} />}
               {(mode === 'waive' || mode === 'place') && <PlaceForm waive={mode === 'waive'} name={s.firstName} groups={groups} suggested={a?.recommendedGroupId ?? groups.find((g) => g.programmeId === acc.preferredProgrammeId && g.enrolledCount < g.capacity)?.id ?? null} onCancel={() => setOpenRow(null)}
                 onSave={(v) => post(`/api/admin/swimmers/${s.id}/place`, { ...v, waive: mode === 'waive' }, (d) => `${d['swimmerName']} is placed in ${d['groupName']}. The family can see it.`)} />}
@@ -127,12 +128,14 @@ const Buttons: React.FC<{ onCancel: () => void; text: string; disabled: boolean 
   </div>
 );
 
-const ScheduleForm: React.FC<{ initial: Assessment | null; coaches: string[]; onCancel: () => void; onSave: (v: { coachName: string; scheduledFor: string }) => Promise<void> }> = ({ initial, coaches, onCancel, onSave }) => {
+const ScheduleForm: React.FC<{ initial: Assessment | null; coaches: string[]; branches: Data['branches']; homeBranch: number; onCancel: () => void; onSave: (v: { coachName: string; scheduledFor: string; branchId: number }) => Promise<void> }> = ({ initial, coaches, branches, homeBranch, onCancel, onSave }) => {
+  const [branchId, setBranch] = useState(initial?.branchId ?? homeBranch);
   const [coachName, setCoach] = useState(initial?.coachName ?? coaches[0] ?? '');
   const [when, setWhen] = useState(initial?.scheduledFor.replace(' ', 'T') ?? '');
   const [busy, setBusy] = useState(false);
   return (
-    <form className="space-y-3 rounded-xl bg-slate-50 p-3" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await onSave({ coachName, scheduledFor: when }); setBusy(false); }}>
+    <form className="space-y-3 rounded-xl bg-slate-50 p-3" onSubmit={async (e) => { e.preventDefault(); setBusy(true); await onSave({ coachName, scheduledFor: when, branchId }); setBusy(false); }}>
+      <label className={label}>Venue<select className={input} value={branchId} onChange={(e) => setBranch(Number(e.target.value))}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>
       <label className={label}>Date and time<input type="datetime-local" required className={input} value={when} onChange={(e) => setWhen(e.target.value)} /></label>
       <label className={label}>Coach<input required list="coach-names" className={input} value={coachName} onChange={(e) => setCoach(e.target.value)} /></label>
       <datalist id="coach-names">{coaches.map((c) => <option key={c} value={c} />)}</datalist>

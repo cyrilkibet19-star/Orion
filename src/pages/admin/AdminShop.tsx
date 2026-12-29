@@ -1,11 +1,14 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { authFetch } from '../../lib/firebase';
+import { ProductVisual } from '../../components/BrandMark';
+import { UploadField } from '../../components/UploadField';
+import { digits, inputCls, labelCls, primary, secondary } from '../../components/ui';
 
 interface ShopProduct {
   id: number; sku: string; name: string; category: string; description: string; priceKes: number; imageUrl: string; active: boolean;
-  variantsJson: Array<{ size: string; stockByBranch: Record<string, number> }>;
+  variantsJson: Array<{ size: string }>;
 }
-interface ShopConfig { branches: Array<{ id: number; code: string; name: string; active: boolean }>; can: { catalog: boolean }; scopeBranchId: number | null }
+interface ShopConfig { can: { catalog: boolean } }
 
 interface AdminShopData {
   products: ShopProduct[];
@@ -63,11 +66,10 @@ export default function AdminShop() {
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-          Merchandise Stock &amp; Fulfilment
+          Shop
         </h1>
         <p className="mt-1 text-sm text-slate-600">
-          Strict payment-before-completion rule: "Mark Completed" stays disabled until full payment
-          is verified and collection readiness is recorded.
+          Products families can order, and their orders. An order can be completed once it is paid and ready for collection.
         </p>
       </div>
 
@@ -161,116 +163,74 @@ export default function AdminShop() {
 }
 
 
-const fldBase = 'mt-1 rounded-lg border border-slate-300 px-3 py-2 text-sm focus:border-[#0284C7] focus:outline-none';
-const fld = `${fldBase} w-full`;
-const pbtn = 'rounded-lg bg-[#0284C7] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0B1F3A] disabled:opacity-50';
-const pghost = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50';
+interface ProductDraft { id: number | null; sku: string; name: string; category: string; description: string; priceKes: string; imageUrl: string; sizes: string }
 
 function ProductManager({ products, conf, reload, setError, setNotice }: {
   products: ShopProduct[]; conf: ShopConfig; reload: () => Promise<void>;
   setError: (s: string | null) => void; setNotice: (s: string | null) => void;
 }) {
-  const [adding, setAdding] = useState(false);
-  const [f, setF] = useState({ sku: '', name: '', category: '', description: '', priceKes: '', imageUrl: '', sizes: '' });
-  const venues = conf.branches.filter((b) => b.active && (conf.scopeBranchId === null || b.id === conf.scopeBranchId));
+  const [form, setForm] = useState<ProductDraft | null>(null);
+  const [busy, setBusy] = useState(false);
+  const can = conf.can.catalog;
 
   async function call(method: string, url: string, body: unknown, ok: string) {
-    setError(null); setNotice(null);
-    const r = await authFetch(url, { method, body: JSON.stringify(body) });
-    const d = await r.json().catch(() => ({}));
-    if (!r.ok) { setError(d.error || 'Not saved.'); return false; }
-    setNotice(ok); await reload(); return true;
+    setError(null); setNotice(null); setBusy(true);
+    try {
+      const r = await authFetch(url, { method, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { setError(d.error || 'Not saved.'); return false; }
+      setNotice(ok); await reload(); return true;
+    } finally { setBusy(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }
   }
+  const save = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!form) return;
+    const { id, ...rest } = form;
+    const body = { ...rest, priceKes: Number(form.priceKes), sizes: form.sizes.split(',').map((x) => x.trim()).filter(Boolean) };
+    if (await call(id ? 'PATCH' : 'POST', id ? `/api/admin/shop/products/${id}` : '/api/admin/shop/products', body, id ? 'Product updated.' : 'Product added to the shop.')) setForm(null);
+  };
+  const set = (p: Partial<ProductDraft>) => form && setForm({ ...form, ...p });
+  const editor = form && (
+    <form onSubmit={save} className="space-y-4 rounded-2xl border border-[#0284C7] bg-white p-4 sm:p-5">
+      <UploadField label="Picture" value={form.imageUrl} onChange={(imageUrl) => set({ imageUrl })} />
+      <div className="grid gap-3 sm:grid-cols-2">
+        <label className={labelCls}>Name<input className={inputCls} value={form.name} onChange={(e) => set({ name: e.target.value })} required /></label>
+        <label className={labelCls}>Price (KES)<input className={inputCls} inputMode="numeric" value={form.priceKes} onChange={(e) => set({ priceKes: digits(e.target.value) })} required /></label>
+        <label className={labelCls}>Category<input className={inputCls} value={form.category} onChange={(e) => set({ category: e.target.value })} required /></label>
+        <label className={labelCls}>Product code<input className={inputCls} value={form.sku} onChange={(e) => set({ sku: e.target.value })} required /></label>
+        <label className={`${labelCls} sm:col-span-2`}>Sizes, with commas between them<input className={inputCls} value={form.sizes} placeholder="S, M, L or One size" onChange={(e) => set({ sizes: e.target.value })} required /></label>
+        <label className={`${labelCls} sm:col-span-2`}>Description<textarea rows={3} className={inputCls} value={form.description} onChange={(e) => set({ description: e.target.value })} /></label>
+      </div>
+      <div className="flex gap-2"><button type="button" className={secondary} onClick={() => setForm(null)}>Cancel</button><button type="submit" disabled={busy} className={`${primary} flex-1 sm:flex-none`}>{form.id ? 'Save changes' : 'Add product'}</button></div>
+    </form>
+  );
 
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-3">
         <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Products</h2>
-        {conf.can.catalog && <button type="button" className={pbtn} onClick={() => setAdding(!adding)}>{adding ? 'Cancel' : 'Add product'}</button>}
+        {can && !form && <button type="button" className={primary} onClick={() => setForm({ id: null, sku: '', name: '', category: '', description: '', priceKes: '', imageUrl: '', sizes: '' })}>Add product</button>}
       </div>
-      {!conf.can.catalog && <p className="text-xs text-slate-500">You can update stock at your venue. Adding, pricing and removing products is done by an owner or general manager.</p>}
-
-      {adding && conf.can.catalog && (
-        <form className="grid gap-3 rounded-2xl border border-slate-200 bg-white p-5 sm:grid-cols-2"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const ok = await call('POST', '/api/admin/shop/products', { ...f, priceKes: Number(f.priceKes), sizes: f.sizes.split(',').map((x) => x.trim()).filter(Boolean) }, 'Product added. Set its stock below.');
-            if (ok) { setAdding(false); setF({ sku: '', name: '', category: '', description: '', priceKes: '', imageUrl: '', sizes: '' }); }
-          }}>
-          <label className="text-xs font-semibold text-slate-600">SKU<input className={fld} value={f.sku} onChange={(e) => setF({ ...f, sku: e.target.value })} required /></label>
-          <label className="text-xs font-semibold text-slate-600">Name<input className={fld} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} required /></label>
-          <label className="text-xs font-semibold text-slate-600">Category<input className={fld} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} required /></label>
-          <label className="text-xs font-semibold text-slate-600">Price (KES)<input className={fld} inputMode="numeric" value={f.priceKes} onChange={(e) => setF({ ...f, priceKes: e.target.value.replace(/\D/g, '') })} required /></label>
-          <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Sizes, comma separated (use "One size" if none)<input className={fld} value={f.sizes} onChange={(e) => setF({ ...f, sizes: e.target.value })} placeholder="S, M, L" required /></label>
-          <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Description<input className={fld} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></label>
-          <label className="text-xs font-semibold text-slate-600 sm:col-span-2">Image link (https:// or /assets/…)<input className={fld} value={f.imageUrl} onChange={(e) => setF({ ...f, imageUrl: e.target.value })} /></label>
-          <div className="sm:col-span-2"><button className={pbtn} type="submit">Save product</button></div>
-        </form>
-      )}
-
-      <div className="space-y-3">
-        {products.map((p) => <ProductRow key={p.id} p={p} venues={venues} canCatalog={conf.can.catalog} call={call} />)}
+      {!can && <p className="text-xs text-slate-500">Your role can handle orders. Products are managed by an owner or general manager.</p>}
+      {form && form.id === null && editor}
+      <div className="grid gap-3 lg:grid-cols-2">
+        {products.map((p) => form?.id === p.id ? <div key={p.id} className="lg:col-span-2">{editor}</div> : (
+          <article key={p.id} className={`flex gap-3 rounded-2xl border border-slate-200 bg-white p-3 ${p.active ? '' : 'opacity-60'}`}>
+            <ProductVisual imageUrl={p.imageUrl} alt="" className="h-24 w-24 shrink-0 overflow-hidden rounded-xl" />
+            <div className="min-w-0 flex-1">
+              <h3 className="text-sm font-bold text-[#0B1F3A]">{p.name}{!p.active && <span className="font-normal text-slate-500"> (hidden)</span>}</h3>
+              <p className="text-xs text-slate-500">KES {p.priceKes.toLocaleString()} · {p.variantsJson.map((v) => v.size).join(', ')}</p>
+              {can && (
+                <div className="mt-1 flex flex-wrap gap-x-4 text-sm font-semibold [&>button]:min-h-11">
+                  <button type="button" className="text-[#0284C7]" onClick={() => setForm({ id: p.id, sku: p.sku, name: p.name, category: p.category, description: p.description, priceKes: String(p.priceKes), imageUrl: p.imageUrl, sizes: p.variantsJson.map((v) => v.size).join(', ') })}>Edit</button>
+                  <button type="button" disabled={busy} className="text-slate-600" onClick={() => void call('PATCH', `/api/admin/shop/products/${p.id}`, { active: !p.active }, p.active ? 'Hidden from the shop.' : 'Back in the shop.')}>{p.active ? 'Hide' : 'Show'}</button>
+                  <button type="button" disabled={busy} className="text-red-700" onClick={() => window.confirm(`Delete ${p.name} for good? This cannot be undone. Past orders keep their details.`) && void call('DELETE', `/api/admin/shop/products/${p.id}`, undefined, `${p.name} was deleted.`)}>Delete</button>
+                </div>
+              )}
+            </div>
+          </article>
+        ))}
       </div>
     </div>
-  );
-}
-
-function ProductRow({ p, venues, canCatalog, call }: {
-  p: ShopProduct; venues: Array<{ id: number; code: string; name: string }>; canCatalog: boolean;
-  call: (m: string, u: string, b: unknown, ok: string) => Promise<boolean>;
-}) {
-  const [price, setPrice] = useState(String(p.priceKes));
-  return (
-    <div className={`rounded-2xl border border-slate-200 bg-white p-4 ${p.active ? '' : 'opacity-60'}`}>
-      <div className="flex flex-wrap items-center gap-3">
-        <div className="min-w-[10rem] flex-1">
-          <div className="text-sm font-semibold text-[#0B1F3A]">{p.name} {!p.active && <span className="text-xs font-normal text-slate-500">(removed)</span>}</div>
-          <div className="text-xs text-slate-500">{p.sku} · {p.category}</div>
-        </div>
-        {canCatalog && (
-          <>
-            <span className="text-xs text-slate-500">KES</span>
-            <input aria-label={`Price for ${p.name}`} className={`${fldBase} !mt-0 w-28`} inputMode="numeric" value={price} onChange={(e) => setPrice(e.target.value.replace(/\D/g, ''))} />
-            <button type="button" className={pbtn} disabled={Number(price) === p.priceKes || price === ''}
-              onClick={() => call('PATCH', `/api/admin/shop/products/${p.id}`, { priceKes: Number(price) }, 'Price updated. New orders use it straight away.')}>Save price</button>
-            <button type="button" className={pghost}
-              onClick={() => { if (p.active && !window.confirm(`Remove ${p.name} from the shop? Past orders are kept.`)) return; call('PATCH', `/api/admin/shop/products/${p.id}`, { active: !p.active }, p.active ? 'Product removed from the shop.' : 'Product is back in the shop.'); }}>
-              {p.active ? 'Remove' : 'Restore'}
-            </button>
-          </>
-        )}
-        {!canCatalog && <span className="font-mono-num text-sm font-semibold text-[#0284C7]">KES {p.priceKes.toLocaleString()}</span>}
-      </div>
-      <details className="mt-3">
-        <summary className="cursor-pointer text-xs font-semibold text-[#0284C7]">Stock by size and venue</summary>
-        <div className="mt-2 overflow-x-auto">
-          <table className="w-full text-xs">
-            <thead><tr className="text-left text-slate-500"><th className="py-1 pr-3">Size</th>{venues.map((v) => <th key={v.id} className="py-1 pr-3">{v.name}</th>)}</tr></thead>
-            <tbody>
-              {p.variantsJson.map((vr) => (
-                <tr key={vr.size}>
-                  <td className="py-1 pr-3 font-semibold text-slate-700">{vr.size}</td>
-                  {venues.map((v) => <StockCell key={v.id} value={vr.stockByBranch[v.code] ?? 0} label={`${p.name} ${vr.size} stock at ${v.name}`}
-                    onSave={(qty) => call('PUT', `/api/admin/shop/products/${p.id}/stock`, { size: vr.size, branchId: v.id, qty }, 'Stock updated.')} />)}
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </details>
-    </div>
-  );
-}
-
-function StockCell({ value, label, onSave }: { value: number; label: string; onSave: (q: number) => Promise<boolean> }) {
-  const [v, setV] = useState(String(value));
-  useEffect(() => setV(String(value)), [value]);
-  return (
-    <td className="py-1 pr-3">
-      <div className="flex items-center gap-1">
-        <input aria-label={label} className="w-16 rounded border border-slate-300 px-2 py-1" inputMode="numeric" value={v} onChange={(e) => setV(e.target.value.replace(/\D/g, ''))} />
-        {Number(v) !== value && v !== '' && <button type="button" className="rounded bg-[#0284C7] px-2 py-1 font-semibold text-white" onClick={() => onSave(Number(v))}>Set</button>}
-      </div>
-    </td>
   );
 }

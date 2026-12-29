@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { authFetch } from '../../lib/firebase';
+import { todayInNairobi } from '../../shared/slots';
 
 interface BillingRunsData {
   preview: Array<{
@@ -25,14 +26,14 @@ interface BillingRunsData {
 
 export default function AdminBillingRuns() {
   const [data, setData] = useState<BillingRunsData | null>(null);
-  const [billingMonth, setBillingMonth] = useState('2027-01');
+  const [billingMonth, setBillingMonth] = useState(todayInNairobi().slice(0, 7));
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
-    const res = await authFetch('/api/admin/finance/runs');
+    const res = await authFetch(`/api/admin/finance/runs?month=${billingMonth}`);
     const d = await res.json();
     if (res.ok) setData(d);
-  }, []);
+  }, [billingMonth]);
 
   useEffect(() => {
     load();
@@ -49,13 +50,13 @@ export default function AdminBillingRuns() {
       setNotice(
         action === 'generate_drafts'
           ? `Generated ${d.createdCount} draft invoice(s) for ${billingMonth}.`
-          : `Issued ${d.issuedCount} immutable invoice(s) to parent ledgers.`,
+          : `Issued ${d.issuedCount} invoice(s).${d.droppedCount ? ` ${d.droppedCount} draft(s) were dropped because the swimmer now has a plan or no longer trains.` : ''}`,
       );
       await load();
     }
   };
 
-  const draftCount = (data?.invoices ?? []).filter((i) => i.status === 'draft').length;
+  const draftCount = (data?.invoices ?? []).filter((i) => i.status === 'draft' && i.billingMonth === billingMonth).length;
 
   return (
     <div className="space-y-6">
@@ -65,8 +66,8 @@ export default function AdminBillingRuns() {
             Monthly Billing Run
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Dry-run preview highlights paused subscriptions, pending approvals, and expired
-            overrides before locking issued invoices.
+            Families who pick and pay for their own days are billed automatically. Use this for
+            swimmers who hold training days without a paid plan for the month.
           </p>
         </div>
 

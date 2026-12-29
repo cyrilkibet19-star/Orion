@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Calendar, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, ShoppingBag } from 'lucide-react';
+import { ArrowRight, Calendar, CalendarDays, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useLiveRefresh } from '../../lib/api';
-import { TrainingScheduleCard } from '../../components/TrainingScheduleCard';
 import { CalendarPanel } from '../../components/CalendarBoard';
+import { slotTime, type PlanData } from '../../components/TrainingDays';
+import { dateLabel } from '../../shared/billing';
 import { STAGE_LABEL, STAGE_STEPS, swimmerStatusLabel, type OnboardingStage } from '../../shared/onboarding';
 
 export interface ParentOverviewData {
@@ -14,16 +15,18 @@ export interface ParentOverviewData {
   notices: Array<{ id: number; subject: string; message: string; createdAt: string }>;
   attendance: Array<{ swimmerId: number; sessionDate: string; status: string }>;
   swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; swimCloudUrl: string; currentGroupId: number | null; enrolmentStatus: string }>;
-  swimmerAssessments?: Array<{ id: number; swimmerId: number; status: string; scheduledFor: string; coachName: string }>;
-  venueFees: Array<{ id: number; venueName: string; description: string; amountKes: number }>;
-  groups: Array<{ id: number; name: string; scheduleDay: string; scheduleTime: string; laneInfo: string; coachName: string }>;
+  swimmerAssessments?: Array<{ id: number; swimmerId: number; status: string; scheduledFor: string; coachName: string; venueName: string }>;
+  groups: Array<{ id: number; name: string }>;
   balanceKes: number;
+  creditKes: number;
 }
 
 const ATT_STYLE: Record<string, string> = { present: 'bg-emerald-100 text-emerald-800', late: 'bg-amber-100 text-amber-800', absent: 'bg-rose-100 text-rose-800', excused: 'bg-slate-200 text-slate-700' };
+const names = (list: Array<{ firstName: string }>) => list.map((s) => s.firstName).join(' and ');
 
 export default function ParentHome() {
   const [data, setData] = useState<ParentOverviewData | null>(null);
+  const [plan, setPlan] = useState<PlanData | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -33,6 +36,10 @@ export default function ParentHome() {
       if (!res.ok) throw new Error(d.error || 'Unable to load your portal.');
       setData(d);
       setError(null);
+      if (d.account) {
+        const p = await authFetch('/api/parent/plan');
+        if (p.ok) setPlan(await p.json());
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : 'Unable to load your portal.');
     }
@@ -49,6 +56,24 @@ export default function ParentHome() {
   const at = STAGE_STEPS.findIndex((s) => s.key === stage);
   const docsLeft = data.documents.total - data.documents.signed;
   const joining = !acc || stage === 'draft' || stage === 'info_requested';
+  const closed = stage === 'rejected' || stage === 'closed';
+  const needDays = plan?.swimmers.filter((s) => s.needsDays) ?? [];
+  const renew = plan?.swimmers.filter((s) => s.renewalDue) ?? [];
+  const leftToPick = plan?.swimmers.filter((s) => s.daysLeftToPick > 0) ?? [];
+
+  // What the family has to do now, most urgent first.
+  const todo: Array<{ to: string; icon: React.ElementType; title: string; text: string }> = [];
+  if (joining) todo.push({ to: '/parent/onboarding', icon: ArrowRight, title: stage === 'info_requested' ? 'Orion needs more information' : 'Finish signing up', text: stage === 'info_requested' && acc?.statusReason ? acc.statusReason : 'Five short steps.' });
+  if (!joining && !closed) {
+    if (docsLeft > 0) todo.push({ to: '/parent/documents', icon: FileSignature, title: `Sign ${docsLeft} document${docsLeft === 1 ? '' : 's'}`, text: 'Your details are already filled in.' });
+    if (needDays.length > 0) todo.push({ to: '/parent/training', icon: Waves, title: `Pick training days for ${names(needDays)}`, text: 'Training starts once days are picked.' });
+    if (leftToPick.length > 0) todo.push({ to: '/parent/training', icon: Waves, title: `Pick another day for ${names(leftToPick)}`, text: 'Already paid for in the plan.' });
+    if (renew.length > 0) todo.push({ to: '/parent/training', icon: RefreshCw, title: `Renew training for ${names(renew)}`, text: renew[0]!.expiredOn ? `The plan ended on ${dateLabel(renew[0]!.expiredOn)}.` : `The plan ends on ${dateLabel(renew[0]!.plan!.endDate)}.` });
+    if (data.balanceKes > 0) todo.push({ to: '/parent/payments', icon: CreditCard, title: `Pay KES ${data.balanceKes.toLocaleString()}`, text: 'Pay by M-Pesa, then send us the confirmation.' });
+  }
+  const suggestions = plan && !closed
+    ? plan.slots.filter((s) => s.level === 'recommended' && plan.swimmers.some((w) => w.programmeId === s.programmeId) && !plan.swimmers.some((w) => w.picks.some((p) => p.slotId === s.id))).slice(0, 4)
+    : [];
 
   return (
     <div className="space-y-5">
@@ -58,23 +83,35 @@ export default function ParentHome() {
           <h1 className="mt-1 font-display text-2xl font-bold tracking-tight">Welcome, {acc?.guardianName ?? 'to Orion'}</h1>
         </div>
         <Link to="/parent/payments" className="flex items-center justify-between gap-5 rounded-xl bg-white/10 px-4 py-3">
-          <span><span className="block text-xs text-slate-300">Balance</span><span className="font-mono-num text-lg font-bold text-cyan-300">KES {data.balanceKes.toLocaleString()}</span></span>
-          <span className="flex items-center gap-1 text-xs font-semibold">Pay <ArrowRight className="h-4 w-4" /></span>
+          <span><span className="block text-xs text-slate-300">Balance</span><span className="font-mono-num text-lg font-bold text-cyan-300">KES {data.balanceKes.toLocaleString()}</span>
+            {data.creditKes > 0 && <span className="block text-xs text-emerald-300">Credit KES {data.creditKes.toLocaleString()}</span>}</span>
+          <span className="flex items-center gap-1 text-xs font-semibold">Payments <ArrowRight className="h-4 w-4" /></span>
         </Link>
       </div>
+      {error && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Showing the last saved view. {error}</p>}
 
-      {joining && (
-        <Link to="/parent/onboarding" className="flex items-center justify-between gap-3 rounded-xl bg-[#0284C7] p-4 text-white">
-          <span><span className="block text-sm font-bold">{stage === 'info_requested' ? 'Orion needs more information' : 'Finish signing up'}</span>
-            <span className="text-xs text-sky-100">{stage === 'info_requested' && acc?.statusReason ? acc.statusReason : 'Five short steps.'}</span></span>
-          <ArrowRight className="h-5 w-5 shrink-0" />
-        </Link>
+      {todo.length > 0 && (
+        <section aria-label="To do" className="space-y-2">
+          <h2 className="font-display text-base font-bold text-[#0B1F3A]">To do</h2>
+          {todo.map(({ to, icon: Icon, title, text }, i) => (
+            <Link key={title} to={to} className={`flex min-h-16 items-center gap-3 rounded-xl p-4 ${i === 0 ? 'bg-[#0284C7] text-white' : 'border border-sky-200 bg-white text-[#0B1F3A]'}`}>
+              <Icon className={`h-5 w-5 shrink-0 ${i === 0 ? '' : 'text-[#0284C7]'}`} />
+              <span className="min-w-0 flex-1"><span className="block text-sm font-bold">{title}</span><span className={`text-xs ${i === 0 ? 'text-sky-100' : 'text-slate-500'}`}>{text}</span></span>
+              <ArrowRight className="h-4 w-4 shrink-0" />
+            </Link>
+          ))}
+        </section>
       )}
-      {!joining && docsLeft > 0 && stage !== 'rejected' && stage !== 'closed' && (
-        <Link to="/parent/documents" className="flex items-center justify-between gap-3 rounded-xl bg-[#0284C7] p-4 text-white">
-          <span><span className="block text-sm font-bold">{docsLeft} document{docsLeft === 1 ? '' : 's'} left to sign</span><span className="text-xs text-sky-100">Your details are already filled in.</span></span>
-          <FileSignature className="h-5 w-5 shrink-0" />
-        </Link>
+
+      {acc && (
+        <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+          {([
+            ['/parent/training', Waves, 'Change training days'], ['/parent/payments', CreditCard, 'Pay or see receipts'], ['/parent/calendar', CalendarDays, 'Calendar'], ['/parent/events', Calendar, 'Galas and camps'],
+            ['/parent/shop', ShoppingBag, 'Buy kit'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'],
+          ] as const).map(([to, Icon, text]) => (
+            <Link key={to} to={to} className="flex min-h-16 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold leading-tight text-[#0B1F3A]"><Icon className="h-5 w-5 shrink-0 text-[#0284C7]" />{text}</Link>
+          ))}
+        </nav>
       )}
 
       {data.notices.length > 0 && (
@@ -103,27 +140,26 @@ export default function ParentHome() {
       {stage === 'rejected' && <p className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-800">Your application was not approved. {acc?.statusReason}</p>}
 
       <section className="space-y-3">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Your swimmers</h2>
-          <Link to="/parent/onboarding" className="flex min-h-11 items-center text-xs font-semibold text-[#0284C7]">+ Add swimmer</Link>
-        </div>
+        <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Your swimmers</h2>
         {data.swimmers.length === 0 && <p className="rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-600">No swimmers yet.</p>}
         <div className="grid gap-3 lg:grid-cols-2">
           {data.swimmers.map((sw) => {
             const grp = data.groups.find((g) => g.id === sw.currentGroupId);
             const booked = data.swimmerAssessments?.find((a) => a.swimmerId === sw.id && a.status === 'scheduled');
             const marks = data.attendance.filter((a) => a.swimmerId === sw.id).slice(0, 4);
+            const mine = plan?.swimmers.find((x) => x.id === sw.id);
             return (
               <article key={sw.id} className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
                 <div className="flex items-start justify-between gap-3">
                   <h3 className="font-display text-lg font-bold text-[#0B1F3A]">{sw.firstName} {sw.lastName}</h3>
                   <span className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-semibold ${grp ? 'bg-emerald-100 text-emerald-800' : 'bg-sky-100 text-sky-800'}`}>{swimmerStatusLabel(sw.enrolmentStatus)}</span>
                 </div>
-                {grp && <p className="mt-1 text-sm text-slate-700">{grp.name}<span className="block text-xs text-slate-500">{grp.scheduleDay} {grp.scheduleTime} · {grp.laneInfo} · {grp.coachName}</span></p>}
-                {!grp && booked && <p className="mt-1 text-sm text-slate-700">Assessment: {booked.scheduledFor}<span className="block text-xs text-slate-500">with {booked.coachName}</span></p>}
+                {(grp || mine?.programmeName) && <p className="mt-0.5 text-xs text-slate-500">{grp?.name ?? mine?.programmeName}</p>}
+                {booked && <p className="mt-2 rounded-lg bg-violet-50 p-2.5 text-sm text-violet-900">Assessment: {booked.scheduledFor}{booked.venueName ? ` at ${booked.venueName}` : ''}, with {booked.coachName}</p>}
+                {mine && mine.picks.length > 0 && <ul className="mt-2 space-y-1 text-sm text-slate-700">{mine.picks.filter((p) => p.status === 'booked').map((p) => <li key={p.bookingId}>{slotTime(p)}{p.confirmation === 'awaiting' && <span className="text-xs text-amber-700"> (to be confirmed)</span>}</li>)}</ul>}
                 {marks.length > 0 && <div className="mt-3 flex flex-wrap gap-1.5" aria-label="Recent attendance">{marks.map((m) => <span key={m.sessionDate + m.status} className={`rounded px-2 py-1 text-[11px] font-semibold ${ATT_STYLE[m.status] ?? ''}`}>{m.sessionDate.slice(5)} {m.status}</span>)}</div>}
                 <div className="mt-2 flex flex-wrap gap-x-5">
-                  <Link to="/parent/health" className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-[#0284C7]"><HeartPulse className="h-3.5 w-3.5" />Health information</Link>
+                  <Link to="/parent/training" className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-[#0284C7]"><Waves className="h-3.5 w-3.5" />{mine?.picks.length ? 'Change days' : 'Pick days'}</Link>
                   {sw.swimCloudUrl && <a href={sw.swimCloudUrl} target="_blank" rel="noopener noreferrer" className="inline-flex min-h-11 items-center gap-1.5 text-xs font-semibold text-[#0284C7]">SwimCloud <ExternalLink className="h-3.5 w-3.5" /></a>}
                 </div>
               </article>
@@ -132,20 +168,15 @@ export default function ParentHome() {
         </div>
       </section>
 
-      <CalendarPanel fullPath="/parent/calendar" />
-
-      <nav aria-label="Shortcuts" className="grid gap-3 sm:grid-cols-3">
-        {([['/parent/payments', CreditCard, 'Payments and receipts'], ['/parent/shop', ShoppingBag, 'Team kit shop'], ['/parent/events', Calendar, 'Galas and camps']] as const).map(([to, Icon, text]) => (
-          <Link key={to} to={to} className="flex min-h-14 items-center gap-3 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-[#0B1F3A]"><Icon className="h-5 w-5 text-[#0284C7]" /><span className="flex-1">{text}</span><ArrowRight className="h-4 w-4 text-slate-400" /></Link>
-        ))}
-      </nav>
-
-      {data.venueFees.length > 0 && (
-        <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-4 text-xs text-amber-900">
-          <strong>Pool charges, paid at the venue.</strong> {data.venueFees[0]!.venueName}: KES {data.venueFees[0]!.amountKes.toLocaleString()} ({data.venueFees[0]!.description}). Not part of your Orion balance.
-        </div>
+      {suggestions.length > 0 && (
+        <section className="rounded-2xl border border-emerald-200 bg-emerald-50/60 p-4 sm:p-5">
+          <h2 className="font-display text-base font-bold text-[#0B1F3A]">Recommended times with space</h2>
+          <ul className="mt-2 space-y-1.5 text-sm text-slate-700">{suggestions.map((s) => <li key={s.id}>{slotTime(s)} <span className="text-xs text-slate-500">{s.title}</span></li>)}</ul>
+          <Link to="/parent/training" className="mt-2 inline-flex min-h-11 items-center gap-1 text-sm font-semibold text-[#0284C7]">Add a day <ArrowRight className="h-4 w-4" /></Link>
+        </section>
       )}
-      <TrainingScheduleCard />
+
+      <CalendarPanel fullPath="/parent/calendar" />
     </div>
   );
 }

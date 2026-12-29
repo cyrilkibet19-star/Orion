@@ -11,6 +11,9 @@ export interface SwimmerDraft {
   allergies: string;
   conditions: string;
   medications: string;
+  /** Squad and training days (sign-up wizard). 0 = not chosen. */
+  programmeId?: number;
+  slotIds?: number[];
 }
 
 export const blankSwimmer = (lastName = ''): SwimmerDraft => ({

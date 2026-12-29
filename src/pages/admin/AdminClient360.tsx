@@ -5,6 +5,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { ExternalLink, Shield } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { PlanManager } from '../../components/TrainingDays';
+import { Notice, card, chip, danger, digits, inputCls, kes, labelCls, primary, secondary, type Msg } from '../../components/ui';
 
 interface Client360Data {
   account: {
@@ -36,8 +38,14 @@ interface Client360Data {
     description: string;
     amountKes: number;
     paidKes: number;
+    waivedKes: number;
+    category: string;
     status: string;
   }>;
+  balanceKes: number;
+  creditKes: number;
+  waivers: Array<{ id: number; amountKes: number; status: string }>;
+  can: { plan: boolean; charge: boolean; waive: boolean };
 }
 
 export default function AdminClient360() {
@@ -94,14 +102,23 @@ export default function AdminClient360() {
         </Link>
       </div>
 
+      <Money data={data} accountId={acc.id} reload={load} />
+
       {auditNotice && (
         <div className="rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-xs font-medium text-[#0B1F3A]">
           {auditNotice}
         </div>
       )}
 
+      {data.can.plan && (
+        <section className="space-y-3">
+          <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Training days and plan</h2>
+          <PlanManager base={`/api/admin/accounts/${acc.id}`} staff onChanged={() => void load()} />
+        </section>
+      )}
+
       <div className="space-y-4">
-        <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Swimmer 360 Profiles</h2>
+        <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Swimmers</h2>
         {data.swimmers.map((sw) => {
           const med = medicalBySwimmer[sw.id];
           return (
@@ -178,16 +195,16 @@ export default function AdminClient360() {
       </div>
 
       <div className="rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="font-display text-base font-bold text-[#0B1F3A]">Account Invoices</h2>
+        <h2 className="font-display text-base font-bold text-[#0B1F3A]">Charges</h2>
         <div className="mt-3 divide-y divide-slate-100 text-xs">
           {data.invoices.map((inv) => (
-            <div key={inv.id} className="py-3 flex items-center justify-between">
+            <div key={inv.id} className="py-3 flex flex-wrap items-center justify-between gap-2">
               <div>
                 <strong className="font-mono-num">{inv.invoiceNumber}</strong> — {inv.description}
               </div>
               <div className="font-mono-num font-semibold">
                 Paid KES {inv.paidKes.toLocaleString()} / {inv.amountKes.toLocaleString()} (
-                {inv.status})
+                {inv.status.replace(/_/g, ' ')}){inv.waivedKes > 0 && `, waived ${inv.waivedKes.toLocaleString()}`}
               </div>
             </div>
           ))}
@@ -196,3 +213,63 @@ export default function AdminClient360() {
     </div>
   );
 }
+
+const HAND_CHARGES = ['private_coaching', 'other_charge'];
+
+/** Balance, with the actions this person is allowed: add a charge, propose a waiver, cancel a hand-added charge. */
+const Money: React.FC<{ data: Client360Data; accountId: number; reload: () => Promise<void> }> = ({ data, accountId, reload }) => {
+  const [mode, setMode] = useState<'charge' | 'waive' | null>(null);
+  const [kind, setKind] = useState('private_coaching');
+  const [amount, setAmount] = useState('');
+  const [words, setWords] = useState('');
+  const [invoiceId, setInvoice] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const open = (m: typeof mode) => { setMode(m); setAmount(''); setWords(''); setInvoice(0); setMsg(null); };
+  const pending = data.waivers.find((w) => w.status === 'proposed');
+  const unpaid = data.invoices.filter((i) => ['issued', 'partially_paid', 'overdue'].includes(i.status));
+  const mine = unpaid.filter((i) => HAND_CHARGES.includes(i.category));
+  const post = async (url: string, body: object, ok: string) => {
+    setBusy(true); setMsg(null);
+    try {
+      const res = await authFetch(url, { method: 'POST', body: JSON.stringify(body) });
+      const d = await res.json();
+      if (!res.ok) throw new Error(d.error || 'That was not saved.');
+      open(null); setMsg({ ok: true, text: ok }); await reload();
+    } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'That was not saved.' }); }
+    finally { setBusy(false); }
+  };
+  return (
+    <section className={`${card} space-y-3`}>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div><p className="text-xs text-slate-500">Balance</p><p className="font-mono-num text-2xl font-bold text-[#0B1F3A]">{kes(data.balanceKes)}</p>{data.creditKes > 0 && <p className="text-xs font-semibold text-emerald-700">Credit {kes(data.creditKes)}</p>}</div>
+        {!mode && <div className="flex flex-wrap gap-2">
+          {data.can.charge && <button type="button" className={primary} onClick={() => open('charge')}>Add a charge</button>}
+          {data.can.waive && data.balanceKes > 0 && !pending && <button type="button" className={secondary} onClick={() => open('waive')}>Propose a waiver</button>}
+        </div>}
+      </div>
+      {pending && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">A waiver of {kes(pending.amountKes)} is waiting for approval. <Link to="/admin/finance/waivers" className="font-semibold underline">Open waivers</Link></p>}
+      <Notice msg={msg} />
+      {mode === 'charge' && (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void post(`/api/admin/accounts/${accountId}/charges`, { kind, description: words, amountKes: Number(amount) }, 'Added to the balance. The family can see it.'); }}>
+          <div className="grid grid-cols-2 gap-2">{([['private_coaching', 'Private coaching'], ['other', 'Other charge']] as const).map(([k, t]) => <button key={k} type="button" aria-pressed={kind === k} className={chip(kind === k)} onClick={() => setKind(k)}>{t}</button>)}</div>
+          <div className="grid gap-3 sm:grid-cols-[1fr_12rem]"><label className={labelCls}>What it is for (the family sees this)<input required minLength={3} maxLength={200} className={inputCls} value={words} placeholder={kind === 'private_coaching' ? 'Private coaching, 2 sessions with Coach Ann' : ''} onChange={(e) => setWords(e.target.value)} /></label>
+            <label className={labelCls}>Amount (KES)<input required inputMode="numeric" className={inputCls} value={amount} onChange={(e) => setAmount(digits(e.target.value))} /></label></div>
+          <div className="flex gap-2"><button type="button" className={secondary} onClick={() => open(null)}>Cancel</button><button type="submit" disabled={busy || !Number(amount)} className={`${primary} flex-1 sm:flex-none`}>Add to balance</button></div>
+        </form>
+      )}
+      {mode === 'waive' && (
+        <form className="space-y-3" onSubmit={(e) => { e.preventDefault(); void post(`/api/admin/accounts/${accountId}/waivers`, { amountKes: Number(amount), reason: words, invoiceId: invoiceId || undefined }, 'Waiver proposed. Another approver decides it.'); }}>
+          <label className={labelCls}>Take it off<select className={inputCls} value={invoiceId} onChange={(e) => setInvoice(Number(e.target.value))}><option value={0}>The whole balance, oldest first</option>{unpaid.map((i) => <option key={i.id} value={i.id}>{i.description.slice(0, 60)} ({kes(i.amountKes - i.paidKes - i.waivedKes)})</option>)}</select></label>
+          <div className="grid gap-3 sm:grid-cols-[1fr_12rem]"><label className={labelCls}>Reason (the family does not see this)<input required minLength={5} maxLength={500} className={inputCls} value={words} onChange={(e) => setWords(e.target.value)} /></label>
+            <label className={labelCls}>Amount (KES)<input required inputMode="numeric" className={inputCls} value={amount} onChange={(e) => setAmount(digits(e.target.value))} /></label></div>
+          <div className="flex gap-2"><button type="button" className={secondary} onClick={() => open(null)}>Cancel</button><button type="submit" disabled={busy || !Number(amount)} className={`${primary} flex-1 sm:flex-none`}>Propose waiver</button></div>
+        </form>
+      )}
+      {!mode && data.can.charge && mine.map((i) => (
+        <div key={i.id} className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3 text-sm"><span>{i.description}<span className="block text-xs text-slate-500">{kes(i.amountKes)}</span></span>
+          <button type="button" disabled={busy} className={danger} onClick={() => { const reason = window.prompt('Why is this charge being cancelled?'); if (reason) void post(`/api/admin/invoices/${i.id}/cancel`, { reason }, 'Charge cancelled.'); }}>Cancel charge</button></div>
+      ))}
+    </section>
+  );
+};

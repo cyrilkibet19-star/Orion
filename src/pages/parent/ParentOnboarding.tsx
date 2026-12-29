@@ -4,15 +4,17 @@ import { Check, FileSignature, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { apiUrl, useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
-import { trainingDays, type PublicSlot } from '../../lib/catalog';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
+import { MonthsAndStart, QuoteBox, SlotPicker, kes, slotTime, useQuote, type PlanOptions, type SlotOption } from '../../components/TrainingDays';
+import { todayInNairobi } from '../../shared/slots';
+import type { Quote } from '../../shared/billing';
 import { SwimmerFields, blankSwimmer, fieldCls, labelCls, type SwimmerDraft } from '../../components/SwimmerFields';
 import { PATHWAY_SQUADS, squadForProgramme } from '../../shared/pathway';
 import { RELATIONSHIPS, STAGE_LABEL, STAGE_STEPS, isEmail, isPhone, swimmerStatusLabel, validateSwimmer, type OnboardingStage } from '../../shared/onboarding';
 
-// v2: the 5-step wizard. Older saved drafts used other steps and pre-filled health answers, so they are not reused.
-const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v2';
-const STEPS = ['You', 'Swimmers', 'Squad', 'Package', 'Finish'];
+// v3: a squad and training days for each swimmer. Older saved drafts had one package for the family, so they are not reused.
+const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v3';
+const STEPS = ['You', 'Swimmers', 'Squad', 'Training days', 'Finish'];
 
 interface Draft {
   step: number;
@@ -26,9 +28,8 @@ interface Draft {
   emergencyContactPhone: string;
   emergencyContactRelationship: string;
   branchId: number;
-  preferredProgrammeId: number;
-  preferredPackageId: number;
-  preferredTrainingDays: string[];
+  months: number;
+  startDate: string;
   safeguardingAccepted: boolean;
   dataPrivacyAccepted: boolean;
   photoMediaOptIn: boolean;
@@ -38,23 +39,20 @@ interface Draft {
 interface CatalogData {
   branches: Array<{ id: number; name: string; location: string }>;
   programmes: Array<{ id: number; branchId: number; name: string; level: string; ageRange: string }>;
-  schedule?: PublicSlot[];
-  settings?: { recommendedSessionsPerWeek: number };
-  packages: Array<{ id: number; programmeId: number; name: string; priceKes: number; sessionsIncluded: number }>;
 }
 
 interface Overview {
-  account: (Partial<Draft> & { onboardingStatus: string; statusReason: string }) | null;
+  account: (Partial<Draft> & { onboardingStatus: string; statusReason: string; preferredProgrammeId: number | null }) | null;
   stage: OnboardingStage;
   documents: { signed: number; total: number };
-  swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; gender: string; swimCloudUrl: string; enrolmentStatus: string }>;
+  swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; gender: string; swimCloudUrl: string; enrolmentStatus: string; programmeId: number | null; planWish: { slotIds: number[]; months: number; startDate: string } | null }>;
   swimmerMedical?: Array<{ swimmerId: number; allergies: string; conditions: string; medications: string }>;
 }
 
 const emptyDraft = (name: string, email: string): Draft => ({
   step: 1, guardianName: name, guardianRelationship: '', guardianPhone: '', guardianEmail: email, whatsappSame: true, whatsappNumber: '',
-  emergencyContactName: '', emergencyContactPhone: '', emergencyContactRelationship: '', branchId: 0, preferredProgrammeId: 0, preferredPackageId: 0,
-  preferredTrainingDays: [], safeguardingAccepted: false, dataPrivacyAccepted: false, photoMediaOptIn: false, swimmers: [blankSwimmer()],
+  emergencyContactName: '', emergencyContactPhone: '', emergencyContactRelationship: '', branchId: 0, months: 1, startDate: todayInNairobi(),
+  safeguardingAccepted: false, dataPrivacyAccepted: false, photoMediaOptIn: false, swimmers: [blankSwimmer()],
 });
 
 function loadSaved(): Draft | null {
@@ -85,8 +83,11 @@ function stepProblem(step: number, d: Draft): string | null {
       if (!v.ok) return v.error;
     }
   }
-  if (step === 3 && (!d.branchId || !d.preferredProgrammeId)) return 'Choose a branch and a squad.';
-  if (step === 4 && !d.preferredPackageId) return 'Choose how many sessions a week.';
+  if (step === 3) {
+    if (!d.branchId) return 'Choose a branch.';
+    const s = d.swimmers.find((x) => !x.programmeId);
+    if (s) return `Choose a squad for ${s.firstName}.`;
+  }
   if (step === 5 && (!d.safeguardingAccepted || !d.dataPrivacyAccepted)) return 'Tick the two required consents to submit.';
   return null;
 }
@@ -125,12 +126,12 @@ export default function ParentOnboarding() {
           guardianName: a.guardianName ?? p.guardianName, guardianRelationship: a.guardianRelationship ?? '', guardianPhone: a.guardianPhone ?? '',
           guardianEmail: a.guardianEmail ?? p.guardianEmail, whatsappSame: a.whatsappNumber === a.guardianPhone, whatsappNumber: a.whatsappNumber ?? '',
           emergencyContactName: a.emergencyContactName ?? '', emergencyContactPhone: a.emergencyContactPhone ?? '', emergencyContactRelationship: a.emergencyContactRelationship ?? '',
-          branchId: a.branchId ?? 0, preferredProgrammeId: a.preferredProgrammeId ?? 0, preferredPackageId: a.preferredPackageId ?? 0, preferredTrainingDays: a.preferredTrainingDays ?? [],
+          branchId: a.branchId ?? 0, months: d.swimmers.find((s) => s.planWish)?.planWish?.months ?? 1,
           swimmers: d.swimmers.length === 0 ? p.swimmers : d.swimmers.map((s) => {
             const m = d.swimmerMedical?.find((x) => x.swimmerId === s.id);
             const val = (v?: string) => (!v || /^none/i.test(v) ? '' : v);
             const med = { allergies: val(m?.allergies), conditions: val(m?.conditions), medications: val(m?.medications) };
-            return { ...blankSwimmer(), firstName: s.firstName, lastName: s.lastName, dob: s.dob, gender: s.gender, swimCloudUrl: s.swimCloudUrl, hasHealthInfo: m ? Object.values(med).some(Boolean) : null, ...med };
+            return { ...blankSwimmer(), firstName: s.firstName, lastName: s.lastName, dob: s.dob, gender: s.gender, swimCloudUrl: s.swimCloudUrl, hasHealthInfo: m ? Object.values(med).some(Boolean) : null, ...med, programmeId: s.programmeId ?? a.preferredProgrammeId ?? 0, slotIds: s.planWish?.slotIds ?? [] };
           }),
         }));
       }
@@ -153,28 +154,33 @@ export default function ParentOnboarding() {
     if (!catalog?.branches.length) return;
     setDraft((d) => {
       const branchId = catalog.branches.some((b) => b.id === d.branchId) ? d.branchId : catalog.branches[0]!.id;
-      const prog = catalog.programmes.find((p) => p.id === d.preferredProgrammeId && p.branchId === branchId);
-      return { ...d, branchId, preferredProgrammeId: prog?.id ?? 0, preferredPackageId: prog ? d.preferredPackageId : 0 };
+      const ok = (s: SwimmerDraft) => catalog.programmes.some((p) => p.id === s.programmeId && p.branchId === branchId);
+      const today = todayInNairobi();
+      return { ...d, branchId, startDate: d.startDate < today ? today : d.startDate, swimmers: d.swimmers.map((s) => (ok(s) ? s : { ...s, programmeId: 0, slotIds: [] })) };
     });
   }, [catalog]);
 
-  const recommended = catalog?.settings?.recommendedSessionsPerWeek ?? 3;
-  /** Choosing a squad keeps the sessions already chosen, else starts at the recommended package. */
-  const withProgramme = (base: Draft, progId: number): Draft => {
-    const pkgs = catalog?.packages ?? [];
-    const cur = pkgs.find((k) => k.id === base.preferredPackageId);
-    const next = pkgs.filter((k) => k.programmeId === progId);
-    const match = (cur && next.find((k) => k.sessionsIncluded === cur.sessionsIncluded)) ?? next.find((k) => k.sessionsIncluded === recommended * 4) ?? next[0];
-    return { ...base, preferredProgrammeId: progId, preferredPackageId: match?.id ?? 0 };
-  };
-  /** Every squad runs at every branch: changing branch keeps the squad. */
+  // Training times for the chosen branch, refreshed when the parent comes back to the step.
+  const [options, setOptions] = useState<PlanOptions | null>(null);
+  const [quotes, setQuotes] = useState<Record<number, Quote | null>>({});
+  useEffect(() => {
+    if (!draft.branchId || draft.step < 3) return;
+    let live = true;
+    authFetch(`/api/parent/plan/options?branchId=${draft.branchId}`).then(async (r) => { if (live && r.ok) setOptions(await r.json()); }).catch(() => {});
+    return () => { live = false; };
+  }, [draft.branchId, draft.step]);
+  const patchSwimmer = useCallback((i: number, p: Partial<SwimmerDraft>) => setDraft((d) => ({ ...d, swimmers: d.swimmers.map((s, k) => (k === i ? { ...s, ...p } : s)) })), []);
+  const onQuote = useCallback((i: number, q: Quote | null) => setQuotes((x) => (x[i] === q ? x : { ...x, [i]: q })), []);
+
+  /** Every squad runs at every branch: changing branch keeps each swimmer's squad. The days are picked again. */
   const switchBranch = (nb: number) => {
     const progs = catalog?.programmes ?? [];
-    const cur = progs.find((p) => p.id === draft.preferredProgrammeId);
-    const key = cur ? squadForProgramme(cur.name)?.key : undefined;
-    const same = key ? progs.find((p) => p.branchId === nb && squadForProgramme(p.name)?.key === key) : undefined;
-    const moved = { ...draft, branchId: nb, preferredTrainingDays: [] };
-    setDraft(same ? withProgramme(moved, same.id) : { ...moved, preferredProgrammeId: 0, preferredPackageId: 0 });
+    setOptions(null);
+    setDraft((d) => ({ ...d, branchId: nb, swimmers: d.swimmers.map((s) => {
+      const cur = progs.find((p) => p.id === s.programmeId);
+      const key = cur && squadForProgramme(cur.name)?.key;
+      return { ...s, slotIds: [], programmeId: (key && progs.find((p) => p.branchId === nb && squadForProgramme(p.name)?.key === key)?.id) || 0 };
+    }) }));
   };
 
   const go = (step: number) => {
@@ -196,7 +202,12 @@ export default function ParentOnboarding() {
     setSubmitting(true);
     setError(null);
     try {
-      const { step: _step, whatsappSame, ...body } = draft;
+      const { step: _step, whatsappSame, months, startDate, ...rest } = draft;
+      const body = {
+        ...rest,
+        preferredProgrammeId: draft.swimmers[0]!.programmeId,
+        swimmers: draft.swimmers.map(({ slotIds, ...s }) => ({ ...s, plan: slotIds?.length ? { slotIds, months, startDate } : null })),
+      };
       const res = await authFetch('/api/parent/onboarding', { method: 'POST', body: JSON.stringify({ ...body, whatsappNumber: whatsappSame ? draft.guardianPhone : draft.whatsappNumber }) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Could not submit.');
@@ -215,11 +226,11 @@ export default function ParentOnboarding() {
 
   const programmes = (catalog?.programmes ?? []).filter((p) => p.branchId === draft.branchId)
     .sort((a, b) => squadOrder(a.name) - squadOrder(b.name));
-  const packages = (catalog?.packages ?? []).filter((k) => k.programmeId === draft.preferredProgrammeId);
-  const prog = programmes.find((p) => p.id === draft.preferredProgrammeId);
-  const pkg = packages.find((k) => k.id === draft.preferredPackageId);
+  const squadName = (id?: number) => programmes.find((p) => p.id === id)?.name ?? '';
+  const slotsOf = (sw: SwimmerDraft) => (sw.slotIds ?? []).map((id) => options?.slots.find((s) => s.id === id)).filter((s): s is SlotOption => !!s);
+  const picked = draft.swimmers.filter((s) => s.slotIds?.length);
+  const familyTotal = draft.swimmers.reduce((n, s, i) => n + (s.slotIds?.length ? quotes[i]?.totalKes ?? 0 : 0), 0);
   const branch = catalog?.branches.find((b) => b.id === draft.branchId);
-  const dayChoices = trainingDays(catalog?.schedule ?? [], draft.branchId);
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -298,7 +309,7 @@ export default function ParentOnboarding() {
             {draft.swimmers.length < 10 && (
               <button
                 type="button"
-                onClick={() => patch({ swimmers: [...draft.swimmers, blankSwimmer(draft.swimmers[0]?.lastName ?? '')] })}
+                onClick={() => patch({ swimmers: [...draft.swimmers, { ...blankSwimmer(draft.swimmers[0]?.lastName ?? ''), programmeId: draft.swimmers[0]?.programmeId }] })}
                 className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-[#0284C7] text-sm font-semibold text-[#0284C7]"
               >
                 <Plus className="h-4 w-4" /> Add another swimmer
@@ -316,52 +327,40 @@ export default function ParentOnboarding() {
               </select>
             </label>
             <PoolChargesNotice branchId={draft.branchId} venueName={branch?.name} />
-            <div className="grid gap-3 sm:grid-cols-2">
-              {programmes.map((p) => (
-                <button key={p.id} type="button" aria-pressed={draft.preferredProgrammeId === p.id} onClick={() => setDraft(withProgramme(draft, p.id))}
-                  className={`rounded-xl border p-4 text-left ${draft.preferredProgrammeId === p.id ? 'border-[#0284C7] bg-sky-50 ring-1 ring-[#0284C7]' : 'border-slate-200'}`}>
-                  <div className="text-xs text-slate-500">{p.level} · {p.ageRange}</div>
-                  <div className="mt-1 font-semibold text-[#0B1F3A]">{p.name}</div>
-                </button>
-              ))}
-            </div>
+            {draft.swimmers.map((sw, idx) => (
+              <fieldset key={idx} className="space-y-2">
+                <legend className="mb-1 text-sm font-semibold text-[#0B1F3A]">{sw.firstName || `Swimmer ${idx + 1}`}'s squad</legend>
+                <div className="grid gap-2 sm:grid-cols-3">
+                  {programmes.map((p) => (
+                    <button key={p.id} type="button" aria-pressed={sw.programmeId === p.id} onClick={() => patchSwimmer(idx, { programmeId: p.id, slotIds: sw.programmeId === p.id ? sw.slotIds : [] })}
+                      className={`rounded-xl border p-3 text-left ${sw.programmeId === p.id ? 'border-[#0284C7] bg-sky-50 ring-1 ring-[#0284C7]' : 'border-slate-200'}`}>
+                      <span className="block text-sm font-semibold text-[#0B1F3A]">{p.name}</span>
+                      <span className="text-xs text-slate-500">{p.level} · {p.ageRange}</span>
+                    </button>
+                  ))}
+                </div>
+              </fieldset>
+            ))}
             <p className="text-xs text-slate-500">Not sure? Pick the closest. The coach confirms each swimmer's squad at the assessment.</p>
           </>
         )}
 
         {draft.step === 4 && (
           <>
-            <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Sessions per week</h2>
-            <div className="grid gap-3 sm:grid-cols-2">
-              {packages.map((k) => (
-                <button key={k.id} type="button" aria-pressed={draft.preferredPackageId === k.id} onClick={() => patch({ preferredPackageId: k.id })}
-                  className={`flex items-center justify-between gap-3 rounded-xl border p-4 text-left ${draft.preferredPackageId === k.id ? 'border-[#0284C7] bg-sky-50 ring-1 ring-[#0284C7]' : 'border-slate-200'}`}>
-                  <span>
-                    <span className="block font-semibold text-[#0B1F3A]">{k.name}</span>
-                    {k.sessionsIncluded === recommended * 4 && <span className="text-xs font-semibold text-emerald-700">Recommended</span>}
-                  </span>
-                  <span className="whitespace-nowrap font-mono-num text-sm font-bold text-[#0284C7]">KES {k.priceKes.toLocaleString()}</span>
-                </button>
-              ))}
-            </div>
-            <p className="text-xs text-slate-500">Per swimmer, per month.{draft.swimmers.length > 1 && pkg ? ` For ${draft.swimmers.length} swimmers: KES ${(pkg.priceKes * draft.swimmers.length).toLocaleString()}.` : ''}</p>
-            <div className="space-y-3 rounded-xl border border-slate-200 bg-slate-50/70 p-4">
-              <p className="text-sm font-semibold text-[#0B1F3A]">Which days suit you? <span className="font-normal text-slate-500">(optional)</span></p>
-              {dayChoices.length === 0 && <p className="text-xs text-slate-500">Your coach will confirm training days.</p>}
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                {dayChoices.map((slot) => {
-                  const on = draft.preferredTrainingDays.includes(slot.day);
-                  return (
-                    <button key={slot.day} type="button" aria-pressed={on}
-                      onClick={() => patch({ preferredTrainingDays: on ? draft.preferredTrainingDays.filter((x) => x !== slot.day) : [...draft.preferredTrainingDays, slot.day] })}
-                      className={`min-h-12 rounded-lg border px-3 py-2 text-left ${on ? 'border-[#0B1F3A] bg-[#0B1F3A] text-white' : 'border-slate-200 bg-white text-slate-800'}`}>
-                      <span className="block text-sm font-semibold">{slot.shortDay}</span>
-                      <span className={`font-mono-num text-[11px] ${on ? 'text-cyan-300' : 'text-[#0284C7]'}`}>{slot.time}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+            <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Pick training days</h2>
+            <p className="text-sm text-slate-600">Sessions with space are recommended. You pay when Orion approves your account, not now.</p>
+            {!options && <div className="h-32 animate-pulse rounded-xl bg-slate-100" />}
+            {options && (
+              <>
+                <MonthsAndStart months={draft.months} startDate={draft.startDate} max={options.rules.maxMonths} today={options.today} onChange={(p) => patch(p)} />
+                {draft.swimmers.map((sw, idx) => (
+                  <SwimmerDays key={idx} idx={idx} sw={sw} squad={squadName(sw.programmeId)} branchId={draft.branchId} months={draft.months} startDate={draft.startDate} options={options}
+                    onPick={(slotIds) => patchSwimmer(idx, { slotIds })} onQuote={onQuote} />
+                ))}
+                {picked.length > 1 && <div className="flex justify-between rounded-xl bg-[#0B1F3A] px-4 py-3 text-sm font-bold text-white"><span>Total for {picked.length} swimmers</span><span className="font-mono-num">{kes(familyTotal)}</span></div>}
+                {picked.length < draft.swimmers.length && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{picked.length === 0 ? 'No days picked yet.' : `No days yet for ${draft.swimmers.filter((s) => !s.slotIds?.length).map((s) => s.firstName).join(', ')}.`} You can continue and pick them from your dashboard, but training starts only once days are picked.</p>}
+              </>
+            )}
           </>
         )}
 
@@ -373,8 +372,9 @@ export default function ParentOnboarding() {
                 ['You', `${draft.guardianName} (${draft.guardianRelationship}) · ${draft.guardianPhone}`, 1],
                 ['Emergency', `${draft.emergencyContactName} · ${draft.emergencyContactPhone}`, 1],
                 [draft.swimmers.length === 1 ? 'Swimmer' : 'Swimmers', draft.swimmers.map((s) => `${s.firstName} ${s.lastName}`).join(', '), 2],
-                ['Squad', `${prog?.name ?? ''} at ${branch?.name ?? ''}`, 3],
-                ['Package', pkg ? `${pkg.name}, KES ${pkg.priceKes.toLocaleString()} per swimmer` : '', 4],
+                ['Branch', branch?.name ?? '', 3],
+                ...draft.swimmers.map((x) => [`${x.firstName}'s squad and days`, `${squadName(x.programmeId)}. ${slotsOf(x).map(slotTime).join('; ') || 'Days to be picked later'}`, 4] as [string, string, number]),
+                ['To pay after approval', picked.length ? `${kes(familyTotal)} for ${draft.months} month${draft.months === 1 ? '' : 's'}` : 'Worked out when you pick days', 4],
               ] as Array<[string, string, number]>).map(([k, v, st]) => (
                 <div key={k} className="flex items-start justify-between gap-3 px-4 py-3">
                   <div className="min-w-0"><dt className="text-xs text-slate-500">{k}</dt><dd className="font-medium text-[#0B1F3A]">{v}</dd></div>
@@ -406,6 +406,22 @@ export default function ParentOnboarding() {
     </div>
   );
 }
+
+const SwimmerDays: React.FC<{ idx: number; sw: SwimmerDraft; squad: string; branchId: number; months: number; startDate: string; options: PlanOptions; onPick: (ids: number[]) => void; onQuote: (i: number, q: Quote | null) => void }> = ({ idx, sw, squad, branchId, months, startDate, options, onPick, onQuote }) => {
+  const slots = options.slots.filter((s) => s.programmeId === sw.programmeId);
+  const ids = (sw.slotIds ?? []).filter((id) => slots.some((s) => s.id === id));
+  const { quote, error } = useQuote('/api/parent/plan/estimate', ids.length ? { branchId, programmeId: sw.programmeId, slotIds: ids, months, startDate } : null);
+  useEffect(() => { onQuote(idx, quote); }, [idx, quote, onQuote]);
+  // A session closed since the draft was saved is dropped, so it cannot block the application.
+  useEffect(() => { if (ids.length !== (sw.slotIds ?? []).length) onPick(ids); });
+  return (
+    <section className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
+      <h3 className="text-sm font-bold text-[#0B1F3A]">{sw.firstName} <span className="font-normal text-slate-500">· {squad}</span></h3>
+      {slots.length === 0 ? <p className="text-sm text-slate-600">Times for this squad are not published yet. You can pick them from your dashboard later.</p> : <SlotPicker slots={slots} value={ids} onChange={onPick} />}
+      <QuoteBox quote={quote} error={error} title={`${sw.firstName}'s total`} />
+    </section>
+  );
+};
 
 const Relationship: React.FC<{ label: string; value: string; onChange: (v: string) => void }> = ({ label, value, onChange }) => (
   <label className={labelCls}>{label}

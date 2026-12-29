@@ -16,6 +16,7 @@ const ParentPayments = lazy(() => import('./pages/parent/ParentPayments'));
 const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
+const ParentTraining = lazy(() => import('./pages/parent/ParentTraining'));
 const ParentHealth = lazy(() => import('./pages/parent/ParentHealth'));
 const ParentDocuments = lazy(() => import('./pages/parent/ParentDocuments'));
 
@@ -42,10 +43,14 @@ const AdminFamilyDocuments = lazy(() => import('./pages/admin/AdminFamilyDocumen
 const AdminAssistedOnboarding = lazy(() => import('./pages/admin/AdminAssistedOnboarding'));
 const AdminPaymentSettings = lazy(() => import('./pages/admin/AdminPaymentSettings'));
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
+const AdminWaivers = lazy(() => import('./pages/admin/AdminWaivers'));
+const SuperadminAuthority = lazy(() => import('./pages/admin/SuperadminAuthority'));
 const AdminToday = lazy(() => import('./pages/admin/AdminToday'));
 
 // Shared by coaches and admins
 const SlotsPage = lazy(() => import('./pages/staff/SlotsPage'));
+const SlotPicksPage = lazy(() => import('./pages/staff/SlotPicksPage'));
+const SpecialSessionsPage = lazy(() => import('./pages/staff/SpecialSessionsPage'));
 const AttendancePage = lazy(() => import('./pages/staff/AttendancePage'));
 const CalendarPage = lazy(() => import('./pages/CalendarPage'));
 const StaffPortal = lazy(() => import('./pages/staff/StaffPortal'));
@@ -269,6 +274,7 @@ export default function App() {
               {/* Parent PWA */}
               <Route path="/parent" element={parentPage(<ParentHome />)} />
               <Route path="/parent/onboarding" element={parentPage(<ParentOnboarding />)} />
+              <Route path="/parent/training" element={parentPage(<ParentTraining />)} />
               <Route path="/parent/health" element={parentPage(<ParentHealth />)} />
               <Route path="/parent/documents" element={parentPage(<ParentDocuments />)} />
               <Route path="/parent/payments" element={parentPage(<ParentPayments />)} />
@@ -281,6 +287,7 @@ export default function App() {
               <Route path="/coach" element={coachPage(<CoachAttendance />)} />
               <Route path="/coach/register" element={coachPage(<AttendancePage />)} />
               <Route path="/coach/slots" element={coachPage(<SlotsPage />)} />
+              <Route path="/coach/special" element={coachPage(<SpecialSessionsPage />)} />
               <Route path="/coach/calendar" element={coachPage(<CalendarPage />)} />
               <Route path="/coach/assessments" element={coachPage(<CoachAssessments />)} />
 
@@ -288,6 +295,9 @@ export default function App() {
               <Route path="/admin" element={adminPage(<OwnerDashboard />)} />
               <Route path="/admin/today" element={adminPage(<AdminToday />)} />
               <Route path="/admin/slots" element={adminPage(<SlotsPage />)} />
+              <Route path="/admin/slot-picks" element={adminPage(<SlotPicksPage />)} />
+              <Route path="/admin/special-sessions" element={adminPage(<SpecialSessionsPage />)} />
+              <Route path="/admin/finance/waivers" element={adminPage(<AdminWaivers />)} />
               <Route path="/admin/attendance" element={adminPage(<AttendancePage />)} />
               <Route path="/admin/calendar" element={adminPage(<CalendarPage />)} />
               <Route path="/admin/inbox" element={adminPage(<AdminInbox />)} />
@@ -327,6 +337,19 @@ export default function App() {
                     <AuthGate>
                       <SuperadminGuard>
                         <SuperadminUsers />
+                      </SuperadminGuard>
+                    </AuthGate>
+                  </StaffSurface>
+                }
+              />
+
+              <Route
+                path="/superadmin/authority"
+                element={
+                  <StaffSurface>
+                    <AuthGate>
+                      <SuperadminGuard>
+                        <SuperadminAuthority />
                       </SuperadminGuard>
                     </AuthGate>
                   </StaffSurface>

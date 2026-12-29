@@ -28,6 +28,11 @@ import {
   Waves,
   SlidersHorizontal,
   HeartPulse,
+  HandCoins,
+  KeyRound,
+  ListChecks,
+  Sparkles,
+  UserPlus,
   MoreHorizontal,
   X,
 } from 'lucide-react';
@@ -55,6 +60,7 @@ const SUPERADMIN_JUMP_GROUPS = [
     items: [
       { path: '/parent', label: 'Parent · Home' },
       { path: '/parent/onboarding', label: 'Parent · Onboarding' },
+      { path: '/parent/training', label: 'Parent · Training days' },
       { path: '/parent/documents', label: 'Parent · Documents & Signatures' },
       { path: '/parent/health', label: 'Parent · Health information' },
       { path: '/parent/calendar', label: 'Parent · Calendar' },
@@ -79,7 +85,9 @@ const SUPERADMIN_JUMP_GROUPS = [
     items: [
       { path: '/staff', label: 'Staff · Sign-in Portal' },
       { path: '/admin/today', label: 'Admin · Today' },
+      { path: '/admin/slot-picks', label: 'Admin · Slot picks' },
       { path: '/admin/slots', label: 'Admin · Slots' },
+      { path: '/admin/special-sessions', label: 'Admin · Special sessions' },
       { path: '/admin/attendance', label: 'Admin · Attendance Log' },
       { path: '/admin/calendar', label: 'Admin · Calendar' },
       { path: '/admin', label: 'Admin · Owner Exceptions' },
@@ -96,6 +104,8 @@ const SUPERADMIN_JUMP_GROUPS = [
     items: [
       { path: '/admin/finance/payment-settings', label: 'Finance · Payment Settings' },
       { path: '/superadmin/users', label: 'Superadmin · Users' },
+      { path: '/superadmin/authority', label: 'Superadmin · Authority matrix' },
+      { path: '/admin/finance/waivers', label: 'Finance · Balance waivers' },
       { path: '/admin/settings', label: 'Admin · Settings (fees, venues, pool charges)' },
       { path: '/admin/finance/runs', label: 'Finance · Billing Runs' },
       { path: '/admin/finance/verify', label: 'Finance · Payment Verify' },
@@ -224,8 +234,9 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
   const { session, signOutUser } = useAuth();
   const navItems = [
     { to: '/parent', label: 'Home', icon: Home, end: true },
-    { to: '/parent/calendar', label: 'Calendar', icon: CalendarDays },
+    { to: '/parent/training', label: 'Training', icon: Waves },
     { to: '/parent/payments', label: 'Payments', icon: CreditCard },
+    { to: '/parent/calendar', label: 'Calendar', icon: CalendarDays },
     { to: '/parent/documents', label: 'Documents', icon: FileText },
     { to: '/parent/onboarding', label: 'Sign-up & swimmers', icon: UserCheck },
     { to: '/parent/health', label: 'Health', icon: HeartPulse },
@@ -305,10 +316,12 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
 
 export const CoachShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { signOutUser } = useAuth();
+  const { has } = useCapabilities();
   const navItems = [
     { to: '/coach/register', label: 'Register', icon: ClipboardCheck },
     { to: '/coach', label: 'Group sessions', icon: Waves, end: true },
     { to: '/coach/slots', label: 'Slots', icon: Clock },
+    ...(has('ops:special_sessions') ? [{ to: '/coach/special', label: 'Special sessions', icon: Sparkles }] : []),
     { to: '/coach/calendar', label: 'Calendar', icon: CalendarDays },
     { to: '/coach/assessments', label: 'Assessments', icon: Activity },
   ];
@@ -389,14 +402,17 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
       label: 'Operations',
       items: [
         { to: '/admin/today', label: 'Today', icon: Home, show: true },
+        { to: '/admin/assisted', label: 'Help a client sign up', icon: UserPlus, show: isSuperadmin || has('admin:assisted_onboard') },
+        { to: '/admin/slot-picks', label: 'Slot Picks', icon: ListChecks, show: isSuperadmin || has('ops:slots_manage') },
         { to: '/admin/slots', label: 'Slots', icon: Clock, show: isSuperadmin || has('ops:slots_view') },
+        { to: '/admin/special-sessions', label: 'Special & Private', icon: Sparkles, show: isSuperadmin || has('ops:special_sessions') },
         { to: '/admin/attendance', label: 'Attendance', icon: ClipboardCheck, show: isSuperadmin || has('attendance:record') },
         { to: '/admin/calendar', label: 'Calendar', icon: CalendarDays, show: true },
-        { to: '/admin', label: 'Owner Exceptions', icon: ShieldAlert, show: isSuperadmin || role === 'owner' || has('owner:dashboard') || true, end: true },
-        { to: '/admin/inbox', label: 'Client Approvals', icon: Inbox, show: isSuperadmin || has('admin:inbox') || true },
-        { to: '/admin/assessments', label: 'Assessments', icon: ClipboardCheck, show: isSuperadmin || has('admin:assessments') || true },
-        { to: '/admin/training', label: 'Timetables & Groups', icon: Waves, show: isSuperadmin || has('admin:training') || true },
-        { to: '/admin/attendance/conflicts', label: 'Sync Conflicts', icon: GitCompareArrows, show: isSuperadmin || has('admin:conflicts') || true },
+        { to: '/admin', label: 'Owner Exceptions', icon: ShieldAlert, show: isSuperadmin || has('owner:dashboard'), end: true },
+        { to: '/admin/inbox', label: 'Client Approvals', icon: Inbox, show: isSuperadmin || has('admin:inbox') },
+        { to: '/admin/assessments', label: 'Assessments', icon: ClipboardCheck, show: isSuperadmin || has('admin:assessments') },
+        { to: '/admin/training', label: 'Timetables & Groups', icon: Waves, show: isSuperadmin || has('admin:training') },
+        { to: '/admin/attendance/conflicts', label: 'Sync Conflicts', icon: GitCompareArrows, show: isSuperadmin || has('admin:conflicts') },
       ],
     },
     {
@@ -404,18 +420,20 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
       items: [
         { to: '/admin/finance/payment-settings', label: 'Payment Settings', icon: Landmark, show: isSuperadmin || has('finance:payment_settings') },
         { to: '/superadmin/users', label: 'Users', icon: Users, show: isSuperadmin },
+        { to: '/superadmin/authority', label: 'Authority Matrix', icon: KeyRound, show: isSuperadmin },
+        { to: '/admin/finance/waivers', label: 'Balance Waivers', icon: HandCoins, show: isSuperadmin || has('finance:waiver_propose') || has('finance:waiver_approve') },
         { to: '/admin/settings', label: 'Settings', icon: SlidersHorizontal, show: isSuperadmin || has('config:pricing') || has('config:venues') || has('config:pool_charges') },
-        { to: '/admin/finance/runs', label: 'Billing Runs', icon: Receipt, show: isSuperadmin || has('finance:runs') || true },
-        { to: '/admin/finance/verify', label: 'Payment Verify', icon: CheckCircle2, show: isSuperadmin || has('finance:verify') || true },
-        { to: '/admin/finance/daraja', label: 'Daraja Exceptions', icon: AlertTriangle, show: isSuperadmin || has('finance:daraja') || true },
+        { to: '/admin/finance/runs', label: 'Billing Runs', icon: Receipt, show: isSuperadmin || has('finance:runs') },
+        { to: '/admin/finance/verify', label: 'Payment Verify', icon: CheckCircle2, show: isSuperadmin || has('finance:verify') },
+        { to: '/admin/finance/daraja', label: 'Daraja Exceptions', icon: AlertTriangle, show: isSuperadmin || has('finance:daraja') },
       ],
     },
     {
       label: 'Commerce & Comms',
       items: [
-        { to: '/admin/shop', label: 'Shop Fulfilment', icon: ShoppingBag, show: isSuperadmin || has('admin:shop') || true },
-        { to: '/admin/events', label: 'Events & Camps', icon: Calendar, show: isSuperadmin || has('admin:events') || true },
-        { to: '/admin/comms', label: 'Comms Centre', icon: MessageSquare, show: isSuperadmin || has('admin:comms') || true },
+        { to: '/admin/shop', label: 'Shop Fulfilment', icon: ShoppingBag, show: isSuperadmin || has('admin:shop') },
+        { to: '/admin/events', label: 'Events & Camps', icon: Calendar, show: isSuperadmin || has('admin:events') },
+        { to: '/admin/comms', label: 'Comms Centre', icon: MessageSquare, show: isSuperadmin || has('admin:comms') },
       ],
     },
     ...(isSuperadmin

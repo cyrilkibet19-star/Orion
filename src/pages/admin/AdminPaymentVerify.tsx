@@ -25,6 +25,7 @@ interface VerifyData {
     description: string;
     amountKes: number;
     paidKes: number;
+    waivedKes: number;
     status: string;
   }>;
   accounts: Array<{
@@ -69,7 +70,7 @@ export default function AdminPaymentVerify() {
 
   const accountBalance = accountInvoices
     .filter((i) => i.status !== 'draft' && i.status !== 'void')
-    .reduce((sum, i) => sum + Math.max(0, i.amountKes - i.paidKes), 0);
+    .reduce((sum, i) => sum + Math.max(0, i.amountKes - i.paidKes - i.waivedKes), 0);
 
   const handleAction = async (action: 'verify' | 'reverse' | 'reject') => {
     if (!selected) return;
@@ -216,7 +217,7 @@ export default function AdminPaymentVerify() {
                 {accountInvoices.map((inv) => (
                   <option key={inv.id} value={inv.id}>
                     {inv.invoiceNumber} — {inv.description} (Due KES{' '}
-                    {(inv.amountKes - inv.paidKes).toLocaleString()})
+                    {(inv.amountKes - inv.paidKes - inv.waivedKes).toLocaleString()})
                   </option>
                 ))}
               </select>

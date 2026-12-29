@@ -115,7 +115,7 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
   }
   if (!partial || b['imageUrl'] !== undefined) {
     const u = str(b['imageUrl'], 500);
-    if (u && !IMG_RE.test(u)) return { ok: false, error: 'Upload a picture, or use an https:// link.' };
+    if (u && !IMG_RE.test(u) && !/^svg:[a-z]{2,20}$/.test(u)) return { ok: false, error: 'Upload a picture, or use an https:// link.' };
     out.imageUrl = u;
   }
   if (!partial || b['sizes'] !== undefined) {

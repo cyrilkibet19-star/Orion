@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { authFetch } from '../lib/firebase';
+import { useLiveRefresh } from '../lib/api';
 import { POOL_BASIS_LABEL, type PoolChargeBasis } from '../shared/config';
 
 interface Charge { id: number; branchId: number; name: string; amountKes: number; basis: string; note: string }
@@ -7,14 +8,9 @@ interface Charge { id: number; branchId: number; name: string; amountKes: number
 /** Admin-set pool charges for one venue. Signed-in families only: sign-up and statements. */
 export default function PoolChargesNotice({ branchId, venueName, className = '' }: { branchId: number | null | undefined; venueName?: string; className?: string }) {
   const [charges, setCharges] = useState<Charge[] | null>(null);
-  useEffect(() => {
-    let live = true;
-    authFetch('/api/parent/pool-charges')
-      .then((r) => (r.ok ? r.json() : { poolCharges: [] }))
-      .then((d) => { if (live) setCharges(d.poolCharges ?? []); })
-      .catch(() => { if (live) setCharges([]); });
-    return () => { live = false; };
-  }, []);
+  const load = useCallback(() => authFetch('/api/parent/pool-charges').then(async (r) => { if (r.ok) setCharges((await r.json()).poolCharges ?? []); }).catch(() => {}), []);
+  useEffect(() => { void load(); }, [load]);
+  useLiveRefresh(load);
   const mine = (charges ?? []).filter((c) => c.branchId === branchId);
   if (mine.length === 0) return null;
   return (

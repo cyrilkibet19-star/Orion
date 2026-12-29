@@ -14,7 +14,7 @@ interface DarajaData {
     matchedByEmail: string;
   }>;
   accounts: Array<{ id: number; accountCode: string; guardianName: string }>;
-  invoices: Array<{ id: number; accountId: number; invoiceNumber: string; amountKes: number; paidKes: number }>;
+  invoices: Array<{ id: number; accountId: number; invoiceNumber: string; amountKes: number; paidKes: number; waivedKes: number }>;
 }
 
 export default function AdminDaraja() {
@@ -111,7 +111,7 @@ export default function AdminDaraja() {
                     <option value="">General Credit</option>
                     {accInvoices.map((inv) => (
                       <option key={inv.id} value={inv.id}>
-                        {inv.invoiceNumber} (Due KES {(inv.amountKes - inv.paidKes).toLocaleString()})
+                        {inv.invoiceNumber} (Due KES {(inv.amountKes - inv.paidKes - inv.waivedKes).toLocaleString()})
                       </option>
                     ))}
                   </select>

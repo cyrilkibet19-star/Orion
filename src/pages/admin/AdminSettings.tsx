@@ -1,6 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { authFetch } from '../../lib/firebase';
+import type { BillingRules } from '../../shared/billing';
+import { DAY_ORDER, DAY_SHORT } from '../../lib/catalog';
+import { chip } from '../../components/ui';
 import { MAX_TIER_SESSIONS, POOL_BASIS_LABEL, POOL_CHARGE_BASES, type PoolChargeBasis } from '../../shared/config';
 
 interface Branch { id: number; code: string; name: string; location: string; poolSpec: string; active: boolean }
@@ -8,6 +11,7 @@ interface Charge { id: number; branchId: number; name: string; amountKes: number
 interface Config {
   feeTiers: Array<{ sessionsPerWeek: number; monthlyFeeKes: number }>;
   settings: { recommendedSessionsPerWeek: number };
+  billing: BillingRules;
   branches: Branch[];
   poolCharges: Charge[];
   can: { pricing: boolean; venues: boolean; poolCharges: boolean; catalog: boolean };
@@ -18,7 +22,7 @@ const inputBase = 'mt-1 rounded-lg border border-slate-300 px-3 py-2 text-sm foc
 const input = `${inputBase} w-full`;
 const btn = 'rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B1F3A] disabled:opacity-50';
 const ghost = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50';
-const TABS = ['Fees', 'Venues', 'Pool charges', 'Training times'] as const;
+const TABS = ['Fees', 'Billing rules', 'Camps', 'Venues', 'Pool charges', 'Training times'] as const;
 
 export default function AdminSettings() {
   const [cfg, setCfg] = useState<Config | null>(null);
@@ -47,7 +51,7 @@ export default function AdminSettings() {
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-slate-600">Fees, venues, pool charges and training times. Every change is recorded in the audit log.</p>
+        <p className="mt-1 text-sm text-slate-600">Fees, billing rules, camps, venues, pool charges and training times. Every change is recorded in the audit log.</p>
       </div>
 
       <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
@@ -62,6 +66,8 @@ export default function AdminSettings() {
       )}
 
       {tab === 'Fees' && <FeesTab cfg={cfg} send={send} />}
+      {tab === 'Billing rules' && <RulesTab key="rules" cfg={cfg} send={send} />}
+      {tab === 'Camps' && <CampsTab key="camps" cfg={cfg} send={send} />}
       {tab === 'Venues' && <VenuesTab cfg={cfg} send={send} />}
       {tab === 'Pool charges' && <PoolTab cfg={cfg} send={send} />}
       {tab === 'Training times' && (
@@ -136,6 +142,57 @@ function FeesTab({ cfg, send }: { cfg: Config; send: Send }) {
           <button type="button" className={btn} disabled={locked} onClick={() => send('PUT', '/api/admin/config/settings', { recommendedSessionsPerWeek: Number(rec) }, 'Recommendation saved.')}>Save</button>
         </div>
       </div>
+    </div>
+  );
+}
+
+type NumKey = { [K in keyof BillingRules]: BillingRules[K] extends number ? K : never }[keyof BillingRules];
+const Num: React.FC<{ label: string; help?: string; value: string; disabled: boolean; onChange: (v: string) => void }> = ({ label, help, value, disabled, onChange }) => (
+  <label className="block text-sm font-semibold text-[#0B1F3A]">{label}{help && <span className="block text-xs font-normal text-slate-500">{help}</span>}
+    <input inputMode="numeric" className={`${inputBase} block min-h-11 w-40`} value={value} disabled={disabled} onChange={(e) => onChange(e.target.value.replace(/\D/g, ''))} />
+  </label>
+);
+function useRules(cfg: Config, keys: NumKey[]) {
+  const [v, setV] = useState<Record<string, string>>(() => Object.fromEntries(keys.map((k) => [k, String(cfg.billing[k])])));
+  return { v, set: (k: NumKey, x: string) => setV((p) => ({ ...p, [k]: x })), body: () => Object.fromEntries(keys.map((k) => [k, v[k] === '' ? null : Number(v[k])])) };
+}
+
+function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
+  const { v, set, body } = useRules(cfg, ['sessionRateKes', 'upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes']);
+  const [approve, setApprove] = useState(cfg.billing.requireSlotApproval);
+  const off = !cfg.can.pricing;
+  const f = (k: NumKey, label: string, help?: string) => <Num label={label} help={help} value={v[k]!} disabled={off} onChange={(x) => set(k, x)} />;
+  return (
+    <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+      {off && <p className="rounded-xl bg-amber-50 px-4 py-3 text-xs text-amber-800">You can view these. Someone with permission to change fees can edit them.</p>}
+      <div className="grid gap-5 sm:grid-cols-2">
+        {f('sessionRateKes', 'Price per session in the joining month (KES)', 'A new client pays this for each session left that month, never more than the full month.')}
+        {f('upgradeHalfFromDay', 'Upgrades cost half from day', 'From this day of the month, only half of that month\'s extra fee is added.')}
+        {f('maxMonths', 'Most months a client can pay for at once')}
+        {f('renewalNoticeDays', 'Ask to renew this many days before the end')}
+        {f('recommendBelowPercent', 'Recommend sessions filled below (%)')}
+        {f('specialRateKes', 'Special session price (KES)', 'Per swimmer, per session.')}
+        {f('privateRateKes', 'Private coaching price (KES)', 'Per swimmer, per session. 0 = not set, so coaches cannot schedule it.')}
+      </div>
+      <label className="flex min-h-11 items-start gap-3 text-sm text-slate-700"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#0284C7]" checked={approve} disabled={off} onChange={(e) => setApprove(e.target.checked)} /><span><span className="block font-semibold text-[#0B1F3A]">Staff confirm the days families pick</span>The place is held straight away. Staff confirm it, or move the swimmer, on Slot Picks.</span></label>
+      <button type="button" disabled={off} className={`${btn} min-h-11`} onClick={() => send('PUT', '/api/admin/config/billing-rules', { ...body(), requireSlotApproval: approve }, 'Billing rules saved. Existing charges are unchanged.')}>Save billing rules</button>
+    </div>
+  );
+}
+
+function CampsTab({ cfg, send }: { cfg: Config; send: Send }) {
+  const { v, set, body } = useRules(cfg, ['campWeeklyKes', 'campWalkInKes']);
+  const [days, setDays] = useState(cfg.billing.campDays);
+  const off = !cfg.can.pricing;
+  return (
+    <div className="space-y-5 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6">
+      <p className="text-sm text-slate-600">New camps start with these. Each camp's own prices, days, session times and venue are set on <Link to="/admin/events" className="font-semibold text-[#0284C7]">Events</Link>.</p>
+      <div className="grid gap-5 sm:grid-cols-2">
+        <Num label="Price per week (KES)" value={v['campWeeklyKes']!} disabled={off} onChange={(x) => set('campWeeklyKes', x)} />
+        <Num label="Walk-in price per session (KES)" value={v['campWalkInKes']!} disabled={off} onChange={(x) => set('campWalkInKes', x)} />
+      </div>
+      <fieldset><legend className="text-sm font-semibold text-[#0B1F3A]">Training days</legend><div className="mt-1 grid grid-cols-4 gap-2 sm:grid-cols-7">{DAY_ORDER.map((d) => <button key={d} type="button" disabled={off} aria-pressed={days.includes(d)} className={chip(days.includes(d))} onClick={() => setDays(days.includes(d) ? days.filter((x) => x !== d) : [...days, d])}>{DAY_SHORT[d]}</button>)}</div></fieldset>
+      <button type="button" disabled={off} className={`${btn} min-h-11`} onClick={() => send('PUT', '/api/admin/config/billing-rules', { ...body(), campDays: days }, 'Camp settings saved. They apply to new camps.')}>Save camp settings</button>
     </div>
   );
 }

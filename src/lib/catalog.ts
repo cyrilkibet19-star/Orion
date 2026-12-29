@@ -10,7 +10,7 @@ export interface PublicCatalogData {
   programmes: Array<{ id: number; branchId: number; name: string; level: string; ageRange: string; description: string; monthlyFeeKes: number; sessionsPerWeek: number }>;
   packages: Array<{ id: number; programmeId: number; name: string; billingCycle: string; priceKes: number; sessionsIncluded: number }>;
   products: Array<{ id: number; name: string; category: string; description: string; priceKes: number; imageUrl: string }>;
-  events: Array<{ id: number; branchId: number; title: string; eventType: string; eventDate: string; venue: string; feeKes: number; minAge: number; maxAge: number; eligibleProgrammes: string; description: string; capacity: number; registeredCount: number }>;
+  events: unknown[];
   schedule: PublicSlot[];
   settings: { recommendedSessionsPerWeek: number };
 }
@@ -47,14 +47,4 @@ export function clock12(t: string): string {
   const [h, m] = t.split(':').map(Number);
   const hh = (h ?? 0) % 12 === 0 ? 12 : (h ?? 0) % 12;
   return `${hh}:${String(m ?? 0).padStart(2, '0')} ${(h ?? 0) >= 12 ? 'PM' : 'AM'}`;
-}
-
-/** Distinct training days (earliest start per day) for a venue, for sign-up day pickers. */
-export function trainingDays(schedule: PublicSlot[], branchId?: number) {
-  const byDay = new Map<number, string>();
-  for (const s of schedule.filter((x) => branchId === undefined || x.branchId === branchId)) {
-    const cur = byDay.get(s.dayOfWeek);
-    if (!cur || s.startTime < cur) byDay.set(s.dayOfWeek, s.startTime);
-  }
-  return DAY_ORDER.filter((d) => byDay.has(d)).map((d) => ({ day: DAY_LONG[d]!, shortDay: DAY_SHORT[d]!, time: clock12(byDay.get(d)!) }));
 }

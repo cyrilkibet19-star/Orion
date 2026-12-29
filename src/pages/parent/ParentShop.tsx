@@ -12,7 +12,7 @@ interface Product {
   description: string;
   priceKes: number;
   imageUrl: string;
-  variantsJson: Array<{ size: string; stockByBranch: Record<string, number> }>;
+  variantsJson: Array<{ size: string }>;
 }
 
 interface Swimmer {
@@ -79,7 +79,6 @@ export default function ParentShop() {
   }, [load]);
   useLiveRefresh(() => load().catch(() => {}));
 
-  const activeBranch = branches.find((b) => b.id === branchId) ?? branches[0];
 
   const handleAddToCart = (prod: Product) => {
     setError(null);
@@ -88,13 +87,6 @@ export default function ParentShop() {
     const swimmer = swimmers.find((s) => s.id === swimmerId);
     if (!swimmer) {
       setError('Add a swimmer in Onboarding before ordering kit.');
-      return;
-    }
-
-    const variant = prod.variantsJson.find((v) => v.size === size);
-    const stock = variant?.stockByBranch[activeBranch?.code ?? 'KAREN'] ?? 0;
-    if (stock <= 0) {
-      setError(`${prod.name} (${size}) is out of stock at ${activeBranch?.name}.`);
       return;
     }
 
@@ -132,7 +124,7 @@ export default function ParentShop() {
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Checkout failed');
       setNotice(
-        `Order ${d.order.orderNumber} confirmed! Invoice ${d.invoice.invoiceNumber} added to your Payments ledger and stock reserved.`,
+        `Order ${d.order.orderNumber} confirmed! Invoice ${d.invoice.invoiceNumber} is on your balance.`,
       );
       setCart([]);
       await load();
@@ -153,8 +145,7 @@ export default function ParentShop() {
             Orion Merchandise Shop
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Assign each item &amp; size to a specific swimmer. Stock reserves at your collection
-            branch on confirmation.
+            Choose the size and the swimmer. Collect at the branch you pick.
           </p>
         </div>
 
@@ -166,7 +157,7 @@ export default function ParentShop() {
         >
           {branches.map((b) => (
             <option key={b.id} value={b.id}>
-              Stock: {b.name}
+              Collect at {b.name}
             </option>
           ))}
         </select>
@@ -187,9 +178,6 @@ export default function ParentShop() {
         <div className="lg:col-span-8 grid sm:grid-cols-2 gap-5">
           {products.map((prod) => {
             const curSize = selectedSizes[prod.id] ?? prod.variantsJson[0]?.size ?? '';
-            const curVariant = prod.variantsJson.find((v) => v.size === curSize);
-            const branchStock = curVariant?.stockByBranch[activeBranch?.code ?? 'KAREN'] ?? 0;
-
             return (
               <div
                 key={prod.id}
@@ -199,7 +187,7 @@ export default function ParentShop() {
                   <ProductVisual imageUrl={prod.imageUrl} alt={prod.name} className="h-48 w-full" />
                   <div className="p-5">
                     <div className="text-xs text-slate-500">
-                      {prod.category} · {branchStock} in stock at {activeBranch?.code}
+                      {prod.category}
                     </div>
                     <h2 className="mt-1 font-display text-lg font-bold text-[#0B1F3A]">
                       {prod.name}
@@ -219,7 +207,7 @@ export default function ParentShop() {
                       >
                         {prod.variantsJson.map((v) => (
                           <option key={v.size} value={v.size}>
-                            {v.size} ({v.stockByBranch[activeBranch?.code ?? 'KAREN'] ?? 0})
+                            {v.size}
                           </option>
                         ))}
                       </select>
@@ -244,11 +232,10 @@ export default function ParentShop() {
                 <div className="px-5 pb-5">
                   <button
                     type="button"
-                    disabled={branchStock <= 0}
                     onClick={() => handleAddToCart(prod)}
                     className="w-full rounded-xl bg-[#0B1F3A] py-2.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-40"
                   >
-                    Assign &amp; Add to Order
+                    Add to order
                   </button>
                 </div>
               </div>
@@ -303,7 +290,7 @@ export default function ParentShop() {
                   onClick={handleConfirmOrder}
                   className="w-full rounded-xl bg-[#0284C7] py-2.5 text-xs font-semibold text-white hover:bg-[#0369A1]"
                 >
-                  {submitting ? 'Reserving Stock...' : 'Confirm Order & Generate Invoice'}
+                  {submitting ? 'Placing order…' : 'Place order'}
                 </button>
               </div>
             )}

@@ -3,7 +3,8 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import { authFetch } from '../../lib/firebase';
 import { useCatalog } from '../../lib/catalog';
 import { RELATIONSHIPS } from '../../shared/onboarding';
-import { useAuth } from '../../lib/authContext';
+import { useAuth, useCapabilities } from '../../lib/authContext';
+import { PlanManager } from '../../components/TrainingDays';
 import { FORM_TEMPLATES } from '../../shared/formTemplates';
 import { FormSigner, type SignPayload } from '../../components/FormSigner';
 import { SignedFormView, type SignedFormRecord } from '../../components/SignedFormView';
@@ -22,6 +23,7 @@ export default function AdminAssistedOnboarding() {
   const accountId = Number(params.get('account')) || null;
   const navigate = useNavigate();
   const { session } = useAuth();
+  const { has } = useCapabilities();
   const branches = session?.branches ?? [];
   const catalog = useCatalog();
 
@@ -31,7 +33,7 @@ export default function AdminAssistedOnboarding() {
   const [signing, setSigning] = useState<RequiredForm | null>(null);
   const [viewId, setViewId] = useState<number | null>(null);
   const [viewed, setViewed] = useState<{ form: SignedFormRecord; swimmer: FormSwimmer | null; account: { accountCode: string } } | null>(null);
-  const [client, setClient] = useState({ guardianName: '', guardianPhone: '', guardianEmail: '', guardianRelationship: '', preferredProgrammeId: 0, preferredPackageId: 0, branchId: session?.activeBranchId || branches[0]?.id || 1 });
+  const [client, setClient] = useState({ guardianName: '', guardianPhone: '', guardianEmail: '', guardianRelationship: '', preferredProgrammeId: 0, branchId: session?.activeBranchId || branches[0]?.id || 1 });
   const [sw, setSw] = useState({ firstName: '', lastName: '', dob: '', gender: '' });
 
   const load = useCallback(async () => {
@@ -78,11 +80,11 @@ export default function AdminAssistedOnboarding() {
 
   // ---- Step 1: client details ----
   if (!accountId) {
-    const ok = client.guardianName.trim().length >= 3 && client.guardianPhone.trim().length >= 7 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(client.guardianEmail) && client.guardianRelationship !== '' && client.preferredProgrammeId > 0 && client.preferredPackageId > 0;
+    const ok = client.guardianName.trim().length >= 3 && client.guardianPhone.trim().length >= 7 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(client.guardianEmail) && client.guardianRelationship !== '' && client.preferredProgrammeId > 0;
     return (
       <div className="mx-auto max-w-xl space-y-5">
         <div>
-          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Assisted onboarding</h1>
+          <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Help a client sign up</h1>
           <p className="text-sm text-slate-600">Register a client who needs help. You will fill the forms with them, and they sign on this device. The parent can later sign in with this same email to see everything.</p>
         </div>
         <div className="space-y-3 rounded-2xl border border-slate-200 bg-white p-5">
@@ -91,7 +93,7 @@ export default function AdminAssistedOnboarding() {
           <div><label className="mb-1 block text-xs font-semibold">Email address *</label><input className={inputCls} type="email" value={client.guardianEmail} onChange={(e) => setClient({ ...client, guardianEmail: e.target.value })} /></div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Branch *</label>
-            <select className={inputCls} value={client.branchId} onChange={(e) => setClient({ ...client, branchId: Number(e.target.value), preferredProgrammeId: 0, preferredPackageId: 0 })}>
+            <select className={inputCls} value={client.branchId} onChange={(e) => setClient({ ...client, branchId: Number(e.target.value), preferredProgrammeId: 0 })}>
               {branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}
             </select>
           </div>
@@ -103,14 +105,8 @@ export default function AdminAssistedOnboarding() {
           </div>
           <div>
             <label className="mb-1 block text-xs font-semibold">Squad *</label>
-            <select className={inputCls} value={client.preferredProgrammeId} onChange={(e) => setClient({ ...client, preferredProgrammeId: Number(e.target.value), preferredPackageId: 0 })}>
+            <select className={inputCls} value={client.preferredProgrammeId} onChange={(e) => setClient({ ...client, preferredProgrammeId: Number(e.target.value) })}>
               <option value={0}>Select…</option>{(catalog?.programmes ?? []).filter((p) => p.branchId === client.branchId).map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="mb-1 block text-xs font-semibold">Sessions per week *</label>
-            <select className={inputCls} value={client.preferredPackageId} onChange={(e) => setClient({ ...client, preferredPackageId: Number(e.target.value) })}>
-              <option value={0}>Select…</option>{(catalog?.packages ?? []).filter((p) => p.programmeId === client.preferredProgrammeId).map((p) => <option key={p.id} value={p.id}>{p.name} (KES {p.priceKes.toLocaleString()})</option>)}
             </select>
           </div>
           {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
@@ -154,7 +150,7 @@ export default function AdminAssistedOnboarding() {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <div>
-        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Assisted onboarding · {ctx.account.guardianName} ({ctx.account.accountCode})</h1>
+        <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Sign-up for {ctx.account.guardianName} ({ctx.account.accountCode})</h1>
         <p className="text-xs text-slate-500">{ctx.account.guardianPhone} · {ctx.account.guardianEmail} · status {ctx.account.onboardingStatus.replace(/_/g, ' ')}</p>
       </div>
       {error && <p className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700" role="alert">{error}</p>}
@@ -172,13 +168,20 @@ export default function AdminAssistedOnboarding() {
         )}
       </section>
 
+      {ctx.swimmers.length > 0 && !locked && has('ops:slots_manage') && (
+        <section className="space-y-3">
+          <h2 className="text-sm font-bold text-[#0B1F3A]">2. Training days</h2>
+          <PlanManager key={ctx.swimmers.length} base={`/api/admin/accounts/${ctx.account.id}`} staff />
+        </section>
+      )}
+
       <section className="space-y-3">
-        <h2 className="text-sm font-bold text-[#0B1F3A]">2. Documents (client signs on this device)</h2>
+        <h2 className="text-sm font-bold text-[#0B1F3A]">3. Documents (client signs on this device)</h2>
         <DocumentChecklist required={ctx.required} swimmers={ctx.swimmers} onSign={locked ? undefined : (r) => setSigning(r)} signLabel="Fill & sign" onView={(r) => r.signed && setViewId(r.signed.id)} />
       </section>
 
       <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="text-sm font-bold text-[#0B1F3A]">3. Submit for approval</h2>
+        <h2 className="text-sm font-bold text-[#0B1F3A]">4. Submit for approval</h2>
         <p className="text-xs text-slate-600">Another authorised staff member reviews and approves, because the person who assisted cannot approve their own onboarding.</p>
         {ctx.missing.length > 0 && <p className="text-xs text-amber-800">Still needed: {ctx.missing.join('; ')}.</p>}
         <button type="button" disabled={locked || busy || ctx.swimmers.length === 0 || ctx.missing.length > 0} onClick={submitForApproval} className="w-full rounded-xl bg-[#0284C7] py-3 text-sm font-semibold text-white disabled:opacity-40">Submit for approval</button>

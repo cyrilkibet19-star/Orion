@@ -5,6 +5,7 @@ import { ArrowRight, Calendar, MapPin, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest } from '../components/BrandMark';
+import { Flyer, eventPrice, eventWhen, type PublicEvent } from '../components/Events';
 import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
@@ -35,18 +36,7 @@ interface PublicCatalog {
     priceKes: number;
     imageUrl: string;
   }>;
-  events: Array<{
-    id: number;
-    title: string;
-    eventType: string;
-    eventDate: string;
-    venue: string;
-    feeKes: number;
-    minAge: number;
-    maxAge: number;
-    eligibleProgrammes: string;
-    description: string;
-  }>;
+  events: PublicEvent[];
 }
 
 /** Every squad runs at every venue, so show each squad once. */
@@ -320,21 +310,22 @@ export default function PublicLanding() {
 
         {hasEvents && (<div id="events">
           <h2 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-            Upcoming Galas &amp; Camps
+            Upcoming events
           </h2>
           <div className="mt-6 space-y-4">
             {(catalog?.events ?? []).map((ev) => (
               <div key={ev.id} className="rounded-xl border border-slate-200 bg-white p-5">
-                <div className="flex items-center justify-between text-xs text-slate-500">
+                <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 text-xs text-slate-500">
                   <span className="flex items-center gap-1.5">
                     <Calendar className="h-3.5 w-3.5 text-[#0284C7]" />
-                    {ev.eventDate} · {ev.venue}
+                    {eventWhen(ev)}{ev.venue ? ` · ${ev.venue}` : ''}
                   </span>
                   <span className="font-mono-num font-semibold text-[#0B1F3A]">
-                    {ev.feeKes === 0 ? 'Free' : `KES ${ev.feeKes.toLocaleString()}`}
+                    {eventPrice(ev)}
                   </span>
                 </div>
                 <h3 className="mt-2 font-semibold text-[#0B1F3A]">{ev.title}</h3>
+                <div className="mt-3"><Flyer url={ev.flyerUrl} title={ev.title} /></div>
                 {ev.description && <p className="mt-1 text-sm text-slate-600">{ev.description}</p>}
                 <p className="mt-1 text-xs text-slate-500">Ages {ev.minAge}–{ev.maxAge} · {ev.eligibleProgrammes}</p>
                 <div className="mt-3 flex items-center justify-between text-xs">

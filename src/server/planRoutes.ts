@@ -222,7 +222,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
       if (!can(ctx.active, 'finance:add_charge')) throw new HttpError(403, 'You can only use the price in Settings.');
       rate = Number(b['rateKes']);
       if (!Number.isInteger(rate) || rate < 0 || rate > 1_000_000) throw new HttpError(400, 'Enter the price per session in whole shillings.');
-    } else if (set === 0) throw new HttpError(409, 'No price is set for this kind of session. An admin can set it in Settings, Billing rules.');
+    } else if (set === 0 && !(b['rateKes'] === 0 && can(ctx.active, 'finance:add_charge'))) throw new HttpError(409, 'No price is set for this kind of session. An admin can set it in Settings, Billing rules.');
     const base = {
       branchId, title: text(b['title'], 80) || (kind === 'private' ? 'Private coaching' : 'Special session'),
       startTime: b['startTime'] as string, endTime: b['endTime'] as string, laneFrom: Number(b['laneFrom'] ?? 1), laneTo: Number(b['laneTo'] ?? b['laneFrom'] ?? 1), capacity: Math.max(swimmerIds.length, 1), status: 'active',
