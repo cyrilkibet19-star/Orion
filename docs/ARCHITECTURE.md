@@ -218,3 +218,15 @@ Staff only (`pool:tracking`). `pool_fee_logs` records what families say they pai
 ## Club policies (`src/server/policies.ts`)
 
 `src/shared/policies.ts` holds the first draft. Staff with `policies:manage` edit and publish it. Each publish stores a new version with the prices of that moment, notifies every family and asks them to read it (`policy_reads`). If prices in Settings change later, staff are told to publish again; the published text never changes by itself.
+
+## Deposits, paid sessions, absences and rollovers (`src/server/training.ts`, `src/shared/standing.ts`)
+
+All figures are in Settings, Billing rules: deposit (50%), days to pay the rest (14), rollover share (40%), and whether only paid sessions can be attended.
+
+- **Charge by month:** each subscription charge keeps what it covers in `billing_invoices.plan_json`. Payments settle the earliest month first. Until the deposit is in, nothing is settled. Then the paid share of a month activates that share of its sessions, in date order. A half-paid session counts until the rest is overdue.
+- **Several children:** a payment fills every open deposit first, then the oldest charge, so one payment starts training for all of them.
+- **Register:** present and late are refused (402) for a regular session that is not paid for. Absent and excused can always be recorded. Special, private and rolled-over sessions are not checked. Charges made before this change stay active.
+- **Absences** (`ops_absences`) must be reported at least a day before. The place becomes free for that date.
+- **Rollover:** counted at the start of the next month. When absences reported in time reach the share, all of them can be booked in the swimmer's own squad during that month (`ops_rollover_bookings`), if last month is fully paid. Below the share none roll over. A swimmer who came after all does not count. Unused ones end with the month. There are no refunds.
+
+`TEST_DAYS=12 bash tests/e2e/run.sh` runs the API tests 12 days ahead.

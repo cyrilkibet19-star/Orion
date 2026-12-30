@@ -22,15 +22,24 @@ export interface BillingRules {
   privateRateKes: number;
   campWeeklyKes: number;
   campWalkInKes: number;
+  /** Share of a new subscription that must be paid before training starts. */
+  depositPercent: number;
+  /** The rest is due this many days after subscribing. */
+  balanceDueDays: number;
+  /** Sessions roll over only when absences reported in time reach this share of the month's sessions. */
+  rolloverMinPercent: number;
+  /** true: only sessions that are paid for can be marked as attended. */
+  requirePayment: boolean;
   /** Days camps train (0 = Sunday). */
   campDays: number[];
 }
 export const DEFAULT_BILLING_RULES: BillingRules = {
   sessionRateKes: 900, upgradeHalfFromDay: 15, maxMonths: 3, renewalNoticeDays: 7, recommendBelowPercent: 90, requireSlotApproval: true,
   specialRateKes: 900, privateRateKes: 0, campWeeklyKes: 5000, campWalkInKes: 1500, campDays: [1, 2, 3, 4, 5],
+  depositPercent: 50, balanceDueDays: 14, rolloverMinPercent: 40, requirePayment: true,
 };
 
-const RANGES: Record<Exclude<keyof BillingRules, 'requireSlotApproval' | 'campDays'>, [number, number, string]> = {
+const RANGES: Record<Exclude<keyof BillingRules, 'requireSlotApproval' | 'requirePayment' | 'campDays'>, [number, number, string]> = {
   sessionRateKes: [1, 1_000_000, 'Price per session'],
   upgradeHalfFromDay: [2, 28, 'Half-price upgrade day'],
   maxMonths: [1, 12, 'Longest plan'],
@@ -40,6 +49,9 @@ const RANGES: Record<Exclude<keyof BillingRules, 'requireSlotApproval' | 'campDa
   privateRateKes: [0, 1_000_000, 'Private coaching price'],
   campWeeklyKes: [0, 1_000_000, 'Camp price per week'],
   campWalkInKes: [0, 1_000_000, 'Camp walk-in price'],
+  depositPercent: [0, 100, 'Deposit'],
+  balanceDueDays: [1, 60, 'Days to pay the rest'],
+  rolloverMinPercent: [1, 100, 'Rollover share'],
 };
 export function validateBillingRules(input: unknown): { ok: true; value: BillingRules } | { ok: false; error: string } {
   const b = { ...DEFAULT_BILLING_RULES, ...((input ?? {}) as Record<string, unknown>) } as Record<string, unknown>;
@@ -51,6 +63,8 @@ export function validateBillingRules(input: unknown): { ok: true; value: Billing
   }
   if (typeof b['requireSlotApproval'] !== 'boolean') return { ok: false, error: 'Choose whether slot picks need approval.' };
   out.requireSlotApproval = b['requireSlotApproval'];
+  if (typeof b['requirePayment'] !== 'boolean') return { ok: false, error: 'Choose whether training needs payment first.' };
+  out.requirePayment = b['requirePayment'];
   const days = b['campDays'];
   if (!Array.isArray(days) || days.length === 0 || days.some((d) => !Number.isInteger(d) || d < 0 || d > 6)) return { ok: false, error: 'Choose at least one camp training day.' };
   out.campDays = [...new Set(days as number[])].sort();

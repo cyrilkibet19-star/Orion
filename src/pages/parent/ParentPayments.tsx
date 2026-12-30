@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FileText } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
+import { dateLabel } from '../../shared/billing';
 import { chip } from '../../components/ui';
 import { buildPaymentInstructions, channelLabel, type PaymentChannelView } from '../../shared/paymentChannel';
 
@@ -43,6 +44,7 @@ interface PaymentOverview {
   payments: PaymentSub[];
   balanceKes: number;
   creditKes: number;
+  dues?: { depositKes: number; dueDate: string | null } | null;
   discount?: { percent: number; until: string } | null;
 }
 
@@ -191,6 +193,8 @@ export default function ParentPayments() {
           <div className="font-mono-num text-2xl font-bold text-cyan-300">
             KES {(data?.balanceKes ?? 0).toLocaleString()}
           </div>
+          {(data?.dues?.depositKes ?? 0) > 0 && <div className="mt-1 text-xs text-white">Deposit to start training: KES {Math.min(data!.dues!.depositKes, data!.balanceKes).toLocaleString()}</div>}
+          {data?.dues?.dueDate && <div className="mt-1 text-xs text-slate-300">Pay in full by {dateLabel(data.dues.dueDate)}</div>}
           {(data?.creditKes ?? 0) > 0 && <div className="mt-1 text-xs text-emerald-300">Credit KES {data!.creditKes.toLocaleString()}, used on your next charge</div>}
           {data?.discount && <div className="mt-1 text-xs text-emerald-300">{data.discount.percent}% discount until {data.discount.until}</div>}
         </div>

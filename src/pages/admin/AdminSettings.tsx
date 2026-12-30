@@ -168,7 +168,8 @@ function useRules(cfg: Config, keys: NumKey[]) {
 }
 
 function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
-  const { v, set, body } = useRules(cfg, ['upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes']);
+  const { v, set, body } = useRules(cfg, ['upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes', 'depositPercent', 'balanceDueDays', 'rolloverMinPercent']);
+  const [payFirst, setPayFirst] = useState(cfg.billing.requirePayment);
   const [approve, setApprove] = useState(cfg.billing.requireSlotApproval);
   const off = !cfg.can.pricing;
   const f = (k: NumKey, label: string, help?: string) => <Num label={label} help={help} value={v[k]!} disabled={off} onChange={(x) => set(k, x)} />;
@@ -178,13 +179,17 @@ function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
       <div className="grid gap-5 sm:grid-cols-2">
         {f('upgradeHalfFromDay', 'Upgrades cost half from day', 'From this day of the month, only half of that month\'s extra fee is added.')}
         {f('maxMonths', 'Most months a client can pay for at once')}
+        {f('depositPercent', 'Deposit to start training (%)', 'Of the total, when a family subscribes.')}
+        {f('balanceDueDays', 'Days to pay the rest')}
+        {f('rolloverMinPercent', 'Rollover needs at least (%)', 'Absences reported a day before, out of the month\'s sessions.')}
         {f('renewalNoticeDays', 'Ask to renew this many days before the end')}
         {f('recommendBelowPercent', 'Recommend sessions filled below (%)')}
         {f('specialRateKes', 'Special session price (KES)', 'Per swimmer, per session.')}
         {f('privateRateKes', 'Private coaching price (KES)', 'Per swimmer, per session. 0 = not set, so coaches cannot schedule it.')}
       </div>
       <label className="flex min-h-11 items-start gap-3 text-sm text-slate-700"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#0284C7]" checked={approve} disabled={off} onChange={(e) => setApprove(e.target.checked)} /><span><span className="block font-semibold text-[#0B1F3A]">Staff confirm the days families pick</span>The place is held straight away. Staff confirm it, or move the swimmer, on Slot Picks.</span></label>
-      <button type="button" disabled={off} className={`${btn} min-h-11`} onClick={() => send('PUT', '/api/admin/config/billing-rules', { ...body(), requireSlotApproval: approve }, 'Billing rules saved. Existing charges are unchanged.')}>Save billing rules</button>
+      <label className="flex min-h-11 items-start gap-3 text-sm text-slate-700"><input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#0284C7]" checked={payFirst} disabled={off} onChange={(e) => setPayFirst(e.target.checked)} /><span><span className="block font-semibold text-[#0B1F3A]">Only paid sessions can be attended</span>The register refuses a swimmer whose session is not paid for.</span></label>
+      <button type="button" disabled={off} className={`${btn} min-h-11`} onClick={() => send('PUT', '/api/admin/config/billing-rules', { ...body(), requireSlotApproval: approve, requirePayment: payFirst }, 'Billing rules saved. Existing charges are unchanged.')}>Save billing rules</button>
     </div>
   );
 }

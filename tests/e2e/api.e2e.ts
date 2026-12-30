@@ -88,6 +88,9 @@ async function main() {
   const p1 = await mkParent('parent1', ['Amina', 'Brian']);
   const p2 = await mkParent('parent2', ['Cleo', 'Dan', 'Eli', 'Faith']);
 
+  // The older scenarios mark attendance for swimmers without plans. Paid-only attendance has its own tests below.
+  await call(owner1, 'PUT', '/api/admin/config/billing-rules', { requirePayment: false });
+
   // ------------------------------------------------------------------ surfaces
   await t('client host: staff APIs and pages do not exist', async () => {
     assert.equal((await call(owner1, 'GET', '/api/admin/payment-channels', undefined, CLIENT_HOST)).status, 404);
@@ -817,12 +820,12 @@ async function main() {
     // second child goes through a real booking, moved once, assessed by the coach, then placed
     const book = (at: string) => call(owner1, 'POST', '/api/admin/assessments/schedule', { swimmerId: kids[1].id, coachName: 'Coach Victor', scheduledFor: at });
     assert.equal((await book('soon')).status, 400);
-    assert.equal((await book('2027-01-05T10:00')).status, 200);
-    const b2 = await book('2027-01-06T10:00');
+    assert.equal((await book(`${addDays(today, 5)}T10:00`)).status, 200);
+    const b2 = await book(`${addDays(today, 6)}T10:00`);
     assert.equal(b2.json.assessment.branchId, rongai, 'booked at the family branch');
     o = await overview();
     const mine = o.swimmerAssessments.filter((a: any) => a.swimmerId === kids[1].id);
-    assert.ok(mine.length === 1 && mine[0].scheduledFor === '2027-01-06 10:00', 'rebooking moves the booking');
+    assert.ok(mine.length === 1 && mine[0].scheduledFor === `${addDays(today, 6)} 10:00`, 'rebooking moves the booking');
     const done = await call(coachR, 'POST', '/api/coach/assessments', { assessmentId: b2.json.assessment.id, waterConfidence: 4, buoyancy: 4, breathing: 4, bodyPosition: 4, propulsion: 4, strokeAbility: 4, endurance: 4, safety: 4, observations: 'Good', recommendedGroupId: rGroup.id });
     assert.equal(done.status, 200, done.text);
     const viaOld = await call(owner1, 'POST', `/api/admin/assessments/${b2.json.assessment.id}/approve-placement`, { groupId: rGroup.id });
@@ -1331,6 +1334,89 @@ async function main() {
     assert.equal((await call(owner1, 'GET', '/api/admin/policies')).json.figuresChanged, true);
     assert.ok(JSON.stringify((await read()).sections).includes('KES 900'), 'published prices change only when someone publishes');
     await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 900 });
+  });
+
+
+  // ------------------------------------------------------------------ deposits, paid sessions, absences, rollovers
+  await call(owner1, 'PUT', '/api/admin/config/billing-rules', { requirePayment: true });
+  const pay = async (who: Who, amountKes: number, ref: string) => {
+    const s = await call(who, 'POST', '/api/parent/payments/submit', { mpesaRef: ref, amountKes }, CLIENT_HOST);
+    assert.equal(s.status, 200, s.text);
+    assert.equal((await call(owner1, 'POST', '/api/admin/finance/verify', { action: 'verify', submissionId: s.json.submission.id })).status, 200);
+  };
+  const markDay = (who: Who, id: number, status = 'present', extra = {}) => call(who, 'POST', '/api/staff/attendance/mark', { slotId: day[dayOfWeekOf(today)], date: today, entries: [{ swimmerId: id, status, ...extra }] });
+  await t('a deposit starts training for every child; without it the register refuses them', async () => {
+    const f = await mkParent('depfam', ['Asha', 'Bora']);
+    await db.query('update crm_accounts set preferred_programme_id=$2 where id=$1', [f.acc, progs]);
+    const [asha, bora] = f.ids as [number, number];
+    assert.equal((await markDay(coachK, asha, 'present', { isDropIn: true })).status, 402, 'no subscription');
+    for (const id of f.ids) assert.equal((await planPost(f.who, 'confirm', { swimmerId: id, slotIds: [day[dayOfWeekOf(today)]], months: 3, startDate: today })).status, 200);
+    const o = (await balance(f.who)) as any;
+    assert.equal(o.invoices[0].dueDate, addDays(today, 14));
+    // A session later today can still be sold; move the first covered month to this one whatever the clock says.
+    await db.query('update billing_subscriptions set start_date=$2 where swimmer_id = any($1)', [f.ids, today]);
+    await db.query("update billing_invoices set plan_json = jsonb_set(plan_json, '{months,0,month}', to_jsonb($2::text)) where account_id=$1", [f.acc, today.slice(0, 7)]);
+    const no = await markDay(coachK, asha);
+    assert.equal(no.status, 402, no.text);
+    assert.match(no.json.error, /Asha/);
+    assert.equal((await markDay(adminK, asha)).status, 402, 'the rule is the same on every screen');
+    assert.equal((await markDay(coachK, asha, 'absent')).status, 200, 'absences can always be recorded');
+    const reg = (await call(coachK, 'GET', `/api/staff/attendance/register?slotId=${day[dayOfWeekOf(today)]}&date=${today}`)).json;
+    assert.ok(reg.entries.find((e: any) => e.swimmerId === bora).unpaid);
+    const d = o.dues.depositKes as number;
+    assert.equal(d, o.invoices.reduce((n: number, i: any) => n + Math.ceil(i.amountKes / 2), 0));
+    await pay(f.who, d, 'DEPOSIT001');
+    const b = (await balance(f.who)) as any;
+    assert.ok(b.invoices.every((i: any) => i.paidKes === Math.ceil(i.amountKes / 2)), 'split between the children');
+    assert.equal(b.dues.depositKes, 0);
+    assert.equal((await markDay(coachK, asha, 'present')).status, 200);
+    assert.equal((await markDay(coachK, bora, 'late')).status, 200);
+    let v = (await planGet(f.who)).swimmers[0];
+    assert.equal(v.paidUpTo.all, false, 'three months, half paid');
+    await pay(f.who, b.balanceKes, 'DEPOSIT002');
+    v = (await planGet(f.who)).swimmers[0];
+    assert.equal(v.paidUpTo.all, true);
+  });
+  await t('absences: a day ahead, own swimmers only; 40% roll over, once, into free sessions of the next month', async () => {
+    const f = await mkParent('rollfam', ['Rolla']);
+    await db.query('update crm_accounts set preferred_programme_id=$2 where id=$1', [f.acc, progs]);
+    const id = f.ids[0]!;
+    assert.equal((await planPost(f.who, 'confirm', { swimmerId: id, slotIds: [day[1], day[3]], months: 2, startDate: today })).status, 200);
+    const get = async () => (await call(f.who, 'GET', '/api/parent/absences', undefined, CLIENT_HOST)).json.swimmers[0];
+    const say = (who: Who, body: object) => call(who, 'POST', '/api/parent/absences', { swimmerId: id, ...body }, CLIENT_HOST);
+    const next = (await get()).upcoming[0];
+    assert.equal((await say(p1.who, next)).status, 404);
+    assert.equal((await say(f.who, { slotId: next.slotId, date: today })).status, 409, 'same day is too late');
+    assert.equal((await say(f.who, { slotId: day[5], date: next.date })).status, 400);
+    assert.equal((await say(f.who, next)).status, 201);
+    assert.equal((await say(f.who, next)).status, 409);
+    const a = (await get()).upcoming[0].absenceId;
+    assert.equal((await call(p1.who, 'DELETE', `/api/parent/absences/${a}`, undefined, CLIENT_HOST)).status, 404);
+    assert.equal((await call(f.who, 'DELETE', `/api/parent/absences/${a}`, undefined, CLIENT_HOST)).status, 200);
+    // Last month: 8 sessions, 3 then 4 absences reported in time.
+    const last = addMonths(today.slice(0, 7), -1);
+    const miss = (n: number) => db.query('insert into ops_absences(swimmer_id,slot_id,branch_id,session_date,month_sessions,created_by_email) values ($1,$2,$3,$4,8,$5)', [id, day[1], karen, `${last}-0${n}`, 'x']);
+    for (const n of [1, 2, 3]) await miss(n);
+    assert.equal((await get()).rollover.earned, 0, 'under 40%');
+    await miss(4);
+    assert.equal((await get()).rollover.earned, 4);
+    await db.query("insert into ops_attendance_log(slot_id,branch_id,session_date,swimmer_id,status,marked_by_uid,marked_by_email,marked_by_role) values ($1,$2,$3,$4,'present','x','x','coach')", [day[1], karen, `${last}-04`, id]);
+    assert.equal((await get()).rollover.earned, 0, 'they came after all');
+    await db.query("delete from ops_attendance_log where swimmer_id=$1", [id]);
+    const book = (x: any) => call(f.who, 'POST', '/api/parent/rollovers', { swimmerId: id, slotId: x.slotId, date: x.date }, CLIENT_HOST);
+    const r = (await get()).rollover;
+    if (Number(today.slice(8)) < 20) assert.ok(r.options.length > 0, 'sessions to choose from');
+    if (r.options.length > 0) {
+      const both = await Promise.all([book(r.options[0]), book(r.options[0])]);
+      assert.deepEqual(both.map((x) => x.status).sort(), [201, 409], 'the same session once');
+      const g = (await get()).rollover;
+      assert.equal(g.left, 3);
+      assert.equal((await call(f.who, 'DELETE', `/api/parent/rollovers/${g.booked[0].id}`, undefined, CLIENT_HOST)).status, 200);
+      assert.equal((await get()).rollover.left, 4);
+    }
+    assert.equal((await book({ slotId: day[2], date: addDays(today, 40) })).status, 409, 'only this month');
+    await db.query("insert into ops_rollover_bookings(swimmer_id,slot_id,session_date,from_month,created_by_email) values ($1,$2,$3,$4,'x')", [id, day[dayOfWeekOf(today)], today, last]);
+    assert.equal((await markDay(coachK, id)).status, 200, 'a rolled-over session is already paid for');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

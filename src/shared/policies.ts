@@ -13,6 +13,7 @@ export function policyFigures(r: BillingRules, tiers: Array<{ sessionsPerWeek: n
   const n = (x: number) => `KES ${x.toLocaleString('en-US')}`;
   return {
     session: n(r.sessionRateKes), upgradeDay: String(r.upgradeHalfFromDay), maxMonths: String(r.maxMonths), renewalDays: String(r.renewalNoticeDays),
+    deposit: `${r.depositPercent}%`, rest: `${100 - r.depositPercent}%`, balanceDays: String(r.balanceDueDays), rollover: `${r.rolloverMinPercent}%`, rolloverOf8: String(Math.ceil((8 * r.rolloverMinPercent) / 100)),
     campWeek: n(r.campWeeklyKes), campWalkIn: n(r.campWalkInKes),
     tiers: tiers.map((t) => `${t.sessionsPerWeek} session${t.sessionsPerWeek === 1 ? '' : 's'} a week: ${n(t.monthlyFeeKes)} a month`).join('; '),
   };
@@ -41,27 +42,30 @@ These are the rules for training with Orion Aquatics. They protect swimmers, kee
 - Attendance is taken at every session for everyone in the water.
 ~ Arrive 10 minutes before the session, ready to swim. A swimmer who is more than 15 minutes late may be kept out of the water if they have missed the warm-up.
 ~ Collect children within 15 minutes of the end of the session.
-~ Tell Orion before the session if your swimmer will be absent.
+- If your swimmer cannot come, tell us in the app at least one day before the session.
 - Orion may change a time, coach, lane or venue when needed. We will tell you through the app.`),
   S('fees', 'Fees and payment', `
 - Monthly training fees: {{tiers}}.
 - When training does not cover every week of a month, the sessions are counted and charged at {{session}} each, up to the monthly fee.
-- You can pay for 1 to {{maxMonths}} months at a time. We ask you to renew {{renewalDays}} days before your plan ends.
+- You can subscribe for 1 to {{maxMonths}} months at a time.
+- A deposit of {{deposit}} of the total is required when you subscribe. The remaining {{rest}} must be paid within {{balanceDays}} days of subscribing. We encourage you to pay in full at the start.
+- Only the months and sessions you have settled are active. If you subscribe for more than one month, payments settle the earliest sessions first, and later sessions become active when they are paid for.
+- Pay only with a payment method displayed in your Orion app account. Orion will never ask you to pay to a coach's personal number.
+- Send us your payment confirmation in the app. A payment counts once Orion has verified it.
+- We ask you to renew {{renewalDays}} days before your subscription ends.
 - Adding training days moves you to the higher package. Before day {{upgradeDay}} of the month you pay the full difference. From day {{upgradeDay}} you pay half of the difference for that month.
 - Camps cost {{campWeek}} a week, or {{campWalkIn}} for each walk-in session, unless the camp notice says otherwise. Galas, trips, clinics, special sessions and private coaching are charged separately, and you see the price before you agree.
-- Pay only through the payment methods shown in the app. Orion will never ask you to pay to a coach's personal number.
-- Send us your payment confirmation in the app. A payment counts once Orion has verified it.
-~ Training fees are due within 7 days of the charge. If a balance is more than 14 days late, we may pause training until it is paid. Talk to us early if you are having difficulty.
-~ Check your balance and tell us about any mistake within 30 days.`),
-  S('refunds', 'Missed sessions, cancellations and refunds', `
-~ Sessions your swimmer misses are not refunded.
-~ If you tell us at least 12 hours before, we will offer one make-up session a month when another session has space. It must be used in the same paid period.
-~ If illness or injury keeps a swimmer out for two weeks or more, send a doctor's note. We will move the unused sessions to a later date.
+~ Check your balance and tell us about any mistake within 30 days. Anything paid by mistake or above the balance stays on your account as credit.`),
+  S('refunds', 'Absences, rollovers and no refunds', `
+- Orion does not give refunds. This covers training fees, camps, galas, trips, special sessions and private coaching.
+- If your swimmer cannot come, tell us in the app at least one day before the session. This is a communicated absence.
+- A session missed without notice, or with notice on the same day, is lost and does not roll over.
+- Communicated absences roll over to the next month only when they make up {{rollover}} or more of the swimmer's sessions for that month. For example, with 8 sessions in a month, at least {{rolloverOf8}} must be communicated absences.
+~ Only sessions that are fully paid for can roll over.
+~ Use rolled-over sessions in the next month, in your squad's sessions that have space. Book them in the app. Sessions not used in that month are lost, and they do not roll over again.
+~ A rolled-over session cannot be exchanged for money or passed to another swimmer.
 - If Orion cancels a session, we offer a replacement session or credit on your account.
-~ If lightning, bad weather or a pool fault stops a session after half of it has been done, it counts as a full session. If it is stopped earlier, it is replaced.
-~ To stop training, tell us at least 14 days before your plan ends. Full months you have paid for and not started are refunded, or kept as credit if you prefer. A month that has started is not refunded.
-~ Camp, gala and trip fees are refunded in full if you cancel at least 7 days before the start, less any costs already paid for you, such as entry fees or transport. Later cancellations are not refunded except on medical grounds.
-~ Approved refunds are paid within 14 days to the number or account that made the payment.`),
+~ If lightning, bad weather or a pool fault stops a session after half of it has been done, it counts as a full session. If it is stopped earlier, it is replaced.`),
   S('pool', 'Pool charges', `
 - Pool charges are separate from Orion training fees. They are set by the pool and paid to the pool.
 - Pay each day your swimmer trains, or pay upfront for a number of days from your subscription period.
@@ -108,7 +112,7 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 ~ No smoking, vaping, alcohol or drugs at training or events.
 ~ Orion supports clean sport. Doping is never allowed. Check medicines and supplements before competing.
 ~ Breaking the rules normally leads to a warning, then a meeting with the family, then suspension or removal. Serious cases, or any risk to safety, can mean immediate suspension. Families are heard before a final decision.
-~ When a swimmer is removed for serious misconduct, the current month is not refunded.`),
+- Fees are not refunded when a swimmer is suspended or removed.`),
   S('events', 'Galas, camps and trips', `
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
 - Register and pay by the date given. A place is confirmed when Orion confirms it.

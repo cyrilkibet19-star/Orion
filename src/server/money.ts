@@ -3,6 +3,8 @@ import { and, asc, eq, gt, inArray, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import { billingInvoices, billingPaymentSubmissions, commerceOrders, eventsRegistrations } from '../db/schema.ts';
 import { addDays, todayInNairobi } from '../shared/slots.ts';
+import { depositOf, type PlanCharge } from '../shared/standing.ts';
+import { loadBillingRules } from './rules.ts';
 
 export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export class HttpError extends Error {
@@ -34,11 +36,23 @@ async function setInvoice(tx: Tx, inv: Invoice, paidKes: number, waivedKes: numb
 export async function allocate(tx: Tx, accountId: number, amountKes: number, as: 'paid' | 'waived', first?: number | null, only = false): Promise<{ allocations: Allocation[]; leftKes: number }> {
   const open = await tx.select().from(billingInvoices)
     .where(and(eq(billingInvoices.accountId, accountId), inArray(billingInvoices.status, OPEN_INVOICE))).orderBy(asc(billingInvoices.id)).for('update');
-  const order = [...open.filter((i) => i.id === first), ...(only ? [] : open.filter((i) => i.id !== first))];
   let left = amountKes;
   const allocations: Allocation[] = [];
+  // Deposits come first, so one payment starts training for every child and not only the eldest charge.
+  const deposits = new Map<number, number>();
+  if (!only && !first) {
+    const { depositPercent } = await loadBillingRules(tx);
+    let spare = amountKes;
+    for (const i of open) if (i.planJson) {
+      const need = Math.min(spare, Math.max(0, depositOf(i.amountKes, depositPercent) - i.paidKes - i.waivedKes));
+      deposits.set(i.id, need);
+      spare -= need;
+    }
+    for (const i of open) { const more = Math.min(spare, owedOn(i) - (deposits.get(i.id) ?? 0)); deposits.set(i.id, (deposits.get(i.id) ?? 0) + more); spare -= more; }
+  }
+  const order = [...open.filter((i) => i.id === first), ...(only ? [] : open.filter((i) => i.id !== first))];
   for (const inv of order) {
-    const take = Math.min(left, owedOn(inv));
+    const take = Math.min(left, deposits.get(inv.id) ?? owedOn(inv));
     if (take <= 0) continue;
     await setInvoice(tx, inv, inv.paidKes + (as === 'paid' ? take : 0), inv.waivedKes + (as === 'waived' ? take : 0));
     allocations.push({ invoiceId: inv.id, amountKes: take });
@@ -58,11 +72,11 @@ export async function applyCredit(tx: Tx, accountId: number) {
   }
 }
 
-export async function raiseInvoice(tx: Tx, v: { accountId: number; branchId: number; category: string; description: string; amountKes: number; dueDate?: string; billingMonth?: string; prefix?: string; invoiceNumber?: string }): Promise<Invoice> {
+export async function raiseInvoice(tx: Tx, v: { accountId: number; branchId: number; category: string; description: string; amountKes: number; dueDate?: string; billingMonth?: string; prefix?: string; invoiceNumber?: string; plan?: PlanCharge }): Promise<Invoice> {
   const today = todayInNairobi();
   const row = (await tx.insert(billingInvoices).values({
     accountId: v.accountId, branchId: v.branchId, invoiceNumber: v.invoiceNumber ?? newNumber(v.prefix ?? 'INV'), billingMonth: v.billingMonth ?? today.slice(0, 7),
-    category: v.category, description: v.description, amountKes: v.amountKes, status: v.amountKes === 0 ? 'paid' : 'issued', dueDate: v.dueDate ?? addDays(today, 7),
+    category: v.category, description: v.description, amountKes: v.amountKes, status: v.amountKes === 0 ? 'paid' : 'issued', dueDate: v.dueDate ?? addDays(today, 7), planJson: v.plan ?? null,
   }).returning())[0]!;
   await applyCredit(tx, v.accountId);
   return (await tx.select().from(billingInvoices).where(eq(billingInvoices.id, row.id)))[0]!;

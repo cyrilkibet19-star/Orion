@@ -1,5 +1,6 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
+import { Absences } from '../../components/Absences';
 import { PlanManager } from '../../components/TrainingDays';
 
 export default function ParentTraining() {
@@ -10,6 +11,7 @@ export default function ParentTraining() {
         <p className="mt-1 text-sm text-slate-600">Pick, change or renew each swimmer's days. Charges go to your <Link to="/parent/payments" className="font-semibold text-[#0284C7]">balance</Link>.</p>
       </div>
       <PlanManager base="/api/parent" />
+      <Absences base="/api/parent" />
     </div>
   );
 }

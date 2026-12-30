@@ -47,6 +47,11 @@
 | POST | `/api/parent/policies/read` | Parent (own account) |  | Both |
 | POST | `/api/parent/shop/checkout` | Parent (own account) |  | Both |
 | PUT | `/api/parent/swimmers/:id/kit` | Parent (own account) |  | Both |
+| GET | `/api/parent/absences` | Parent (own account) |  | Both |
+| POST | `/api/parent/absences` | Parent (own account) |  | Both |
+| DELETE | `/api/parent/absences/:absenceId` | Parent (own account) |  | Both |
+| POST | `/api/parent/rollovers` | Parent (own account) |  | Both |
+| DELETE | `/api/parent/rollovers/:rolloverId` | Parent (own account) |  | Both |
 
 ## Calendar (all signed-in users)
 

@@ -1,4 +1,5 @@
 import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
+import { activeSessions, dateIsActive, monthCover, rolloverCount } from '../src/shared/standing';
 import { poolDays, poolLedger } from '../src/shared/poolFees';
 import { POLICY_DRAFT, cleanDraft, fillFigures, policyFigures, validatePolicy } from '../src/shared/policies';
 import { DEFAULT_BILLING_RULES, quoteCamp, quoteChange, quoteNewPlan, slotLevel, type QuoteContext, type QuoteResult } from '../src/shared/billing';
@@ -431,5 +432,28 @@ check('policy document: complete, no review marks, and ready to publish', () => 
   assert.ok(!/\{\{|^~/m.test(text) && text.includes('KES 900') && text.includes('5 sessions a week: KES 18,000'));
   assert.ok(POLICY_DRAFT.some((x) => /^~ /m.test(x.body)));
   assert.ok(validatePolicy(cleanDraft()).ok && !validatePolicy([]).ok && !validatePolicy([{ title: '', body: 'x' }]).ok);
+});
+
+check('paid sessions: nothing before the deposit, earliest months first, all active once settled', () => {
+  const c = (settledKes: number, dueDate = '2027-01-15') => monthCover([{ amountKes: 21600, settledKes, dueDate, charge: { swimmerId: 1, months: [{ month: '2027-03', amountKes: 7200 }, { month: '2027-01', amountKes: 7200 }, { month: '2027-02', amountKes: 7200 }] } }], 1, 50, '2027-01-10');
+  assert.deepEqual(['2027-01', '2027-02', '2027-03'].map((m) => activeSessions(8, c(10799).get(m))), [0, 0, 0], 'under 50%');
+  assert.deepEqual(['2027-01', '2027-02', '2027-03'].map((m) => activeSessions(8, c(10800).get(m))), [8, 4, 0], 'half of three months');
+  assert.deepEqual(['2027-01', '2027-02', '2027-03'].map((m) => activeSessions(8, c(21600).get(m))), [8, 8, 8]);
+  assert.equal(activeSessions(5, c(10800).get('2027-02')), 3, 'a half-paid session counts while the rest is not late');
+  assert.equal(activeSessions(5, c(10800, '2027-01-09').get('2027-02')), 2, 'and stops once it is');
+  assert.equal(c(21600).get('2027-04'), undefined);
+  assert.equal(monthCover([{ amountKes: 1, settledKes: 1, dueDate: '', charge: { swimmerId: 2, months: [] } }], 1, 50, '').size, 0, "another child's money");
+  const days = ['2027-02-01', '2027-02-03', '2027-02-08', '2027-02-10'];
+  const half = { chargedKes: 100, settledKes: 50, overdue: false };
+  assert.deepEqual(days.map((d) => dateIsActive(d, days, half)), [true, true, false, false]);
+  assert.ok(dateIsActive('2027-02-10', days, undefined), 'nothing charged for the month');
+});
+check('rollover: 40% or more of the month, or none at all', () => {
+  assert.deepEqual([rolloverCount(3, 8, 40), rolloverCount(4, 8, 40), rolloverCount(2, 5, 40), rolloverCount(0, 0, 40)], [0, 4, 2, 0]);
+});
+check('policies carry the payment and absence rules, never an exception to them', () => {
+  const text = cleanDraft().map((x) => fillFigures(x.body, policyFigures(DEFAULT_BILLING_RULES, TIERS))).join('\n');
+  for (const must of ['deposit of 50%', 'within 14 days', 'does not give refunds', '40% or more', 'at least 4 must be', 'at least one day before']) assert.ok(text.includes(must), must);
+  assert.ok(!/override|admin may|admins? can|without pay|exception/i.test(text));
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

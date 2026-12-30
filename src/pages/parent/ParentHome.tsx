@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BookOpen, Calendar, CalendarDays, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
+import { ArrowRight, BookOpen, Calendar, CalendarDays, CalendarX, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
@@ -74,7 +74,10 @@ export default function ParentHome() {
     if (leftToPick.length > 0) todo.push({ to: '/parent/training', icon: Waves, title: `Pick another day for ${names(leftToPick)}`, text: 'Already paid for in the plan.' });
     if (renew.length > 0) todo.push({ to: '/parent/training', icon: RefreshCw, title: `Renew training for ${names(renew)}`, text: renew[0]!.expiredOn ? `The plan ended on ${dateLabel(renew[0]!.expiredOn)}.` : `The plan ends on ${dateLabel(renew[0]!.plan!.endDate)}.` });
     if (data.policy?.unread) todo.push({ to: '/parent/policies', icon: BookOpen, title: data.policy.version > 1 ? 'Club policies were updated' : 'Read the club policies', text: data.policy.changeNote || 'A few minutes. Then tap to confirm.' });
-    if (data.balanceKes > 0) todo.push({ to: '/parent/payments', icon: CreditCard, title: `Pay KES ${data.balanceKes.toLocaleString()}`, text: 'Pay by M-Pesa, then send us the confirmation.' });
+    const dues = plan?.dues;
+    if (data.balanceKes > 0) todo.push(dues && dues.depositKes > 0
+      ? { to: '/parent/payments', icon: CreditCard, title: `Pay the KES ${Math.min(dues.depositKes, data.balanceKes).toLocaleString()} deposit to start training`, text: `Or pay the full KES ${data.balanceKes.toLocaleString()} now. The rest is due by ${dateLabel(dues.dueDate!)}.` }
+      : { to: '/parent/payments', icon: CreditCard, title: `Pay KES ${data.balanceKes.toLocaleString()}`, text: dues?.dueDate ? `${dues.dueDate < plan!.today ? 'This was due' : 'Due'} by ${dateLabel(dues.dueDate)}. Only paid sessions are active.` : 'Pay, then send us the confirmation.' });
   }
   const suggestions = plan && !closed
     ? plan.slots.filter((s) => s.level === 'recommended' && plan.swimmers.some((w) => w.programmeId === s.programmeId) && !plan.swimmers.some((w) => w.picks.some((p) => p.slotId === s.id))).slice(0, 4)
@@ -123,7 +126,7 @@ export default function ParentHome() {
       {acc && (
         <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {([
-            ['/parent/training', Waves, 'Change training days'], ['/parent/payments', CreditCard, 'Pay or see receipts'], ['/parent/calendar', CalendarDays, 'Calendar'], ['/parent/events', Calendar, 'Galas and camps'],
+            ['/parent/training#absences', CalendarX, "Can't come?"], ['/parent/training', Waves, 'Change training days'], ['/parent/payments', CreditCard, 'Pay or see receipts'], ['/parent/calendar', CalendarDays, 'Calendar'], ['/parent/events', Calendar, 'Galas and camps'],
             ['/parent/shop', ShoppingBag, 'Shop'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'], ['/parent/policies', BookOpen, 'Club policies'],
           ] as const).map(([to, Icon, text]) => (
             <Link key={to} to={to} className="flex min-h-16 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold leading-tight text-[#0B1F3A]"><Icon className="h-5 w-5 shrink-0 text-[#0284C7]" />{text}</Link>

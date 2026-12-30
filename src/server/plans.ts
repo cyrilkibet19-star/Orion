@@ -1,18 +1,21 @@
 import { and, asc, desc, eq, gte, inArray, isNotNull, isNull, lt, lte, sql } from 'drizzle-orm';
 import { db } from '../db/index.ts';
 import {
-  academyPackages, academyProgrammes, billingPriceOverrides, billingSubscriptions, commsBroadcasts, crmAccounts, crmSwimmers,
-  opsAuditLogs, opsCalendarEvents, opsSlotBookings, opsSlots, orgSettings, trainingGroups, type PlanWish,
+  academyPackages, academyProgrammes, billingInvoices, billingPriceOverrides, billingSubscriptions, commsBroadcasts, crmAccounts, crmSwimmers,
+  opsAuditLogs, opsCalendarEvents, opsSlotBookings, opsSlots, trainingGroups, type PlanWish,
 } from '../db/schema.ts';
 import {
-  DEFAULT_BILLING_RULES, dateLabel, quoteChange, quoteNewPlan, slotLevel, validateBillingRules,
-  type BillingRules, type Quote, type QuoteContext, type Tier,
+  dateLabel, quoteChange, quoteNewPlan, slotLevel,
+  type Quote, type QuoteContext, type Tier,
 } from '../shared/billing.ts';
 import { WEEKS_PER_MONTH } from '../shared/fees.ts';
 import { poolDays } from '../shared/poolFees.ts';
 import { overrideAppliesTo } from '../shared/onboarding.ts';
 import { BOOKABLE_ACCOUNT_STATUSES, DAY_NAMES, addDays, bookingOutcome, isValidDate, swimmerClash, todayInNairobi } from '../shared/slots.ts';
 import { HttpError, raiseInvoice, type Tx } from './money.ts';
+import { loadBillingRules } from './rules.ts';
+import { loadStanding, planDues } from './training.ts';
+export { loadBillingRules };
 
 type Account = typeof crmAccounts.$inferSelect;
 type Swimmer = typeof crmSwimmers.$inferSelect;
@@ -22,11 +25,6 @@ export type Actor = { uid: string; email: string; staff: boolean };
 type Q = Tx | typeof db;
 
 export const nowInNairobi = () => new Date(Date.now() + 3 * 3_600_000).toISOString().slice(11, 16);
-export async function loadBillingRules(q: Q = db): Promise<BillingRules> {
-  const row = (await q.select().from(orgSettings).where(eq(orgSettings.key, 'billing')))[0];
-  const v = validateBillingRules(row?.value ?? {});
-  return v.ok ? v.value : DEFAULT_BILLING_RULES;
-}
 
 export const describeSlot = (s: Pick<Slot, 'dayOfWeek' | 'startTime' | 'endTime'>) => `${DAY_NAMES[s.dayOfWeek]} ${s.startTime} to ${s.endTime}`;
 
@@ -83,7 +81,7 @@ export async function planOptions(branchId: number) {
   const programmes = await db.select().from(academyProgrammes).where(eq(academyProgrammes.branchId, branchId)).orderBy(asc(academyProgrammes.id));
   return {
     today: todayInNairobi(),
-    rules: { sessionRateKes: rules.sessionRateKes, upgradeHalfFromDay: rules.upgradeHalfFromDay, maxMonths: rules.maxMonths, renewalNoticeDays: rules.renewalNoticeDays, requireSlotApproval: rules.requireSlotApproval },
+    rules: { sessionRateKes: rules.sessionRateKes, upgradeHalfFromDay: rules.upgradeHalfFromDay, maxMonths: rules.maxMonths, renewalNoticeDays: rules.renewalNoticeDays, requireSlotApproval: rules.requireSlotApproval, depositPercent: rules.depositPercent, balanceDueDays: rules.balanceDueDays },
     slots: await slotOptions(branchId, rules.recommendBelowPercent),
     tiers: Object.fromEntries(await Promise.all(programmes.map(async (p) => [p.id, await tiersFor(db, p.id)] as const))),
     programmes: programmes.map((p) => ({ id: p.id, name: p.name })),
@@ -108,6 +106,8 @@ export async function planView(account: Account) {
   const active = BOOKABLE_ACCOUNT_STATUSES.includes(account.onboardingStatus);
   const closures = await db.select().from(opsCalendarEvents).where(and(eq(opsCalendarEvents.kind, 'closure'), eq(opsCalendarEvents.status, 'active')));
   const isClosed = (d: string) => closures.some((c) => (c.branchId === null || c.branchId === account.branchId) && c.startDate <= d && d <= c.endDate);
+  const st = await loadStanding(db, ids);
+  const dues = planDues(await db.select().from(billingInvoices).where(eq(billingInvoices.accountId, account.id)), st.rules.depositPercent);
   const rows = [];
   for (const sw of swimmers) {
     const mine = periods.filter((p) => p.swimmerId === sw.id);
@@ -123,6 +123,7 @@ export async function planView(account: Account) {
       plan: plan && { sessionsPerWeek: plan.sessionsPerWeek, monthlyFeeKes: plan.monthlyFeeKes, startDate: plan.startDate, endDate: last!.endDate },
       // Pool days still to come, so the family knows how many they could pay the pool for upfront.
       poolDaysLeft: last ? poolDays(picks.filter((x) => x.b.status === 'booked').map(({ b, s }) => ({ ...s, startsOn: b.startsOn, endsOn: b.endsOn })), today, last.endDate, isClosed).length : 0,
+      paidUpTo: active && plan ? st.reach(sw.id) : null,
       expiredOn: expired ? past.find((p) => p.swimmerId === sw.id)!.endDate : null,
       canRenew: mine.length === 1 && plan!.endDate <= addDays(today, 31),
       renewalDue: expired || (mine.length === 1 && plan!.endDate <= addDays(today, opts.rules.renewalNoticeDays)),
@@ -130,7 +131,7 @@ export async function planView(account: Account) {
       daysLeftToPick: plan ? Math.max(0, plan.sessionsPerWeek - picks.filter((x) => x.b.status === 'booked' && !x.b.endsOn).length) : 0,
     });
   }
-  return { ...opts, active, swimmers: rows };
+  return { ...opts, active, dues, swimmers: rows };
 }
 
 export interface PlanInput { swimmerId: number; slotIds: number[]; months: number; startDate: string; renew: boolean; expectedTotalKes: number | null }
@@ -223,6 +224,13 @@ export async function heldCount(tx: Tx, slotId: number): Promise<number> {
   return (await tx.select({ n: sql<number>`count(*)::int` }).from(opsSlotBookings).where(and(eq(opsSlotBookings.slotId, slotId), eq(opsSlotBookings.status, 'booked'))))[0]!.n;
 }
 
+/** The charge split by month, discounts taken off. Payments settle these in order. */
+export function byMonth(quote: Quote) {
+  const m = new Map<string, number>();
+  for (const l of quote.lines) m.set(l.month, (m.get(l.month) ?? 0) + l.amountKes);
+  return [...m].map(([month, amountKes]) => ({ month, amountKes: Math.max(0, amountKes) })).sort((a, b) => a.month.localeCompare(b.month));
+}
+
 /** Saves the days, the plan and the charge together, or nothing at all. */
 export async function applyPlan(tx: Tx, account: Account, swimmerId: number, i: PlanInput, actor: Actor) {
   const swimmer = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, swimmerId)).for('update'))[0]!;
@@ -261,7 +269,8 @@ export async function applyPlan(tx: Tx, account: Account, swimmerId: number, i: 
   const detail = quote.lines.map((l) => `${l.label} = ${l.amountKes.toLocaleString()}`).join('; ');
   if (quote.totalKes > 0) {
     const what = quote.kind === 'upgrade' ? `upgrade to ${quote.sessionsPerWeek} sessions a week` : `${quote.sessionsPerWeek} session${quote.sessionsPerWeek === 1 ? '' : 's'} a week, ${dateLabel(quote.startDate)} to ${dateLabel(quote.endDate)}`;
-    invoice = await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'tuition', description: `${swimmer.firstName}: ${what}. ${detail}`, amountKes: quote.totalKes });
+    invoice = await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'tuition', description: `${swimmer.firstName}: ${what}. ${detail}`, amountKes: quote.totalKes,
+      dueDate: addDays(ctx.today, ctx.rules.balanceDueDays), plan: { swimmerId, months: byMonth(quote) } });
   }
   const action = { new: 'PLAN_STARTED', renewal: 'PLAN_RENEWED', upgrade: 'PLAN_UPGRADED', change: 'PLAN_DAYS_CHANGED' }[quote.kind];
   await tx.insert(opsAuditLogs).values({

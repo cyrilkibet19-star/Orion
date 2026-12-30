@@ -1,3 +1,4 @@
+import type { PlanCharge } from '../shared/standing.ts';
 import {
   boolean,
   integer,
@@ -278,6 +279,8 @@ export const billingInvoices = pgTable('billing_invoices', {
   waivedKes: integer('waived_kes').notNull().default(0),
   status: text('status').notNull().default('issued'), // draft | issued | partially_paid | paid | void
   dueDate: text('due_date').notNull(),
+  // What a subscription charge covers, month by month. null: not a subscription, or made before this was kept.
+  planJson: jsonb('plan_json').$type<PlanCharge>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -737,3 +740,29 @@ export const policyReads = pgTable('policy_reads', {
   version: integer('version').notNull(),
   readAt: timestamp('read_at').defaultNow().notNull(),
 }, (t) => [uniqueIndex('uq_policy_read').on(t.accountId, t.version)]);
+
+/** A family told Orion, a day or more ahead, that a swimmer cannot come. */
+export const opsAbsences = pgTable('ops_absences', {
+  id: serial('id').primaryKey(),
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id).notNull(),
+  slotId: integer('slot_id').references(() => opsSlots.id).notNull(),
+  branchId: integer('branch_id').references(() => coreBranches.id).notNull(),
+  sessionDate: text('session_date').notNull(),
+  /** Sessions the swimmer had that month, kept because their days can change later. */
+  monthSessions: integer('month_sessions').notNull(),
+  status: text('status').notNull().default('active'), // active | withdrawn
+  byStaff: boolean('by_staff').notNull().default(false),
+  createdByEmail: text('created_by_email').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+/** One extra session taken with a rolled-over one. */
+export const opsRolloverBookings = pgTable('ops_rollover_bookings', {
+  id: serial('id').primaryKey(),
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id).notNull(),
+  slotId: integer('slot_id').references(() => opsSlots.id).notNull(),
+  sessionDate: text('session_date').notNull(),
+  fromMonth: text('from_month').notNull(),
+  status: text('status').notNull().default('active'), // active | cancelled
+  createdByEmail: text('created_by_email').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});

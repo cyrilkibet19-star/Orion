@@ -33,6 +33,7 @@ import {
   eventsGalas,
   eventsRegistrations,
   opsAttendanceLog,
+  opsRolloverBookings,
   opsAuditLogs,
   opsCalendarEvents,
   opsSlotBookings,
@@ -60,6 +61,7 @@ import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
 import { CHANNEL_TYPES, validatePaymentChannel } from './src/shared/paymentChannel.ts';
 import { familyOrder, joiningTees, orderAccountKit, readKit, registerShopRoutes, saveKit } from './src/server/shop.ts';
+import { dayChanges, loadStanding, planDues, registerTrainingRoutes } from './src/server/training.ts';
 import { registerPoolFeeRoutes } from './src/server/poolFees.ts';
 import { policyStatus, registerPolicyRoutes } from './src/server/policies.ts';
 import {
@@ -502,6 +504,7 @@ async function startServer() {
           balanceKes: 0,
           creditKes: 0,
           policy: null,
+          dues: null,
         });
       }
 
@@ -591,6 +594,7 @@ async function startServer() {
         groups,
         balanceKes,
         creditKes,
+        dues: planDues(invoices, (await loadBillingRules()).depositPercent),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load parent portal data.', err);
@@ -1753,7 +1757,7 @@ async function startServer() {
           const made = await db.insert(billingInvoices).values({
             accountId: r.acc.id, branchId: r.acc.branchId, invoiceNumber: number(r.acc.accountCode, l.sw.id), billingMonth, category: 'tuition',
             description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week. ${l.label}${l.pct ? ` (${l.pct}% discount)` : ''}`,
-            amountKes, status: 'draft', dueDate: `${billingMonth}-10`,
+            amountKes, status: 'draft', dueDate: `${billingMonth}-10`, planJson: { swimmerId: l.sw.id, months: [{ month: billingMonth, amountKes }] },
           }).onConflictDoNothing().returning();
           createdCount += made.length;
         }
@@ -3289,7 +3293,12 @@ async function startServer() {
         venueClosed(slot.branchId, date),
       ]);
       const bookings = allBookings.filter((b) => bookingOn(b, date));
-      const ids = new Set<number>([...bookings.map((b) => b.swimmerId), ...log.map((l) => l.swimmerId)]);
+      const { away, extra } = await dayChanges(slotId, date);
+      const ids = new Set<number>([...bookings.map((b) => b.swimmerId), ...extra, ...log.map((l) => l.swimmerId)]);
+      const venue = swimmers.filter((x) => x.branchId === slot.branchId || ids.has(x.id)).map((x) => x.id);
+      const standing = slot.kind === 'regular' ? await loadStanding(db, venue) : null;
+      // Shown to staff before they mark anyone: this session is not paid for.
+      const unpaid = (id: number) => (standing && !extra.has(id) ? standing.problem(id, date) : null);
       const today = todayInNairobi();
       const canEditAny = can(ctx.active, 'attendance:edit');
       res.json({
@@ -3304,7 +3313,10 @@ async function startServer() {
           return {
             swimmerId,
             swimmerName: sw ? `${sw.firstName} ${sw.lastName}` : 'Unknown',
-            isDropIn: row?.isDropIn ?? !bookings.some((b) => b.swimmerId === swimmerId),
+            isDropIn: row?.isDropIn ?? !(bookings.some((b) => b.swimmerId === swimmerId) || extra.has(swimmerId)),
+            rollover: extra.has(swimmerId),
+            away: away.has(swimmerId),
+            unpaid: unpaid(swimmerId),
             status: row?.status ?? null,
             note: row?.note ?? '',
             revision: row?.revision ?? 0,
@@ -3314,7 +3326,7 @@ async function startServer() {
         }),
         // Everyone else at this venue, so nobody who turns up on another day is ever left out.
         others: swimmers.filter((x) => !ids.has(x.id) && x.branchId === slot.branchId && BOOKABLE_ACCOUNT_STATUSES.includes(x.status))
-          .map((x) => ({ swimmerId: x.id, swimmerName: `${x.firstName} ${x.lastName}` })),
+          .map((x) => ({ swimmerId: x.id, swimmerName: `${x.firstName} ${x.lastName}`, unpaid: unpaid(x.id) })),
       });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to load register.', err);
@@ -3348,6 +3360,18 @@ async function startServer() {
       const windowError = attendanceWindowError({ role: ctx.active.role, sessionDate: date, today, hasExisting: existingRows.length > 0 }, canEditAny);
       if (windowError) return sendSafeError(res, 403, windowError);
 
+      const { extra } = await dayChanges(slot.id, date);
+      // Only paid sessions can be attended. Checked here so no screen, old or new, can get round it.
+      const coming = entries.filter((e) => (e.status === 'present' || e.status === 'late') && !['present', 'late'].includes(existingRows.find((x) => x.swimmerId === Number(e.swimmerId))?.status ?? '')).map((e) => Number(e.swimmerId)).filter((n) => Number.isInteger(n) && !extra.has(n));
+      if (slot.kind === 'regular' && coming.length > 0) {
+        const standing = await loadStanding(db, coming);
+        const blocked = coming.filter((id) => standing.problem(id, date) !== null);
+        if (blocked.length > 0) {
+          const names = await db.select({ f: crmSwimmers.firstName, l: crmSwimmers.lastName }).from(crmSwimmers).where(inArray(crmSwimmers.id, blocked));
+          return sendSafeError(res, 402, `Not paid for this session: ${names.map((n) => `${n.f} ${n.l}`).join(', ')}. Ask an admin.`);
+        }
+      }
+
       const seen = new Set<number>();
       let changed = 0;
       await db.transaction(async (tx) => {
@@ -3357,7 +3381,7 @@ async function startServer() {
           seen.add(swimmerId);
           if (!(ATTENDANCE_STATUSES as readonly string[]).includes(e.status)) throw new Error('BAD_STATUS');
           const note = typeof e.note === 'string' ? e.note.trim().slice(0, 200) : '';
-          const booked = bookings.some((b) => b.swimmerId === swimmerId && bookingOn(b, date));
+          const booked = extra.has(swimmerId) || bookings.some((b) => b.swimmerId === swimmerId && bookingOn(b, date));
           const prior = existingRows.find((r) => r.swimmerId === swimmerId);
           let isDropIn = prior?.isDropIn ?? false;
           if (!booked && !prior) {
@@ -3521,6 +3545,7 @@ async function startServer() {
               const until = [b.endsOn, mine.length ? mine.map((p) => p.endDate).sort().pop()! : null].filter((x): x is string => x !== null).sort()[0] ?? null;
               return { slotId: b.slotId, name: name(b.swimmerId), from: b.startsOn, to: until };
             });
+            for (const x of await db.select().from(opsRolloverBookings).where(and(inArray(opsRolloverBookings.swimmerId, ids), eq(opsRolloverBookings.status, 'active')))) feedBookings.push({ slotId: x.slotId, name: name(x.swimmerId), from: x.sessionDate, to: x.sessionDate });
             for (const r of regs) registeredEventIds.add(r.eventId);
             feedAssessments = tests.map((t) => ({ id: t.id, branchId: t.branchId, name: name(t.swimmerId), scheduledFor: t.scheduledFor, coachName: t.coachName }));
           }
@@ -4223,6 +4248,7 @@ async function startServer() {
   registerAccessRoutes(app, deps, SEO_BASE || null);
   registerShopRoutes(app, deps);
   registerPoolFeeRoutes(app, deps);
+  registerTrainingRoutes(app, deps);
   registerPolicyRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving

@@ -7,6 +7,7 @@ import { ExternalLink, Shield } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { ClientAccess } from '../../components/ClientAccess';
 import { useCapabilities } from '../../lib/authContext';
+import { Absences } from '../../components/Absences';
 import { PlanManager } from '../../components/TrainingDays';
 import { Notice, card, chip, danger, digits, inputCls, kes, labelCls, primary, secondary, type Msg } from '../../components/ui';
 
@@ -118,6 +119,7 @@ export default function AdminClient360() {
         <section className="space-y-3">
           <h2 className="font-display text-lg font-bold text-[#0B1F3A]">Training days and plan</h2>
           <PlanManager base={`/api/admin/accounts/${acc.id}`} staff onChanged={() => void load()} />
+          <Absences base={`/api/admin/accounts/${acc.id}`} />
         </section>
       )}
 

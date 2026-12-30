@@ -220,4 +220,18 @@ DO $$ BEGIN
       kind IN ('shop','joining') AND payment_status IN ('unpaid','paid') AND fulfilment_status IN ('pending','ready_for_collection','completed','cancelled'));
   END IF;
 END $$;
+
+-- 12. Absences and rollovers: once per swimmer and session.
+DO $$ BEGIN
+  IF to_regclass('ops_absences') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_absence ON ops_absences (swimmer_id, slot_id, session_date) WHERE status = 'active';
+    ALTER TABLE ops_absences DROP CONSTRAINT IF EXISTS chk_absence;
+    ALTER TABLE ops_absences ADD CONSTRAINT chk_absence CHECK (status IN ('active','withdrawn') AND month_sessions > 0);
+  END IF;
+  IF to_regclass('ops_rollover_bookings') IS NOT NULL THEN
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_rollover ON ops_rollover_bookings (swimmer_id, slot_id, session_date) WHERE status = 'active';
+    ALTER TABLE ops_rollover_bookings DROP CONSTRAINT IF EXISTS chk_rollover;
+    ALTER TABLE ops_rollover_bookings ADD CONSTRAINT chk_rollover CHECK (status IN ('active','cancelled'));
+  END IF;
+END $$;
 COMMIT;

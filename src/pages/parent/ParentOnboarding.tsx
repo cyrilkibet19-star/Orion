@@ -434,7 +434,7 @@ const SwimmerDays: React.FC<{ idx: number; sw: SwimmerDraft; squad: string; bran
     <section className="space-y-3 rounded-xl border border-slate-200 p-3 sm:p-4">
       <h3 className="text-sm font-bold text-[#0B1F3A]">{sw.firstName} <span className="font-normal text-slate-500">· {squad}</span></h3>
       {slots.length === 0 ? <p className="text-sm text-slate-600">Times for this squad are not published yet. You can pick them from your dashboard later.</p> : <SlotPicker slots={slots} value={ids} onChange={onPick} />}
-      <QuoteBox quote={quote} error={error} title={`${sw.firstName}'s total`} />
+      <QuoteBox quote={quote} error={error} title={`${sw.firstName}'s total`} rules={options.rules} />
     </section>
   );
 };

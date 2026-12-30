@@ -4,13 +4,14 @@ import { authFetch } from '../lib/firebase';
 import { useLiveRefresh } from '../lib/api';
 import { DAY_LONG, DAY_ORDER, clock12 } from '../lib/catalog';
 import { dateLabel, type Quote, type SlotLevel } from '../shared/billing';
+import { depositOf } from '../shared/standing';
 import { addDays, todayInNairobi } from '../shared/slots';
 import { fieldCls, labelCls } from './SwimmerFields';
 
 export interface SlotOption { id: number; branchId: number; programmeId: number; title: string; dayOfWeek: number; startTime: string; endTime: string; coachName: string; effectiveFrom: string; level: SlotLevel }
 export interface PlanOptions {
   today: string;
-  rules: { sessionRateKes: number; upgradeHalfFromDay: number; maxMonths: number; renewalNoticeDays: number; requireSlotApproval: boolean };
+  rules: { sessionRateKes: number; upgradeHalfFromDay: number; maxMonths: number; renewalNoticeDays: number; requireSlotApproval: boolean; depositPercent: number; balanceDueDays: number };
   slots: SlotOption[];
   tiers: Record<number, Array<{ sessionsPerWeek: number; monthlyFeeKes: number }>>;
   programmes: Array<{ id: number; name: string }>;
@@ -20,9 +21,9 @@ export interface PlanSwimmer {
   id: number; firstName: string; lastName: string; programmeId: number | null; programmeName: string;
   wish: { slotIds: number[]; months: number; startDate: string } | null; picks: Pick[];
   plan: { sessionsPerWeek: number; monthlyFeeKes: number; startDate: string; endDate: string } | null;
-  poolDaysLeft?: number; expiredOn: string | null; canRenew: boolean; renewalDue: boolean; needsDays: boolean; daysLeftToPick: number;
+  paidUpTo?: { all: boolean; until: string | null } | null; poolDaysLeft?: number; expiredOn: string | null; canRenew: boolean; renewalDue: boolean; needsDays: boolean; daysLeftToPick: number;
 }
-export interface PlanData extends PlanOptions { active: boolean; swimmers: PlanSwimmer[] }
+export interface PlanData extends PlanOptions { active: boolean; dues: { depositKes: number; owedKes: number; dueDate: string | null }; swimmers: PlanSwimmer[] }
 
 export const kes = (n: number) => `KES ${n.toLocaleString()}`;
 export const slotTime = (s: { dayOfWeek: number; startTime: string; endTime: string }) => `${DAY_LONG[s.dayOfWeek]}, ${clock12(s.startTime)} to ${clock12(s.endTime)}`;
@@ -72,13 +73,14 @@ export const MonthsAndStart: React.FC<{ months: number; startDate: string; max: 
   </div>
 );
 
-export const QuoteBox: React.FC<{ quote: Quote | null; error: string | null; title?: string }> = ({ quote, error, title = 'Total' }) => {
+export const QuoteBox: React.FC<{ quote: Quote | null; error: string | null; title?: string; rules?: PlanOptions['rules'] }> = ({ quote, error, title = 'Total', rules }) => {
   if (error) return <p role="alert" className="rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-900">{error}</p>;
   if (!quote) return null;
   return (
     <div className="rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm" aria-live="polite">
       {quote.lines.map((l, i) => <div key={i} className="flex justify-between gap-3 py-0.5 text-slate-600"><span>{l.label}</span><span className="whitespace-nowrap font-mono-num">{l.amountKes < 0 ? '−' : ''}{Math.abs(l.amountKes).toLocaleString()}</span></div>)}
       <div className={`flex justify-between gap-3 text-base font-bold text-[#0B1F3A] ${quote.lines.length ? 'mt-2 border-t border-slate-200 pt-2' : ''}`}><span>{title}</span><span className="whitespace-nowrap font-mono-num">{quote.totalKes === 0 ? 'No extra charge' : kes(quote.totalKes)}</span></div>
+      {rules && quote.totalKes > 0 && rules.depositPercent < 100 && <p className="mt-2 text-xs text-slate-700">{rules.depositPercent > 0 && <><strong>Deposit to start: {kes(depositOf(quote.totalKes, rules.depositPercent))}</strong> ({rules.depositPercent}%). </>}The rest within {rules.balanceDueDays} days. We encourage paying in full. Only paid sessions are active.</p>}
     </div>
   );
 };
@@ -136,10 +138,11 @@ export const PlanManager: React.FC<{ base: string; staff?: boolean; onChanged?: 
           <section key={sw.id} className="space-y-3 rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
             <div>
               <h2 className="font-display text-lg font-bold text-[#0B1F3A]">{sw.firstName} {sw.lastName}</h2>
-              <p className="text-xs text-slate-500">{sw.programmeName}{sw.plan ? `${sw.programmeName ? ' · ' : ''}${sw.plan.sessionsPerWeek} session${sw.plan.sessionsPerWeek === 1 ? '' : 's'} a week, paid period ends ${dateLabel(sw.plan.endDate)}` : ''}</p>
+              <p className="text-xs text-slate-500">{sw.programmeName}{sw.plan ? `${sw.programmeName ? ' · ' : ''}${sw.plan.sessionsPerWeek} session${sw.plan.sessionsPerWeek === 1 ? '' : 's'} a week, subscription ends ${dateLabel(sw.plan.endDate)}` : ''}</p>
             </div>
             {sw.expiredOn && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">The plan ended on {dateLabel(sw.expiredOn)}. Renew to keep these times.</p>}
             {!sw.expiredOn && sw.renewalDue && sw.plan && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">The plan ends on {dateLabel(sw.plan.endDate)}. Renew now to keep these times.</p>}
+            {sw.paidUpTo && !sw.paidUpTo.all && <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">{sw.paidUpTo.until ? `Paid sessions are active up to ${dateLabel(sw.paidUpTo.until)}. Pay the balance to activate the rest.` : 'Not active yet. Pay the deposit to start training.'}</p>}
             {!open && picks.length > 0 && (
               <ul className="divide-y divide-slate-100">
                 {picks.map((p) => (
@@ -227,7 +230,7 @@ const PlanEditor: React.FC<{ base: string; data: PlanData; sw: PlanSwimmer; rene
           <p className="text-sm text-slate-700">{sw.plan && !renew ? `The plan covers ${sw.plan.sessionsPerWeek} day${sw.plan.sessionsPerWeek === 1 ? '' : 's'} a week. Swapping days is free. Extra days upgrade the plan.` : `Tap the days ${sw.firstName} will train, up to ${max} a week.`}</p>
           <SlotPicker slots={slots} value={ids} held={held} onChange={(v) => { setIds(v); setError(null); }} />
           {fresh && <MonthsAndStart months={months} startDate={startDate} max={data.rules.maxMonths} today={data.today} showStart={!renew} onChange={(p) => { if (p.months) setMonths(p.months); if (p.startDate) setStart(p.startDate); }} />}
-          <QuoteBox quote={body ? quote : null} error={body ? quoteError : null} title={quote?.kind === 'upgrade' ? 'Extra to pay' : 'Total'} />
+          <QuoteBox quote={body ? quote : null} error={body ? quoteError : null} title={quote?.kind === 'upgrade' ? 'Extra to pay' : 'Total'} rules={data.rules} />
           {quote?.kind === 'upgrade' && <p className="text-xs text-slate-500">Upgrades on or after day {data.rules.upgradeHalfFromDay} of the month pay half of that month's difference.</p>}
         </>
       )}

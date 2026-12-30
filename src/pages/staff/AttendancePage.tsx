@@ -4,8 +4,8 @@ import { authFetch } from '../../lib/firebase';
 import { addDays, dayOfWeekOf, todayInNairobi, type AttendanceStatus } from '../../shared/slots';
 
 interface Slot { id: number; branchId: number; title: string; dayOfWeek: number; startTime: string; endTime: string; effectiveFrom: string; effectiveTo: string | null; status: string; laneFrom: number; laneTo: number }
-interface Entry { swimmerId: number; swimmerName: string; isDropIn: boolean; status: AttendanceStatus | null; note: string; revision: number; markedByEmail: string }
-interface Register { slot: Slot; date: string; closed: boolean; canEditAny: boolean; windowError: string | null; entries: Entry[]; others: Array<{ swimmerId: number; swimmerName: string }> }
+interface Entry { swimmerId: number; swimmerName: string; isDropIn: boolean; rollover: boolean; away: boolean; unpaid: string | null; status: AttendanceStatus | null; note: string; revision: number; markedByEmail: string }
+interface Register { slot: Slot; date: string; closed: boolean; canEditAny: boolean; windowError: string | null; entries: Entry[]; others: Array<{ swimmerId: number; swimmerName: string; unpaid: string | null }> }
 interface LogRow { id: number; sessionDate: string; slotTitle: string; startTime: string; venue: string; swimmerName: string; status: AttendanceStatus; isDropIn: boolean; note: string; revision: number; markedByEmail: string; markedByRole: string }
 
 const CHOICES: Array<{ value: AttendanceStatus; label: string; icon: React.ElementType; on: string }> = [
@@ -81,7 +81,7 @@ const RegisterTab: React.FC = () => {
   const markAll = (status: AttendanceStatus) => {
     if (!reg) return;
     const next = { ...draft };
-    for (const e of reg.entries) if (!e.status && !next[e.swimmerId]) next[e.swimmerId] = { status, note: '' };
+    for (const e of reg.entries) if (!e.unpaid && !e.away && !e.status && !next[e.swimmerId]) next[e.swimmerId] = { status, note: '' };
     setDraft(next);
   };
 
@@ -141,6 +141,9 @@ const RegisterTab: React.FC = () => {
                     <div className="min-w-0">
                       <span className="text-sm font-semibold text-[#0B1F3A]">{e.swimmerName}</span>
                       {e.isDropIn && <span className="ml-2 rounded bg-violet-100 px-1.5 py-0.5 text-[11px] font-semibold text-violet-800">Drop-in</span>}
+                      {e.rollover && <span className="ml-2 rounded bg-sky-100 px-1.5 py-0.5 text-[11px] font-semibold text-sky-800">Rolled over</span>}
+                      {e.away && <span className="ml-2 rounded bg-slate-200 px-1.5 py-0.5 text-[11px] font-semibold text-slate-700">Told us: away</span>}
+                      {e.unpaid && <div className="text-xs font-semibold text-red-700">{e.unpaid}. Ask an admin.</div>}
                       {e.markedByEmail && <div className="text-[11px] text-slate-400">Recorded by {e.markedByEmail}{e.revision > 1 ? ` · corrected ${e.revision - 1}×` : ''}</div>}
                     </div>
                     <div className="mt-2 grid w-full grid-cols-4 gap-1.5 sm:mt-0 sm:flex sm:w-auto sm:gap-1" role="group" aria-label={`Attendance for ${e.swimmerName}`}>
@@ -148,7 +151,7 @@ const RegisterTab: React.FC = () => {
                         const Icon = c.icon;
                         const on = cur === c.value;
                         return (
-                          <button key={c.value} type="button" disabled={locked} aria-pressed={on}
+                          <button key={c.value} type="button" disabled={locked || (!!e.unpaid && !e.status && (c.value === 'present' || c.value === 'late'))} aria-pressed={on}
                             onClick={() => setDraft((p) => ({ ...p, [e.swimmerId]: { status: c.value, note: p[e.swimmerId]?.note ?? e.note, isDropIn: e.isDropIn && e.revision === 0 ? true : undefined } }))}
                             className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 rounded-lg border px-1 text-[11px] font-semibold disabled:opacity-50 sm:min-h-[44px] sm:min-w-[44px] sm:flex-row sm:gap-1 sm:px-2 sm:text-xs ${on ? c.on : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'}`}>
                             <Icon className="h-4 w-4" aria-hidden /><span>{c.label}</span>
@@ -175,12 +178,12 @@ const RegisterTab: React.FC = () => {
                 {others.length === 0 && <li className="py-3 text-sm text-slate-500">No swimmer matches.</li>}
                 {others.map((x) => (
                   <li key={x.swimmerId} className="flex items-center justify-between gap-2 py-1.5">
-                    <span className="min-w-0 text-sm text-[#0B1F3A]">{x.swimmerName}</span>
+                    <span className="min-w-0 text-sm text-[#0B1F3A]">{x.swimmerName}{x.unpaid && <span className="block text-xs font-semibold text-red-700">{x.unpaid}. Ask an admin.</span>}</span>
                     <span className="flex shrink-0 gap-1.5" role="group" aria-label={`Attendance for ${x.swimmerName}`}>
                       {CHOICES.slice(0, 2).map((c) => {
                         const on = draft[x.swimmerId]?.status === c.value;
-                        return <button key={c.value} type="button" aria-pressed={on} onClick={() => setDraft((p) => { const { [x.swimmerId]: _was, ...rest } = p; return on ? rest : { ...rest, [x.swimmerId]: { status: c.value, note: '', isDropIn: true } }; })}
-                          className={`min-h-11 rounded-lg border px-3 text-xs font-semibold ${on ? c.on : 'border-slate-200 bg-white text-slate-600'}`}>{c.label}</button>;
+                        return <button key={c.value} type="button" disabled={!!x.unpaid} aria-pressed={on} onClick={() => setDraft((p) => { const { [x.swimmerId]: _was, ...rest } = p; return on ? rest : { ...rest, [x.swimmerId]: { status: c.value, note: '', isDropIn: true } }; })}
+                          className={`min-h-11 rounded-lg border px-3 text-xs font-semibold disabled:opacity-40 ${on ? c.on : 'border-slate-200 bg-white text-slate-600'}`}>{c.label}</button>;
                       })}
                     </span>
                   </li>
