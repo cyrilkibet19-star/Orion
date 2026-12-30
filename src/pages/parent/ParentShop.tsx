@@ -167,7 +167,7 @@ export default function ParentShop() {
           aria-label="Select collection branch"
           value={branchId}
           onChange={(e) => setBranchId(Number(e.target.value))}
-          className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0B1F3A]"
+          className="min-h-11 w-full min-w-0 rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-sm font-medium text-[#0B1F3A] sm:w-auto"
         >
           {branches.map((b) => (
             <option key={b.id} value={b.id}>
@@ -188,8 +188,8 @@ export default function ParentShop() {
         </div>
       )}
 
-      <div className="grid lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8 grid sm:grid-cols-2 gap-5">
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <div className="grid min-w-0 grid-cols-1 gap-5 sm:grid-cols-2 lg:col-span-8">
           {products.map((prod) => {
             const curSize = selectedSizes[prod.id] ?? prod.variantsJson[0]?.size ?? '';
             return (
@@ -266,7 +266,7 @@ export default function ParentShop() {
         </div>
 
         {/* Cart & Order History */}
-        <div id="your-order" className="scroll-mt-20 space-y-5 lg:col-span-4">
+        <div id="your-order" className="min-w-0 scroll-mt-20 space-y-5 lg:col-span-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-[#0B1F3A] flex items-center gap-2">
