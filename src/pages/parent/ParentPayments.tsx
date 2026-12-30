@@ -3,7 +3,8 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Copy, Download, FileText } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
-import { buildPaymentInstructions, type PaymentChannelView } from '../../shared/paymentChannel';
+import { chip } from '../../components/ui';
+import { buildPaymentInstructions, channelLabel, type PaymentChannelView } from '../../shared/paymentChannel';
 
 interface Invoice {
   id: number;
@@ -64,7 +65,8 @@ export default function ParentPayments() {
   const [data, setData] = useState<PaymentOverview | null>(null);
   const [loading, setLoading] = useState(true);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [channel, setChannel] = useState<PaymentChannelView | null | undefined>(undefined);
+  const [channels, setChannels] = useState<PaymentChannelView[] | null>(null);
+  const [chosen, setChosen] = useState(0);
 
   const [rawSms, setRawSms] = useState('');
   const [mpesaRef, setMpesaRef] = useState('');
@@ -95,10 +97,10 @@ export default function ParentPayments() {
     try {
       const res = await authFetch('/api/parent/payment-channel');
       const d = await res.json();
-      if (res.ok) setChannel(d.channel ?? null);
+      if (res.ok) setChannels(d.channels ?? []);
       // A failed refresh keeps the details already on screen; it never shows "not set up" by mistake.
-      else setChannel((c) => (c === undefined ? null : c));
-    } catch { setChannel((c) => (c === undefined ? null : c)); }
+      else setChannels((c) => c ?? []);
+    } catch { setChannels((c) => c ?? []); }
   }, []);
   useEffect(() => {
     void load();
@@ -168,6 +170,7 @@ export default function ParentPayments() {
     return <div className="h-64 rounded-2xl bg-slate-200 animate-pulse" />;
   }
 
+  const channel = channels?.[chosen] ?? channels?.[0];
   const openInvoices = (data?.invoices ?? []).filter(
     (i) => i.status === 'issued' || i.status === 'partially_paid',
   );
@@ -180,7 +183,7 @@ export default function ParentPayments() {
             Payments &amp; Statements
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Training, kit, events and coaching, all on one balance.
+            Training, joining t-shirts, events and coaching, all on one balance. Shop orders are paid separately.
           </p>
         </div>
         <div className="rounded-xl bg-[#0B1F3A] text-white px-5 py-3 text-right">
@@ -238,11 +241,16 @@ export default function ParentPayments() {
         {/* Left: M-Pesa Instructions + SMS Extraction Submission */}
         <div className="lg:col-span-6 space-y-6">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
-            {channel === undefined && <p className="text-sm text-slate-500">Loading payment details…</p>}
-            {channel === null && (
+            {channels === null && <p className="text-sm text-slate-500">Loading payment details…</p>}
+            {channels?.length === 0 && (
               <p className="text-sm text-slate-700">
                 Payment details are being set up. Please contact the academy before paying.
               </p>
+            )}
+            {channels && channels.length > 1 && (
+              <div role="group" aria-label="How you want to pay" className="grid grid-cols-2 gap-2">
+                {channels.map((c, i) => <button key={c.channelType} type="button" aria-pressed={channel === c} className={chip(channel === c)} onClick={() => setChosen(i)}>{channelLabel(c.channelType)}</button>)}
+              </div>
             )}
             {channel && (() => {
               const ins = buildPaymentInstructions(channel, data?.account?.accountCode ?? '');
@@ -282,11 +290,11 @@ export default function ParentPayments() {
             className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4"
           >
             <h2 className="font-display text-base font-bold text-[#0B1F3A]">
-              Submit M-Pesa Confirmation
+              Send us your payment confirmation
             </h2>
             <div>
               <label className="block text-xs font-medium text-slate-700">
-                Paste M-Pesa SMS for Auto-Extraction
+                Paste the M-Pesa message and we fill in the rest
               </label>
               <textarea
                 rows={3}
@@ -299,7 +307,7 @@ export default function ParentPayments() {
 
             <div className="grid sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium text-slate-700">M-Pesa Ref</label>
+                <label className="block text-xs font-medium text-slate-700">Transaction code</label>
                 <input
                   required
                   value={mpesaRef}

@@ -1,4 +1,6 @@
 import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
+import { poolDays, poolLedger } from '../src/shared/poolFees';
+import { POLICY_DRAFT, cleanDraft, fillFigures, policyFigures, validatePolicy } from '../src/shared/policies';
 import { DEFAULT_BILLING_RULES, quoteCamp, quoteChange, quoteNewPlan, slotLevel, type QuoteContext, type QuoteResult } from '../src/shared/billing';
 import { CAPABILITIES, grantProblem, isAllowed } from '../src/shared/authority';
 import { ROLE_CAPABILITIES } from '../src/db/seed';
@@ -297,7 +299,7 @@ check('prefill: squad and relationship come from sign-up; a sibling\'s health an
 });
 check('till is one field; paybill can carry a fixed account number', () => {
   const till = validatePaymentChannel({ channelType: 'till', shortcode: '5012345', accountNumber: '99', displayName: 'X', instructions: 'Y' }).value!;
-  assert.deepEqual(till, { channelType: 'till', shortcode: '5012345', accountNumber: '', displayName: '', instructions: '' });
+  assert.deepEqual(till, { channelType: 'till', shortcode: '5012345', accountNumber: '', bankName: '', displayName: '', instructions: '' });
   const pb = validatePaymentChannel({ channelType: 'paybill', shortcode: '522522', accountNumber: '1234567' }).value!;
   assert.equal(buildPaymentInstructions(pb, 'OA-1').fields[1]!.value, '1234567');
   assert.equal(buildPaymentInstructions({ ...pb, accountNumber: '' }, 'OA-1').fields[1]!.value, 'OA-1');
@@ -402,5 +404,32 @@ check('authority: only superadmin is unlimited, and approvals can never reach a 
     if (def) assert.ok(def.assignableTo.includes(role as 'coach'), `${role} default ${cap} must be assignable`);
     else assert.ok(cap.startsWith('coach:'), `${cap} is missing from the matrix`);
   }
+});
+
+// ---- pool days, payment methods, policies ----
+check('pool days: one per date, only from the day paid, never below zero', () => {
+  assert.equal(poolLedger([], ['2027-01-04']).left, 0);
+  const l = poolLedger([{ startDate: '2027-01-05', days: 2 }], ['2027-01-04', '2027-01-06', '2027-01-06', '2027-01-08', '2027-01-11']);
+  assert.deepEqual([l.left, l.usedDays, l.covered], [0, 2, ['2027-01-06', '2027-01-08']]);
+  const later = poolLedger([{ startDate: '2027-01-05', days: 1 }, { startDate: '2027-02-01', days: 5 }], ['2027-01-06', '2027-01-08', '2027-02-02']);
+  assert.deepEqual([later.left, later.covered], [4, ['2027-01-06', '2027-02-02']], 'a gap paid at the gate is not taken from the next top-up');
+  const s = [mk(1, 1), mk(2, 1, '18:00', '19:00'), { ...mk(3, 3), startsOn: '2027-02-10' }];
+  assert.deepEqual(poolDays(s, '2027-02-01', '2027-02-14', (d) => d === '2027-02-08'), ['2027-02-01', '2027-02-10']);
+});
+check('payment methods: phone and bank need a name; each has its own number format', () => {
+  assert.ok(validatePaymentChannel({ channelType: 'send_money', shortcode: '0712345678' }).errors.length > 0);
+  assert.ok(validatePaymentChannel({ channelType: 'send_money', shortcode: '12345', displayName: 'Orion' }).errors.length > 0);
+  assert.equal(validatePaymentChannel({ channelType: 'send_money', shortcode: '0712345678', displayName: 'Orion' }).errors.length, 0);
+  assert.ok(validatePaymentChannel({ channelType: 'bank', shortcode: '0110022003', displayName: 'Orion' }).errors.length > 0, 'bank name');
+  const bank = validatePaymentChannel({ channelType: 'bank', shortcode: '0110022003', displayName: 'Orion Aquatics', bankName: 'KCB Karen' }).value!;
+  assert.ok(buildPaymentInstructions(bank, 'OA-1').fields.some((f) => f.key === 'reference' && f.value === 'OA-1'));
+  assert.ok(validatePaymentChannel({ channelType: 'crypto', shortcode: '1' }).errors.length > 0);
+});
+check('policy document: complete, no review marks, and ready to publish', () => {
+  const f = policyFigures(DEFAULT_BILLING_RULES, TIERS);
+  const text = cleanDraft().map((x) => `${x.title}\n${fillFigures(x.body, f)}`).join('\n');
+  assert.ok(!/\{\{|^~/m.test(text) && text.includes('KES 900') && text.includes('5 sessions a week: KES 18,000'));
+  assert.ok(POLICY_DRAFT.some((x) => /^~ /m.test(x.body)));
+  assert.ok(validatePolicy(cleanDraft()).ok && !validatePolicy([]).ok && !validatePolicy([{ title: '', body: 'x' }]).ok);
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

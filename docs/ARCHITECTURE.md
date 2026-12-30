@@ -68,11 +68,11 @@ Staff pages must not be reachable from the public client site, yet must share th
 
 **Rule:** pool (venue) charges never join to Orion receivables; they are paid directly to the venue.
 
-## 5. Payments: Buy Goods Till or Paybill (configurable)
+## 5. Payment methods (configurable)
 
-`billing_payment_channels`: `branch_id` NULL = organisation default; a venue row overrides it. Type `till` (Buy Goods, no account number) or `paybill`; shortcode 5–7 digits. One active and one pending per scope (partial unique indexes). Admin UI: *Payment Settings*. Parents see only the active channel (`GET /api/parent/payment-channel`) rendered by `buildPaymentInstructions`.
+`billing_payment_channels`: `branch_id` NULL = organisation default; a venue's own row replaces the default of the same type. Types: `till`, `paybill`, `send_money` (phone and registered name) and `bank`. One active and one pending per type and scope (partial unique indexes). New details need a second approver; showing or hiding approved details (`visible`) is one tap and audited. Families see every visible method (`GET /api/parent/payment-channel`, `channels`), rendered by `buildPaymentInstructions`.
 
-Reconciliation consequence: a Till has no account reference, so payments are matched by the parent-submitted M-Pesa confirmation code (verified by finance admin). Daraja C2B `BillRefNumber` matching only works for Paybill. Duplicate M-Pesa refs are blocked by a unique index.
+Payments are matched by the confirmation code the family submits, verified by a finance admin. A code can be used once, across training payments and shop orders.
 
 ## 5b. Admin-configurable settings
 
@@ -205,3 +205,16 @@ Staff open an account against the client's Google email (`Help a client sign up`
 - If the client had already signed in, their empty account is filled in. An account with real data is never overwritten.
 - `PUT /api/admin/accounts/:id/access` changes the email. Before the first sign-in any admin with `admin:client_access` can correct it. Afterwards it needs an organisation-wide role and a reason, and the previous sign-in loses the account at once. Nobody can give an account to themselves. All changes are audited.
 - No message is sent automatically: staff share the ready-made text by WhatsApp or email. The link uses `CLIENT_URL`.
+
+## Shop and joining t-shirts (`src/server/shop.ts`)
+
+- **Shop orders** are paid on their own. They create no invoice and never touch the training balance. Steps: placed, Orion calls (`called_at`), payment recorded with a reference (`shop:take_payment`), ready, handed over. Handing over is refused until paid. An item can be for a swimmer or an adult (`swimmerId: null`). Orders made before this change keep their invoice.
+- **Joining t-shirt:** products ticked "Joining t-shirt" are offered at sign-up, one per new swimmer. The choice and its price wait in `crm_swimmers.kit_wish`; approval turns it into an order (`kind = 'joining'`) with an invoice on the balance. Handing over is refused while the family owes anything. With no ticked product the step does not appear.
+
+## Pool charge tracking (`src/server/poolFees.ts`)
+
+Staff only (`pool:tracking`). `pool_fee_logs` records what families say they paid the pool: upfront days or a single day. `poolLedger` matches upfront days to the attendance register: one pool day per date marked present or late, from the first day covered. Entries are removed with a reason, never deleted. Nothing here reads or changes an Orion balance. Families see only the reminder and how many training days their plan has left.
+
+## Club policies (`src/server/policies.ts`)
+
+`src/shared/policies.ts` holds the first draft. Staff with `policies:manage` edit and publish it. Each publish stores a new version with the prices of that moment, notifies every family and asks them to read it (`policy_reads`). If prices in Settings change later, staff are told to publish again; the published text never changes by itself.

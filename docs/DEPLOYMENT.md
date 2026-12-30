@@ -58,4 +58,12 @@ Then, as a superadmin or owner: set the private coaching price and check the oth
 
 Uploaded pictures and flyers are kept in the database (`media_files`, 5 MB each at most). If they grow past a few hundred files, move them to object storage behind the same `/api/public/media/:key` address.
 
+### Upgrade: shop, joining t-shirts, payment methods, pool tracking and policies (31 December 2026)
+
+1. Back up the database.
+2. `psql -f db/migrations/2026-12-shop-pool-policies.sql`
+3. `psql -f db/hardening.sql`
+
+Then: tick **Joining t-shirt** on the right products (products named "t-shirt" are ticked by the migration), check which payment methods families see, and review and publish **Club policies**.
+
 The server runs a tidy-up on start and every hour: it frees places given up at renewal and sends renewal requests. It is safe with several servers.

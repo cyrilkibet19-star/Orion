@@ -31,7 +31,7 @@ interface CartLine {
   productId: number;
   productName: string;
   size: string;
-  swimmerId: number;
+  swimmerId: number | null;
   swimmerName: string;
   qty: number;
   unitPriceKes: number;
@@ -43,7 +43,17 @@ interface OrderRecord {
   totalKes: number;
   paymentStatus: string;
   fulfilmentStatus: string;
+  kind: string;
+  invoiceId: number | null;
   itemsJson: CartLine[];
+}
+
+function orderStatus(o: OrderRecord): string {
+  if (o.fulfilmentStatus === 'cancelled') return 'Cancelled';
+  if (o.fulfilmentStatus === 'completed') return 'Handed over';
+  if (o.kind === 'joining') return `Joining t-shirt. ${o.fulfilmentStatus === 'ready_for_collection' ? 'Ready. ' : ''}You get it once your fees are cleared.`;
+  if (o.paymentStatus === 'paid') return o.fulfilmentStatus === 'ready_for_collection' ? 'Paid. Ready to collect.' : 'Paid. We are getting it ready.';
+  return o.invoiceId === null ? 'Orion will call you about payment.' : 'On your balance. Pay from the Payments page.';
 }
 
 export default function ParentShop() {
@@ -53,7 +63,10 @@ export default function ParentShop() {
   const [orders, setOrders] = useState<OrderRecord[]>([]);
   const [branchId, setBranchId] = useState<number>(1);
   const [selectedSizes, setSelectedSizes] = useState<Record<number, string>>({});
-  const [selectedSwimmers, setSelectedSwimmers] = useState<Record<number, number>>({});
+  const [selectedSwimmers, setSelectedSwimmers] = useState<Record<number, number>>({}); // 0 = an adult
+  const [adultNames, setAdultNames] = useState<Record<number, string>>({});
+  const [guardian, setGuardian] = useState('');
+  const [phone, setPhone] = useState('');
   const [cart, setCart] = useState<CartLine[]>([]);
   const [submitting, setSubmitting] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -69,6 +82,7 @@ export default function ParentShop() {
     setBranches(catRes.branches ?? []);
     setSwimmers(ovRes.swimmers ?? []);
     setOrders(ovRes.orders ?? []);
+    if (!branchPicked.current) { setGuardian(ovRes.account?.guardianName ?? ''); setPhone(ovRes.account?.guardianPhone ?? ''); }
     // Only the first load picks the branch; a background refresh must not undo the parent's choice.
     if (ovRes.account?.branchId && !branchPicked.current) setBranchId(ovRes.account.branchId);
     branchPicked.current = true;
@@ -83,12 +97,10 @@ export default function ParentShop() {
   const handleAddToCart = (prod: Product) => {
     setError(null);
     const size = selectedSizes[prod.id] ?? prod.variantsJson[0]?.size ?? '';
-    const swimmerId = selectedSwimmers[prod.id] ?? swimmers[0]?.id;
-    const swimmer = swimmers.find((s) => s.id === swimmerId);
-    if (!swimmer) {
-      setError('Add a swimmer in Onboarding before ordering kit.');
-      return;
-    }
+    const swimmer = swimmers.find((s) => s.id === (selectedSwimmers[prod.id] ?? swimmers[0]?.id ?? 0));
+    const adult = (adultNames[prod.id] ?? guardian).trim();
+    if (!swimmer && adult.length < 2) return setError(`Enter the name of the adult the ${prod.name} is for.`);
+    setNotice(null);
 
     setCart((prev) => [
       ...prev,
@@ -96,8 +108,8 @@ export default function ParentShop() {
         productId: prod.id,
         productName: prod.name,
         size,
-        swimmerId: swimmer.id,
-        swimmerName: `${swimmer.firstName} ${swimmer.lastName}`,
+        swimmerId: swimmer?.id ?? null,
+        swimmerName: swimmer ? `${swimmer.firstName} ${swimmer.lastName}` : adult,
         qty: 1,
         unitPriceKes: prod.priceKes,
       },
@@ -113,10 +125,12 @@ export default function ParentShop() {
         method: 'POST',
         body: JSON.stringify({
           branchId,
+          contactPhone: phone,
           items: cart.map((c) => ({
             productId: c.productId,
             size: c.size,
             swimmerId: c.swimmerId,
+            ...(c.swimmerId === null ? { adultName: c.swimmerName } : {}),
             qty: c.qty,
           })),
         }),
@@ -124,7 +138,7 @@ export default function ParentShop() {
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Checkout failed');
       setNotice(
-        `Order ${d.order.orderNumber} confirmed! Invoice ${d.invoice.invoiceNumber} is on your balance.`,
+        `Order ${d.order.orderNumber} is placed. Orion will call you on ${d.order.contactPhone} soon to guide you on payment.`,
       );
       setCart([]);
       await load();
@@ -142,10 +156,10 @@ export default function ParentShop() {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">
-            Orion Merchandise Shop
+            Shop
           </h1>
           <p className="mt-1 text-sm text-slate-600">
-            Choose the size and the swimmer. Collect at the branch you pick.
+            For swimmers and adults. Orion calls you after you order to guide you on payment. Items are handed over once they are paid for.
           </p>
         </div>
 
@@ -203,7 +217,8 @@ export default function ParentShop() {
                         onChange={(e) =>
                           setSelectedSizes((p) => ({ ...p, [prod.id]: e.target.value }))
                         }
-                        className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                        aria-label={`Size of ${prod.name}`}
+                        className="min-h-11 rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                       >
                         {prod.variantsJson.map((v) => (
                           <option key={v.size} value={v.size}>
@@ -213,19 +228,26 @@ export default function ParentShop() {
                       </select>
 
                       <select
-                        value={selectedSwimmers[prod.id] ?? swimmers[0]?.id ?? ''}
+                        value={selectedSwimmers[prod.id] ?? swimmers[0]?.id ?? 0}
                         onChange={(e) =>
                           setSelectedSwimmers((p) => ({ ...p, [prod.id]: Number(e.target.value) }))
                         }
-                        className="rounded-lg border border-slate-300 px-2.5 py-2 text-xs"
+                        aria-label={`Size of ${prod.name}`}
+                        className="min-h-11 rounded-lg border border-slate-300 px-2.5 py-2 text-sm"
                       >
                         {swimmers.map((s) => (
                           <option key={s.id} value={s.id}>
-                            For: {s.firstName}
+                            For {s.firstName}
                           </option>
                         ))}
+                        <option value={0}>For an adult</option>
                       </select>
                     </div>
+                    {(selectedSwimmers[prod.id] ?? swimmers[0]?.id ?? 0) === 0 && (
+                      <label className="mt-2 block text-xs font-semibold text-slate-700">Adult's name
+                        <input className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 text-sm font-normal" maxLength={80} value={adultNames[prod.id] ?? guardian} onChange={(e) => setAdultNames((p) => ({ ...p, [prod.id]: e.target.value }))} />
+                      </label>
+                    )}
                   </div>
                 </div>
 
@@ -233,7 +255,7 @@ export default function ParentShop() {
                   <button
                     type="button"
                     onClick={() => handleAddToCart(prod)}
-                    className="w-full rounded-xl bg-[#0B1F3A] py-2.5 text-xs font-semibold text-white hover:bg-slate-900 disabled:opacity-40"
+                    className="min-h-11 w-full rounded-xl bg-[#0B1F3A] py-2.5 text-sm font-semibold text-white hover:bg-slate-900 disabled:opacity-40"
                   >
                     Add to order
                   </button>
@@ -244,11 +266,11 @@ export default function ParentShop() {
         </div>
 
         {/* Cart & Order History */}
-        <div className="lg:col-span-4 space-y-5">
+        <div id="your-order" className="scroll-mt-20 space-y-5 lg:col-span-4">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-4">
             <div className="flex items-center justify-between">
               <h2 className="font-display text-base font-bold text-[#0B1F3A] flex items-center gap-2">
-                <ShoppingBag className="h-4 w-4 text-[#0284C7]" /> Current Order ({cart.length})
+                <ShoppingBag className="h-4 w-4 text-[#0284C7]" /> Your order ({cart.length})
               </h2>
               <span className="font-mono-num text-sm font-bold text-[#0B1F3A]">
                 KES {cartTotal.toLocaleString()}
@@ -257,7 +279,7 @@ export default function ParentShop() {
 
             {cart.length === 0 ? (
               <p className="text-xs text-slate-500">
-                Select a size and swimmer on any item to build your order.
+                Choose a size and who it is for, then add the item.
               </p>
             ) : (
               <div className="space-y-2.5">
@@ -271,35 +293,40 @@ export default function ParentShop() {
                         {item.productName}
                       </div>
                       <div className="text-[11px] text-slate-500">
-                        {item.size} · Swimmer: <strong>{item.swimmerName}</strong>
+                        {item.size}, for <strong>{item.swimmerName}</strong>
                       </div>
                     </div>
                     <button
                       type="button"
                       onClick={() => setCart((p) => p.filter((_, i) => i !== idx))}
-                      className="text-slate-400 hover:text-red-600"
+                      aria-label={`Remove ${item.productName}`}
+                      className="flex h-11 w-11 shrink-0 items-center justify-center text-slate-500 hover:text-red-600"
                     >
                       <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 ))}
 
+                <label className="block text-xs font-semibold text-slate-700">Phone number we should call
+                  <input type="tel" className="mt-1 min-h-11 w-full rounded-lg border border-slate-300 px-3 text-sm font-normal" value={phone} onChange={(e) => setPhone(e.target.value)} />
+                </label>
                 <button
                   type="button"
                   disabled={submitting}
                   onClick={handleConfirmOrder}
-                  className="w-full rounded-xl bg-[#0284C7] py-2.5 text-xs font-semibold text-white hover:bg-[#0369A1]"
+                  className="min-h-12 w-full rounded-xl bg-[#0284C7] py-2.5 text-sm font-semibold text-white hover:bg-[#0369A1]"
                 >
                   {submitting ? 'Placing order…' : 'Place order'}
                 </button>
+                <p className="text-xs text-slate-500">You pay nothing now. This is separate from your training balance.</p>
               </div>
             )}
           </div>
 
           <div className="rounded-2xl border border-slate-200 bg-white p-5 space-y-3">
-            <h2 className="font-display text-base font-bold text-[#0B1F3A]">Your Kit Orders</h2>
+            <h2 className="font-display text-base font-bold text-[#0B1F3A]">Your orders</h2>
             {orders.length === 0 ? (
-              <p className="text-xs text-slate-500">No merchandise orders yet.</p>
+              <p className="text-xs text-slate-500">No orders yet.</p>
             ) : (
               orders.map((ord) => (
                 <div key={ord.id} className="rounded-xl border border-slate-200 p-3 text-xs space-y-1">
@@ -308,8 +335,10 @@ export default function ParentShop() {
                     <span className="font-mono-num">KES {ord.totalKes.toLocaleString()}</span>
                   </div>
                   <div className="text-slate-600">
-                    Payment: <strong>{ord.paymentStatus}</strong> · Fulfilment:{' '}
-                    <strong>{ord.fulfilmentStatus.replace(/_/g, ' ')}</strong>
+                    {ord.itemsJson.map((l) => `${l.qty > 1 ? `${l.qty} × ` : ''}${l.productName}, ${l.size}, for ${l.swimmerName}`).join('; ')}
+                  </div>
+                  <div className="font-semibold text-[#0369A1]">
+                    {orderStatus(ord)}
                   </div>
                 </div>
               ))
@@ -317,6 +346,12 @@ export default function ParentShop() {
           </div>
         </div>
       </div>
+      {cart.length > 0 && (
+        <button type="button" onClick={() => document.getElementById('your-order')?.scrollIntoView({ behavior: 'smooth' })}
+          className="fixed inset-x-4 bottom-[calc(4.25rem+env(safe-area-inset-bottom))] z-30 flex min-h-12 items-center justify-between rounded-xl bg-[#0284C7] px-4 text-sm font-bold text-white shadow-lg md:bottom-4 lg:hidden">
+          <span role="status">{cart.length} item{cart.length === 1 ? '' : 's'} added</span><span>See order, KES {cartTotal.toLocaleString()}</span>
+        </button>
+      )}
     </div>
   );
 }

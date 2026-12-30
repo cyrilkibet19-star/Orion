@@ -4,6 +4,7 @@ import { Check, FileSignature, Plus, Trash2 } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { apiUrl, useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
+import { KitPicker, kitOk, useJoiningTees } from '../../components/KitPicker';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { MonthsAndStart, QuoteBox, SlotPicker, kes, slotTime, useQuote, type PlanOptions, type SlotOption } from '../../components/TrainingDays';
 import { todayInNairobi } from '../../shared/slots';
@@ -14,7 +15,7 @@ import { RELATIONSHIPS, STAGE_LABEL, STAGE_STEPS, isEmail, isPhone, swimmerStatu
 
 // v3: a squad and training days for each swimmer. Older saved drafts had one package for the family, so they are not reused.
 const AUTOSAVE_KEY = 'orion_parent_onboarding_draft_v3';
-const STEPS = ['You', 'Swimmers', 'Squad', 'Training days', 'Finish'];
+const STEPS = ['You', 'Swimmers', 'Squad', 'Training days and t-shirt', 'Finish'];
 
 interface Draft {
   step: number;
@@ -45,7 +46,7 @@ interface Overview {
   account: (Partial<Draft> & { onboardingStatus: string; statusReason: string; preferredProgrammeId: number | null }) | null;
   stage: OnboardingStage;
   documents: { signed: number; total: number };
-  swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; gender: string; swimCloudUrl: string; enrolmentStatus: string; programmeId: number | null; planWish: { slotIds: number[]; months: number; startDate: string } | null }>;
+  swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; gender: string; swimCloudUrl: string; enrolmentStatus: string; programmeId: number | null; planWish: { slotIds: number[]; months: number; startDate: string } | null; kitWish?: { productId: number; size: string } | null }>;
   swimmerMedical?: Array<{ swimmerId: number; allergies: string; conditions: string; medications: string }>;
 }
 
@@ -131,7 +132,7 @@ export default function ParentOnboarding() {
             const m = d.swimmerMedical?.find((x) => x.swimmerId === s.id);
             const val = (v?: string) => (!v || /^none/i.test(v) ? '' : v);
             const med = { allergies: val(m?.allergies), conditions: val(m?.conditions), medications: val(m?.medications) };
-            return { ...blankSwimmer(), firstName: s.firstName, lastName: s.lastName, dob: s.dob, gender: s.gender, swimCloudUrl: s.swimCloudUrl, hasHealthInfo: m ? Object.values(med).some(Boolean) : null, ...med, programmeId: s.programmeId ?? a.preferredProgrammeId ?? 0, slotIds: s.planWish?.slotIds ?? [] };
+            return { ...blankSwimmer(), firstName: s.firstName, lastName: s.lastName, dob: s.dob, gender: s.gender, swimCloudUrl: s.swimCloudUrl, hasHealthInfo: m ? Object.values(med).some(Boolean) : null, ...med, programmeId: s.programmeId ?? a.preferredProgrammeId ?? 0, slotIds: s.planWish?.slotIds ?? [], kit: s.kitWish ? { productId: s.kitWish.productId, size: s.kitWish.size } : null };
           }),
         }));
       }
@@ -169,6 +170,7 @@ export default function ParentOnboarding() {
     authFetch(`/api/parent/plan/options?branchId=${draft.branchId}`).then(async (r) => { if (live && r.ok) setOptions(await r.json()); }).catch(() => {});
     return () => { live = false; };
   }, [draft.branchId, draft.step]);
+  const tees = useJoiningTees();
   const patchSwimmer = useCallback((i: number, p: Partial<SwimmerDraft>) => setDraft((d) => ({ ...d, swimmers: d.swimmers.map((s, k) => (k === i ? { ...s, ...p } : s)) })), []);
   const onQuote = useCallback((i: number, q: Quote | null) => setQuotes((x) => (x[i] === q ? x : { ...x, [i]: q })), []);
 
@@ -188,15 +190,19 @@ export default function ParentOnboarding() {
     patch({ step });
     window.scrollTo({ top: 0 });
   };
+  const problem = (step: number) => {
+    const noKit = step === 4 ? draft.swimmers.find((s) => !kitOk(tees, s.kit)) : undefined;
+    return stepProblem(step, draft) ?? (noKit ? `Choose a joining t-shirt and size for ${noKit.firstName}.` : null);
+  };
   const next = () => {
-    const p = stepProblem(draft.step, draft);
+    const p = problem(draft.step);
     if (p) return setError(p);
     go(draft.step + 1);
   };
 
   const submit = async () => {
     for (let i = 1; i <= STEPS.length; i++) {
-      const p = stepProblem(i, draft);
+      const p = problem(i);
       if (p) { if (i !== draft.step) go(i); else setError(p); return; }
     }
     setSubmitting(true);
@@ -231,6 +237,8 @@ export default function ParentOnboarding() {
   const picked = draft.swimmers.filter((s) => s.slotIds?.length);
   const familyTotal = draft.swimmers.reduce((n, s, i) => n + (s.slotIds?.length ? quotes[i]?.totalKes ?? 0 : 0), 0);
   const branch = catalog?.branches.find((b) => b.id === draft.branchId);
+  const teeOf = (s: SwimmerDraft) => tees?.find((t) => t.id === s.kit?.productId);
+  const teeTotal = draft.swimmers.reduce((n, s) => n + (teeOf(s)?.priceKes ?? 0), 0);
 
   return (
     <div className="mx-auto max-w-3xl space-y-5">
@@ -361,6 +369,12 @@ export default function ParentOnboarding() {
                 {picked.length < draft.swimmers.length && <p className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{picked.length === 0 ? 'No days picked yet.' : `No days yet for ${draft.swimmers.filter((s) => !s.slotIds?.length).map((s) => s.firstName).join(', ')}.`} You can continue and pick them from your dashboard, but training starts only once days are picked.</p>}
               </>
             )}
+            {!!tees?.length && (
+              <section className="space-y-4 border-t border-slate-100 pt-4">
+                <div><h2 className="font-display text-lg font-bold text-[#0B1F3A]">Joining t-shirt</h2><p className="text-sm text-slate-600">Part of your joining fees. You get it once your fees are cleared.</p></div>
+                {draft.swimmers.map((sw, idx) => <KitPicker key={idx} tees={tees} name={sw.firstName || `Swimmer ${idx + 1}`} value={sw.kit} onChange={(kit) => patchSwimmer(idx, { kit })} />)}
+              </section>
+            )}
           </>
         )}
 
@@ -374,7 +388,8 @@ export default function ParentOnboarding() {
                 [draft.swimmers.length === 1 ? 'Swimmer' : 'Swimmers', draft.swimmers.map((s) => `${s.firstName} ${s.lastName}`).join(', '), 2],
                 ['Branch', branch?.name ?? '', 3],
                 ...draft.swimmers.map((x) => [`${x.firstName}'s squad and days`, `${squadName(x.programmeId)}. ${slotsOf(x).map(slotTime).join('; ') || 'Days to be picked later'}`, 4] as [string, string, number]),
-                ['To pay after approval', picked.length ? `${kes(familyTotal)} for ${draft.months} month${draft.months === 1 ? '' : 's'}` : 'Worked out when you pick days', 4],
+                ...(tees?.length ? [['Joining t-shirt', draft.swimmers.map((x) => `${x.firstName}: ${teeOf(x)?.name ?? ''} (${x.kit?.size ?? ''})`).join('; '), 4] as [string, string, number]] : []),
+                ['To pay after approval', picked.length ? `${kes(familyTotal + teeTotal)}: training for ${draft.months} month${draft.months === 1 ? '' : 's'}${teeTotal ? ` and ${kes(teeTotal)} for t-shirts` : ''}` : `${teeTotal ? `${kes(teeTotal)} for t-shirts. ` : ''}Training is worked out when you pick days`, 4],
               ] as Array<[string, string, number]>).map(([k, v, st]) => (
                 <div key={k} className="flex items-start justify-between gap-3 px-4 py-3">
                   <div className="min-w-0"><dt className="text-xs text-slate-500">{k}</dt><dd className="font-medium text-[#0B1F3A]">{v}</dd></div>
@@ -382,6 +397,7 @@ export default function ParentOnboarding() {
                 </div>
               ))}
             </dl>
+            <p className="text-sm text-slate-600">Read the <Link to="/parent/policies" className="font-semibold text-[#0284C7] underline">club policies</Link> first. Your answers stay saved.</p>
             <Consent checked={draft.safeguardingAccepted} onChange={(v) => patch({ safeguardingAccepted: v })} title="Registration and child safeguarding (required)">
               I agree to Orion Aquatics' supervision rules, an assessment before joining a squad, and emergency response at the pool.
             </Consent>
@@ -446,12 +462,14 @@ const StatusView: React.FC<{ overview: Overview; reload: () => Promise<unknown> 
   const [error, setError] = useState<string | null>(null);
   const [added, setAdded] = useState<string | null>(null);
   const { stage, documents } = overview;
+  const tees = useJoiningTees();
   const at = STAGE_STEPS.findIndex((s) => s.key === stage);
   const left = documents.total - documents.signed;
 
   const save = async () => {
     const v = validateSwimmer(sw);
     if (!v.ok) return setError(v.error);
+    if (!kitOk(tees, sw.kit)) return setError(`Choose a joining t-shirt and size for ${sw.firstName}.`);
     setBusy(true); setError(null);
     try {
       const res = await authFetch('/api/parent/swimmers', { method: 'POST', body: JSON.stringify(sw) });
@@ -498,6 +516,7 @@ const StatusView: React.FC<{ overview: Overview; reload: () => Promise<unknown> 
         {adding ? (
           <div className="mt-3 space-y-4 rounded-xl border border-slate-200 bg-slate-50/60 p-4">
             <SwimmerFields idPrefix="new" value={sw} onChange={(p) => setSw((x) => ({ ...x, ...p }))} />
+            {!!tees?.length && <KitPicker tees={tees} name={sw.firstName || 'New swimmer'} value={sw.kit} onChange={(kit) => setSw((x) => ({ ...x, kit }))} />}
             {error && <p role="alert" className="text-sm text-red-700">{error}</p>}
             <div className="flex gap-3">
               <button type="button" onClick={() => { setAdding(false); setError(null); }} className="min-h-12 rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-slate-700">Cancel</button>

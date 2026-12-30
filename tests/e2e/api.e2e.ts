@@ -160,7 +160,8 @@ async function main() {
     assert.equal(after.json.channel.shortcode, '5012345');
     assert.equal((await call(owner2, 'POST', `/api/admin/payment-channels/${id}/decide`, { decision: 'approve' })).status, 409);
     const rows = (await db.query("select status from billing_payment_channels where branch_id is null order by id")).rows.map((r) => r.status);
-    assert.deepEqual(rows, ['retired', 'active']);
+    assert.deepEqual(rows, ['active', 'active'], 'the Till is added next to the Paybill, not instead of it');
+    assert.deepEqual(after.json.channels.map((c: any) => c.channelType), ['till', 'paybill']);
     const audit = (await db.query("select action from ops_audit_logs where action like 'PAYMENT_CHANNEL%' order by id")).rows.map((r) => r.action);
     assert.deepEqual(audit, ['PAYMENT_CHANNEL_PROPOSED', 'PAYMENT_CHANNEL_ACTIVATED']);
   });
@@ -179,8 +180,26 @@ async function main() {
     await call(owner2, 'POST', `/api/admin/payment-channels/${prop.json.channel.id}/decide`, { decision: 'approve' });
     const rongaiParent = await mkParent('parent3', ['Zed']);
     await db.query('update crm_accounts set branch_id=$1 where id=$2', [rongai, rongaiParent.acc]);
-    assert.equal((await call(rongaiParent.who, 'GET', '/api/parent/payment-channel', undefined, CLIENT_HOST)).json.channel.shortcode, '600600');
+    assert.equal((await call(rongaiParent.who, 'GET', '/api/parent/payment-channel', undefined, CLIENT_HOST)).json.channels.find((c: any) => c.channelType === 'paybill').shortcode, '600600');
     assert.equal((await call(p1.who, 'GET', '/api/parent/payment-channel', undefined, CLIENT_HOST)).json.channel.shortcode, '5012345');
+  });
+
+  await t('admins choose which payment methods families see; replacing one keeps the others', async () => {
+    const seen = async (who: Who) => (await call(who, 'GET', '/api/parent/payment-channel', undefined, CLIENT_HOST)).json.channels.map((c: any) => `${c.channelType} ${c.shortcode}`) as string[];
+    const add = async (body: object) => { const r = await call(owner1, 'POST', '/api/admin/payment-channels', { branchId: null, ...body }); assert.equal(r.status, 200, r.text); assert.equal((await call(owner2, 'POST', `/api/admin/payment-channels/${r.json.channel.id}/decide`, { decision: 'approve' })).status, 200); return r.json.channel.id as number; };
+    assert.equal((await call(owner1, 'POST', '/api/admin/payment-channels', { branchId: null, channelType: 'send_money', shortcode: '0712345678' })).status, 400, 'name required');
+    const phone = await add({ channelType: 'send_money', shortcode: '0712345678', displayName: 'Orion Aquatics' });
+    await add({ channelType: 'bank', shortcode: '0110022003', displayName: 'Orion Aquatics', bankName: 'KCB Karen' });
+    assert.equal((await seen(p1.who)).length, 4);
+    const show = (who: Who, id: number, visible: unknown) => call(who, 'POST', `/api/admin/payment-channels/${id}/visibility`, { visible });
+    assert.equal((await show(adminK, phone, false)).status, 404, 'a venue admin cannot change the default');
+    assert.equal((await show(coachK, phone, false)).status, 403);
+    assert.equal((await show(owner1, phone, 'no')).status, 400);
+    assert.equal((await show(owner1, phone, false)).status, 200);
+    assert.deepEqual((await seen(p1.who)).map((x) => x.split(' ')[0]), ['till', 'paybill', 'bank']);
+    await add({ channelType: 'till', shortcode: '5012346' });
+    assert.ok((await seen(p1.who)).includes('till 5012346') && !(await seen(p1.who)).includes('till 5012345'));
+    assert.ok((await db.query("select 1 from ops_audit_logs where action='PAYMENT_CHANNEL_HIDDEN'")).rowCount === 1);
   });
 
   // ------------------------------------------------------------------ slots
@@ -482,7 +501,7 @@ async function main() {
     assert.equal((await call(owner1, 'PATCH', `/api/admin/shop/products/${id}`, { priceKes: 1000 })).status, 200);
     let cat = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
     assert.equal(cat.json.products.find((x: any) => x.id === id).priceKes, 1000);
-    const buy = () => call(p1.who, 'POST', '/api/parent/shop/checkout', { branchId: karen, items: [{ productId: id, size: 'One size', swimmerId: p1.ids[0], qty: 1 }] }, CLIENT_HOST);
+    const buy = () => call(p1.who, 'POST', '/api/parent/shop/checkout', { branchId: karen, contactPhone: '0711222333', items: [{ productId: id, size: 'One size', swimmerId: p1.ids[0], qty: 1 }] }, CLIENT_HOST);
     const first = await buy();
     assert.equal(first.status, 200, JSON.stringify(first.json));
     assert.equal(first.json.order?.totalKes ?? first.json.totalKes, 1000, 'charged the new price');
@@ -1176,6 +1195,142 @@ async function main() {
     assert.equal(good.headers['access-control-allow-credentials'], undefined);
     assert.equal((await req('https://evil.test', '/api/parent/overview')).headers['access-control-allow-origin'], undefined);
     assert.equal((await req('capacitor://localhost', '/api/admin/inbox')).headers['access-control-allow-origin'], undefined);
+  });
+
+
+  // ------------------------------------------------------------------ shop, joining t-shirt, pool charges, policies
+  const sr = await mkParent('ratefam', ['Neema', 'Juma']);
+  await db.query('update crm_accounts set preferred_programme_id=$2, guardian_phone=$3 where id=$1', [sr.acc, progs, '0711000111']);
+  const teeId = (await call(owner1, 'POST', '/api/admin/shop/products', { sku: 'tee', name: 'Orion T-shirt', category: 'Apparel', description: '', priceKes: 1200, imageUrl: '/assets/x.png', sizes: ['S', 'M', 'L'] })).json.product.id as number;
+  const shopOrder = (path: string, who: Who, body: object = {}) => call(who, 'POST', `/api/admin/shop/orders/${path}`, body);
+  await t('shop: adults can be the owner, nothing goes on the balance, paid before handed over', async () => {
+    const before = (await balance(sr.who)).balanceKes;
+    const buy = (items: object[], over = {}) => call(sr.who, 'POST', '/api/parent/shop/checkout', { branchId: karen, items, ...over }, CLIENT_HOST);
+    assert.equal((await buy([{ productId: teeId, size: 'XXL', swimmerId: null, qty: 1 }])).status, 400);
+    assert.equal((await buy([{ productId: teeId, size: 'M', swimmerId: p1.ids[0], qty: 1 }])).status, 400, "not another family's swimmer");
+    assert.equal((await buy([{ productId: teeId, size: 'M', swimmerId: null, qty: 1 }], { contactPhone: 'abc' })).status, 400);
+    const r = await buy([{ productId: teeId, size: 'L', swimmerId: null, adultName: 'Baba Neema', qty: 1 }, { productId: teeId, size: 'S', swimmerId: sr.ids[0], qty: 2 }]);
+    assert.equal(r.status, 200, r.text);
+    const o = r.json.order;
+    assert.deepEqual([o.totalKes, o.invoiceId, o.itemsJson[0].swimmerId, o.itemsJson[0].swimmerName, o.contactPhone], [3600, null, null, 'Baba Neema', '0711000111']);
+    assert.equal((await balance(sr.who)).balanceKes, before);
+    assert.ok((await call(adminK, 'GET', '/api/admin/shop/to-call')).json.toCall >= 1);
+    assert.equal((await shopOrder(`${o.id}/called`, coachK)).status, 403);
+    assert.equal((await shopOrder(`${o.id}/called`, adminK)).status, 200);
+    assert.equal((await shopOrder(`${o.id}/fulfil`, adminK, { status: 'ready_for_collection' })).status, 200);
+    assert.equal((await shopOrder(`${o.id}/fulfil`, adminK, { status: 'completed' })).status, 400, 'payment comes first');
+    assert.equal((await shopOrder(`${o.id}/pay`, adminK, { method: 'mpesa', reference: '' })).status, 400);
+    assert.equal((await shopOrder(`${o.id}/pay`, adminK, { method: 'mpesa', reference: 'shop12345x' })).status, 200);
+    assert.equal((await shopOrder(`${o.id}/pay`, adminK, { method: 'cash' })).status, 409);
+    assert.equal((await shopOrder(`${o.id}/cancel`, adminK, { reason: 'changed mind' })).status, 409, 'refund first');
+    const again = (await buy([{ productId: teeId, size: 'M', swimmerId: null, qty: 1 }])).json.order;
+    assert.equal(again.itemsJson[0].swimmerName, (await db.query('select guardian_name from crm_accounts where id=$1', [sr.acc])).rows[0].guardian_name);
+    assert.equal((await shopOrder(`${again.id}/pay`, adminK, { method: 'mpesa', reference: 'SHOP12345X' })).status, 409, 'one reference pays once');
+    assert.equal((await call(sr.who, 'POST', '/api/parent/payments/submit', { mpesaRef: 'SHOP12345X', amountKes: 3600 }, CLIENT_HOST)).status, 409, 'nor for training as well');
+    assert.equal((await shopOrder(`${o.id}/fulfil`, adminK, { status: 'completed' })).status, 200);
+    assert.equal((await shopOrder(`${again.id}/cancel`, adminK, { reason: 'Out of M' })).status, 200);
+    const mine = (await balance(sr.who)) as any;
+    assert.ok(mine.orders.every((x: any) => !('paidByEmail' in x) && !('calledByEmail' in x) && !('fulfilledBy' in x)));
+    assert.ok(mine.notices.some((n: any) => n.message.includes('Out of M')));
+    assert.equal((await shopOrder(`${o.id}/called`, sr.who)).status, 403);
+  });
+  await t('joining t-shirt: chosen at sign-up, charged on approval, handed over only when fees are cleared', async () => {
+    const who = { uid: 'teemom', email: 'teemom@test.local' };
+    await call(who, 'POST', '/api/auth/bootstrap', {}, CLIENT_HOST);
+    const apply = (kit?: object) => call(who, 'POST', '/api/parent/onboarding', signup({ guardianEmail: who.email, branchId: karen, preferredProgrammeId: progs, preferredPackageId: undefined, swimmers: [kid('Teena', { programmeId: progs, plan: { slotIds: [day[1]], months: 1, startDate: start }, kit })] }), CLIENT_HOST);
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/shop/products/${teeId}`, { joiningTee: true })).status, 200);
+    try {
+      assert.equal((await apply()).status, 400, 'a t-shirt must be chosen');
+      assert.equal((await apply({ productId: teeId, size: 'XXL' })).status, 400);
+      const out = await apply({ productId: teeId, size: 'M', priceKes: 1 });
+      assert.equal(out.status, 200, out.text);
+      assert.equal(((await balance(who)) as any).orders.length, 0, 'nothing is ordered before approval');
+      await signAll(who);
+      assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${out.json.accountId}/decide`, { decision: 'approve' })).status, 200);
+      const o = (await balance(who)) as any;
+      const order = o.orders[0];
+      assert.deepEqual([o.orders.length, order.kind, order.totalKes, order.itemsJson[0].size], [1, 'joining', 1200, 'M']);
+      const inv = o.invoices.find((i: any) => i.id === order.invoiceId);
+      assert.equal(inv.amountKes, 1200);
+      assert.equal((await shopOrder(`${order.id}/pay`, adminK, { method: 'cash' })).status, 409, 'it is paid through the balance');
+      await shopOrder(`${order.id}/fulfil`, adminK, { status: 'ready_for_collection' });
+      const pay = async (ref: string, amountKes: number, invoiceId?: number) => {
+        const s = await call(who, 'POST', '/api/parent/payments/submit', { mpesaRef: ref, amountKes, invoiceId }, CLIENT_HOST);
+        assert.equal(s.status, 200, s.text);
+        const v = await call(owner1, 'POST', '/api/admin/finance/verify', { action: 'verify', submissionId: s.json.submission.id });
+        assert.equal(v.status, 200, v.text);
+      };
+      await pay('TEEPAY0001', 1200, order.invoiceId);
+      const part = await shopOrder(`${order.id}/fulfil`, adminK, { status: 'completed' });
+      assert.equal(part.status, 400, 'the shirt is paid but training is not');
+      assert.match(part.json.error, /still owes/);
+      await pay('TEEPAY0002', (await balance(who)).balanceKes);
+      assert.equal((await shopOrder(`${order.id}/fulfil`, adminK, { status: 'completed' })).status, 200);
+      const sib = await call(who, 'POST', '/api/parent/swimmers', { ...kid('Sibling'), kit: { productId: teeId, size: 'S' } }, CLIENT_HOST);
+      assert.equal(sib.status, 201, sib.text);
+      assert.equal(((await balance(who)) as any).orders.length, 2, 'a swimmer added later gets one too');
+      assert.equal((await call(who, 'PUT', `/api/parent/swimmers/${sib.json.swimmerId}/kit`, { productId: teeId, size: 'L' }, CLIENT_HOST)).status, 409, 'never charged twice');
+    } finally { await call(owner1, 'PATCH', `/api/admin/shop/products/${teeId}`, { joiningTee: false }); }
+  });
+
+  await t('pool charges: tracked against the register for staff only, and never on a balance', async () => {
+    const pf = await mkParent('poolfam', ['Maji', 'Samaki']);
+    const [maji, samaki] = pf.ids as [number, number];
+    const slot = day[dayOfWeekOf(today)]!;
+    const swam = (id: number, date: string, status = 'present') => db.query('insert into ops_attendance_log(slot_id,branch_id,session_date,swimmer_id,status,marked_by_uid,marked_by_email,marked_by_role) values ($1,$2,$3,$4,$5,$6,$6,$6)', [slot, karen, date, id, status, 'x']);
+    const get = async (who: Who = adminK, q = '') => (await call(who, 'GET', `/api/admin/pool-fees?branchId=${karen}${q}`)).json;
+    const log = (who: Who, body: object) => call(who, 'POST', '/api/admin/pool-fees', { branchId: karen, ...body });
+    const before = (await balance(pf.who)).balanceKes;
+    assert.equal((await log(coachK, { swimmerId: maji, kind: 'daily' })).status, 403);
+    assert.equal((await call(pf.who, 'GET', '/api/admin/pool-fees', undefined, CLIENT_HOST)).status, 404);
+    assert.equal((await log(adminK, { branchId: rongai, swimmerId: maji, kind: 'daily' })).status, 404);
+    assert.equal((await log(adminK, { swimmerId: maji, kind: 'upfront', days: 0 })).status, 400);
+    const paid = await log(adminK, { swimmerId: maji, kind: 'upfront', days: 3, startDate: addDays(today, -10), amountKes: 1500, reference: 'R-77' });
+    assert.equal(paid.status, 201, paid.text);
+    assert.equal((await log(adminK, { swimmerId: maji, kind: 'upfront', days: 3, reference: 'r-77' })).status, 409, 'the same receipt twice');
+    await swam(maji, addDays(today, -7)); await swam(maji, addDays(today, -6), 'absent'); await swam(maji, today, 'late'); await swam(samaki, today);
+    let g = await get();
+    const find = (id: number) => g.day.find((x: any) => x.swimmerId === id);
+    assert.deepEqual([find(maji).status, find(maji).left, find(samaki).status], ['covered', 1, 'to_pay']);
+    assert.equal((await log(adminK, { swimmerId: samaki, kind: 'daily' })).status, 201);
+    assert.equal((await log(adminK, { swimmerId: samaki, kind: 'daily' })).status, 409);
+    g = await get();
+    assert.equal(find(samaki).status, 'paid_today');
+    assert.equal((await call(adminK, 'POST', `/api/admin/pool-fees/${paid.json.id}/void`, {})).status, 400);
+    assert.equal((await call(adminK, 'POST', `/api/admin/pool-fees/${paid.json.id}/void`, { reason: 'Wrong child' })).status, 200);
+    g = await get();
+    assert.equal(find(maji).status, 'to_pay');
+    assert.ok(g.logs.find((l: any) => l.id === paid.json.id).voided, 'removed entries stay in the log');
+    const fams = await call(pf.who, 'GET', '/api/parent/overview', undefined, CLIENT_HOST);
+    assert.equal(fams.json.balanceKes, before);
+    assert.ok(!/R-77|poolFee/i.test(fams.text));
+  });
+
+  await t('policies: a draft stays private; publishing tells every family; an update asks them to read again', async () => {
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 900 });
+    const read = async () => (await call(sr.who, 'GET', '/api/parent/policies', undefined, CLIENT_HOST)).json.policy;
+    assert.equal((await call(adminK, 'GET', '/api/admin/policies')).status, 403);
+    const d = (await call(owner1, 'GET', '/api/admin/policies')).json;
+    assert.ok(d.draft.length > 10 && d.published === null && !JSON.stringify(d.draft).includes('~ '));
+    assert.equal((await call(owner1, 'PUT', '/api/admin/policies/draft', { sections: [] })).status, 400);
+    assert.equal((await call(owner1, 'PUT', '/api/admin/policies/draft', { sections: d.draft })).status, 200);
+    assert.equal(await read(), null);
+    assert.equal((await balance(sr.who) as any).policy, null);
+    assert.equal((await call(owner1, 'POST', '/api/admin/policies/publish', { sections: d.draft })).status, 200);
+    const p = await read();
+    assert.ok(p.version === 1 && JSON.stringify(p.sections).includes('KES 900') && !JSON.stringify(p.sections).includes('{{'));
+    let o = (await balance(sr.who)) as any;
+    assert.ok(o.policy.unread && o.notices.some((n: any) => n.subject === 'Orion club policies'));
+    assert.equal((await call(sr.who, 'POST', '/api/parent/policies/read', { version: 1 }, CLIENT_HOST)).status, 200);
+    assert.equal(((await balance(sr.who)) as any).policy.unread, false);
+    assert.equal((await call(owner1, 'POST', '/api/admin/policies/publish', { sections: d.draft })).status, 400, 'say what changed');
+    assert.equal((await call(owner1, 'POST', '/api/admin/policies/publish', { sections: d.draft, changeNote: 'New arrival times' })).status, 200);
+    o = (await balance(sr.who)) as any;
+    assert.ok(o.policy.unread && o.policy.version === 2 && o.notices.some((n: any) => n.message.includes('New arrival times')));
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 950 });
+    assert.equal((await call(owner1, 'GET', '/api/admin/policies')).json.figuresChanged, true);
+    assert.ok(JSON.stringify((await read()).sections).includes('KES 900'), 'published prices change only when someone publishes');
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { sessionRateKes: 900 });
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

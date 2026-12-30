@@ -5,6 +5,7 @@ import { useCatalog } from '../../lib/catalog';
 import { RELATIONSHIPS } from '../../shared/onboarding';
 import { useAuth, useCapabilities } from '../../lib/authContext';
 import { ClientAccess } from '../../components/ClientAccess';
+import { KitPicker, useJoiningTees, type KitChoice } from '../../components/KitPicker';
 import { PlanManager } from '../../components/TrainingDays';
 import { FORM_TEMPLATES } from '../../shared/formTemplates';
 import { FormSigner, type SignPayload } from '../../components/FormSigner';
@@ -13,7 +14,7 @@ import { DocumentChecklist, siblingsNeeding, type FormSwimmer, type RequiredForm
 
 interface Ctx {
   account: { id: number; accountCode: string; guardianName: string; guardianPhone: string; guardianEmail: string; emergencyContactName: string; emergencyContactPhone: string; onboardingStatus: string; assistedByEmail: string };
-  swimmers: FormSwimmer[];
+  swimmers: Array<FormSwimmer & { kitWish: (KitChoice & { productName: string }) | null }>;
   required: RequiredForm[];
   missing: string[];
 }
@@ -27,6 +28,8 @@ export default function AdminAssistedOnboarding() {
   const { has } = useCapabilities();
   const branches = session?.branches ?? [];
   const catalog = useCatalog();
+  const tees = useJoiningTees();
+  const [kits, setKits] = useState<Record<number, KitChoice>>({});
 
   const [ctx, setCtx] = useState<Ctx | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -73,6 +76,13 @@ export default function AdminAssistedOnboarding() {
   const addSwimmer = async () => {
     const d = await post(`/api/admin/assisted/accounts/${accountId}/swimmers`, sw);
     if (d) { setSw({ firstName: '', lastName: '', dob: '', gender: '' }); await load(); }
+  };
+  const chooseKit = async (swimmerId: number, kit: KitChoice) => {
+    setKits((k) => ({ ...k, [swimmerId]: kit }));
+    if (!kit.size) return;
+    const res = await authFetch(`/api/admin/accounts/${accountId}/swimmers/${swimmerId}/kit`, { method: 'PUT', body: JSON.stringify(kit) });
+    if (!res.ok) return setError((await res.json()).error ?? 'Could not save the t-shirt.');
+    await load();
   };
   const submitForApproval = async () => {
     const d = await post(`/api/admin/assisted/accounts/${accountId}/submit`, {});
@@ -175,6 +185,13 @@ export default function AdminAssistedOnboarding() {
         <section className="space-y-3">
           <h2 className="text-sm font-bold text-[#0B1F3A]">2. Training days</h2>
           <PlanManager key={ctx.swimmers.length} base={`/api/admin/accounts/${ctx.account.id}`} staff />
+        </section>
+      )}
+
+      {ctx.swimmers.length > 0 && !locked && !!tees?.length && (
+        <section className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5">
+          <div><h2 className="text-sm font-bold text-[#0B1F3A]">Joining t-shirt</h2><p className="text-xs text-slate-600">Added to the joining fees on approval. Hand it over once fees are cleared.</p></div>
+          {ctx.swimmers.map((s) => <KitPicker key={s.id} tees={tees} name={s.firstName} value={kits[s.id] ?? s.kitWish} onChange={(k) => void chooseKit(s.id, k)} />)}
         </section>
       )}
 

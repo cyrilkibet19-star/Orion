@@ -18,6 +18,7 @@ import {
   billingPaymentSubmissions,
   billingPriceOverrides,
   commerceOrders,
+  type KitWish,
   commerceProducts,
   commsBroadcasts,
   commsPreferences,
@@ -57,7 +58,10 @@ import { PRIVATE_PATH_RE, buildRobotsTxt, buildSitemap, cleanBaseUrl, renderInde
 import { bootstrapUserAccount, freeAccountCode, ensureSeeded, ROLE_CAPABILITIES } from './src/db/seed.ts';
 import { requireAuth, type AuthRequest } from './src/middleware/auth.ts';
 import { adminAuth } from './src/lib/firebase-admin.ts';
-import { validatePaymentChannel } from './src/shared/paymentChannel.ts';
+import { CHANNEL_TYPES, validatePaymentChannel } from './src/shared/paymentChannel.ts';
+import { familyOrder, joiningTees, orderAccountKit, readKit, registerShopRoutes, saveKit } from './src/server/shop.ts';
+import { registerPoolFeeRoutes } from './src/server/poolFees.ts';
+import { policyStatus, registerPolicyRoutes } from './src/server/policies.ts';
 import {
   ATTENDANCE_STATUSES,
   BOOKABLE_ACCOUNT_STATUSES,
@@ -497,6 +501,7 @@ async function startServer() {
           preferences: null,
           balanceKes: 0,
           creditKes: 0,
+          policy: null,
         });
       }
 
@@ -578,7 +583,8 @@ async function startServer() {
         // Drafts and voids are internal until issued.
         invoices: invoices.filter(isLive),
         payments,
-        orders,
+        orders: orders.map(familyOrder),
+        policy: await policyStatus(account.id),
         registrations,
         preferences: prefs[0] ?? null,
         sessions,
@@ -634,7 +640,7 @@ async function startServer() {
       if (!Array.isArray(incoming) || incoming.length < 1 || incoming.length > 10) {
         return sendSafeError(res, 400, 'You can register between 1 and 10 swimmers at a time.');
       }
-      const swimmers: Array<SwimmerInput & { programmeId: number; plan: PlanInput | null }> = [];
+      const swimmers: Array<SwimmerInput & { programmeId: number; plan: PlanInput | null; kit: KitWish | null }> = [];
       const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, Number(b['branchId']) || 0)))[0];
       if (!branch || !branch.active) return sendSafeError(res, 400, 'Choose a branch.');
       const programme = (await db.select().from(academyProgrammes).where(eq(academyProgrammes.id, Number(b['preferredProgrammeId']) || 0)))[0];
@@ -648,7 +654,7 @@ async function startServer() {
         if (!squads.some((p) => p.id === programmeId)) return sendSafeError(res, 400, `Choose a squad for ${v.value.firstName}.`);
         const plan = raw['plan'] ? readPlanInput(raw['plan']) : null;
         if (plan) await estimatePlan(branch.id, programmeId, plan);
-        swimmers.push({ ...v.value, programmeId, plan });
+        swimmers.push({ ...v.value, programmeId, plan, kit: await readKit(raw['kit'], v.value.firstName) });
       }
       const pkg = (await db.select().from(academyPackages).where(eq(academyPackages.id, Number(b['preferredPackageId']) || 0)))[0];
       const days = Array.isArray(b['preferredTrainingDays'])
@@ -674,7 +680,7 @@ async function startServer() {
           : (await tx.insert(crmAccounts).values({ ownerUserId: ctx.user.id, accountCode: await freeAccountCode(tx, 1100 + ctx.user.id), ...details }).returning())[0]!.id;
         for (const sw of swimmers) {
           const sid = await saveSwimmer(tx, id, sw, ctx.user.email);
-          await tx.update(crmSwimmers).set({ programmeId: sw.programmeId, planWish: sw.plan && { slotIds: sw.plan.slotIds, months: sw.plan.months, startDate: sw.plan.startDate } }).where(eq(crmSwimmers.id, sid));
+          await tx.update(crmSwimmers).set({ programmeId: sw.programmeId, planWish: sw.plan && { slotIds: sw.plan.slotIds, months: sw.plan.months, startDate: sw.plan.startDate }, kitWish: sw.kit }).where(eq(crmSwimmers.id, sid));
         }
         // Photo/media stays separate from the mandatory consents.
         await tx.insert(crmConsents).values({
@@ -702,8 +708,10 @@ async function startServer() {
       if (mine.some((e) => e.firstName.toLowerCase() === v.value.firstName.toLowerCase() && e.dob === v.value.dob)) {
         return sendSafeError(res, 409, `${v.value.firstName} is already on your account.`);
       }
+      const kit = await readKit((req.body as Record<string, unknown>)['kit'], v.value.firstName);
       const id = await db.transaction(async (tx) => {
         const sid = await saveSwimmer(tx, own.account.id, v.value, own.ctx.user.email);
+        await saveKit(tx, own.account, sid, kit);
         await tx.insert(opsAuditLogs).values(auditRow(req, own.ctx.user.email, 'PARENT_SWIMMER_ADDED', 'crm_swimmers', sid, `Parent added a swimmer to ${own.account.accountCode}`));
         return sid;
       });
@@ -765,8 +773,8 @@ async function startServer() {
         };
 
       const cleanRef = (mpesaRef ?? '').trim().toUpperCase();
-      if (!/^[A-Z0-9]{8,14}$/.test(cleanRef)) {
-        return sendSafeError(res, 400, 'Enter the M-Pesa transaction code exactly as in the SMS.');
+      if (!/^[A-Z0-9]{8,20}$/.test(cleanRef)) {
+        return sendSafeError(res, 400, 'Enter the transaction code exactly as in your confirmation message.');
       }
       const amountNum = Number(amountKes);
       if (!Number.isFinite(amountNum) || amountNum <= 0 || amountNum > 1_000_000) {
@@ -786,6 +794,9 @@ async function startServer() {
 
       if (existingRef.some((r) => r.status !== 'rejected')) {
         return sendSafeError(res, 409, 'This M-Pesa code has already been submitted. If this is a mistake, contact Orion.');
+      }
+      if ((await db.select({ id: commerceOrders.id }).from(commerceOrders).where(sql`upper(${commerceOrders.paidRef}) = ${cleanRef}`))[0]) {
+        return sendSafeError(res, 409, 'This M-Pesa code was used for a shop order. If this is a mistake, contact Orion.');
       }
       const duplicateWarning = existingRef.length > 0;
       const inserted = await db
@@ -808,80 +819,6 @@ async function startServer() {
       res.json({ submission: inserted[0], duplicateWarning });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to submit M-Pesa payment.', err);
-    }
-  });
-
-  app.post('/api/parent/shop/checkout', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await getUserContext(req.user!.uid);
-      if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
-      const accounts = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
-      const account = accounts[0];
-      if (!account) return sendSafeError(res, 400, 'No parent account found.');
-
-      const { branchId, items } = req.body as {
-        branchId: number;
-        items: Array<{ productId: number; size: string; swimmerId: number; qty: number }>;
-      };
-      if (!Array.isArray(items) || items.length === 0 || items.length > 40) {
-        return sendSafeError(res, 400, 'Cart must contain between 1 and 40 items.');
-      }
-
-      const branchRows = await db.select().from(coreBranches).where(eq(coreBranches.id, branchId));
-      const branch = branchRows[0];
-      if (!branch) return sendSafeError(res, 400, 'Invalid branch selected.');
-
-      const allProducts = await db.select().from(commerceProducts).where(eq(commerceProducts.active, true));
-      const swimmers = await db
-        .select()
-        .from(crmSwimmers)
-        .where(eq(crmSwimmers.accountId, account.id));
-
-      let totalKes = 0;
-      const orderLines: OrderLineItem[] = [];
-
-      for (const item of items) {
-        if (!Number.isInteger(item.qty) || item.qty < 1 || item.qty > 50) {
-          return sendSafeError(res, 400, 'Quantity must be a whole number between 1 and 50.');
-        }
-        const product = allProducts.find((p) => p.id === item.productId);
-        const swimmer = swimmers.find((s) => s.id === item.swimmerId);
-        if (!product || !swimmer) {
-          return sendSafeError(res, 400, 'Each item must specify a valid product and swimmer.');
-        }
-        if (!product.variantsJson.some((v) => v.size === item.size)) return sendSafeError(res, 400, `Choose a size for ${product.name}.`);
-
-        totalKes += product.priceKes * item.qty;
-        orderLines.push({
-          productId: product.id,
-          productName: product.name,
-          size: item.size,
-          swimmerId: swimmer.id,
-          swimmerName: `${swimmer.firstName} ${swimmer.lastName}`,
-          qty: item.qty,
-          unitPriceKes: product.priceKes,
-        });
-      }
-
-      const orderNumber = newNumber('ORD');
-      const { order, invoice } = await db.transaction(async (tx) => {
-        const invoice = await raiseInvoice(tx, {
-          accountId: account.id, branchId: branch.id, category: 'merchandise', amountKes: totalKes,
-          description: `Merchandise Order ${orderNumber} (${orderLines.length} item${orderLines.length > 1 ? 's' : ''})`,
-        });
-        const order = (await tx.insert(commerceOrders).values({
-          accountId: account.id, branchId: branch.id, orderNumber, invoiceId: invoice.id, itemsJson: orderLines, totalKes,
-          paymentStatus: invoice.status === 'paid' ? 'paid' : 'unpaid', fulfilmentStatus: 'pending',
-        }).returning())[0]!;
-        return { order, invoice };
-      });
-
-      res.json({ order, invoice });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to place merchandise order.', err);
     }
   });
 
@@ -1407,6 +1344,7 @@ async function startServer() {
 
       // Approval books the training days the family chose and puts the charge on their balance.
       const plans = decision === 'approve' ? await activateWishes(accountId, { uid: req.user!.uid, email: ctx.user.email }) : [];
+      if (decision === 'approve') await orderAccountKit(accountId);
       res.json({ account: updated[0], plans });
     } catch (err) {
       sendSafeError(res, 500, 'Failed to process account approval decision.', err);
@@ -1763,7 +1701,9 @@ async function startServer() {
         });
         const isClosed = (d: string) => closures.some((c) => (c.branchId === null || c.branchId === acc.branchId) && c.startDate <= d && d <= c.endDate);
         const charge = tier > 0 ? monthCharge(slots, month, `${month}-01`, tier, { today: '', now: '00:00', isClosed, rules }) : null;
-        return { sw, days, tier, fee: charge?.amountKes ?? 0, label: charge?.label ?? '', onPlan: covered.has(sw.id) };
+        const fee = charge?.amountKes ?? 0;
+        const pct = discount;
+        return { sw, days, tier, pct, off: Math.round((fee * pct) / 100), fee, label: charge?.label ?? '', onPlan: covered.has(sw.id) };
       });
       const bill = approved && !acc.subscriptionPaused ? lines.filter((l) => !l.onPlan && l.days > 0 && l.fee > 0) : [];
       const baseKes = bill.reduce((n, l) => n + l.fee, 0);
@@ -1773,7 +1713,7 @@ async function startServer() {
       if (approved && lines.some((l) => l.onPlan)) flags.push('Paid through a plan');
       if (approved && lines.some((l) => !l.onPlan && l.days === 0)) flags.push('No training days picked');
       if (approved && lines.some((l) => !l.onPlan && l.days > 0 && l.tier === 0)) flags.push('No package for that number of days');
-      return { acc, bill, discount, baseKes, discountKes: bill.reduce((n, l) => n + Math.round((l.fee * discount) / 100), 0), flags, swimmerCount: all.length };
+      return { acc, bill, discount, baseKes, discountKes: bill.reduce((n, l) => n + l.off, 0), flags, swimmerCount: all.length };
     });
   }
 
@@ -1809,10 +1749,10 @@ async function startServer() {
       if (action === 'generate_drafts') {
         let createdCount = 0;
         for (const r of rows) for (const l of r.bill) {
-          const amountKes = l.fee - Math.round((l.fee * r.discount) / 100);
+          const amountKes = l.fee - l.off;
           const made = await db.insert(billingInvoices).values({
             accountId: r.acc.id, branchId: r.acc.branchId, invoiceNumber: number(r.acc.accountCode, l.sw.id), billingMonth, category: 'tuition',
-            description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week. ${l.label}${r.discount ? ` (${r.discount}% discount)` : ''}`,
+            description: `${l.sw.firstName}: ${l.days} session${l.days === 1 ? '' : 's'} a week. ${l.label}${l.pct ? ` (${l.pct}% discount)` : ''}`,
             amountKes, status: 'draft', dueDate: `${billingMonth}-10`,
           }).onConflictDoNothing().returning();
           createdCount += made.length;
@@ -1988,69 +1928,6 @@ async function startServer() {
   });
 
   // ==================== ADMIN SHOP & EVENTS ====================
-  app.get('/api/admin/shop', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await requirePrivilegedStaff(req, res, 'admin:shop');
-      if (!ctx) return;
-      const [products, orders, accounts] = await Promise.all([
-        db.select().from(commerceProducts).orderBy(asc(commerceProducts.id)),
-        db.select().from(commerceOrders).orderBy(desc(commerceOrders.createdAt)),
-        db.select().from(crmAccounts),
-      ]);
-      const scopedAccts = accounts.filter((a) => branchAllowed(ctx, a.branchId));
-      const acctIds = new Set(scopedAccts.map((a) => a.id));
-      res.json({ products, orders: orders.filter((o) => acctIds.has(o.accountId)), accounts: scopedAccts });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to load shop fulfilment console.', err);
-    }
-  });
-
-  app.post('/api/admin/shop/orders/:id/fulfil', requireAuth, async (req: AuthRequest, res) => {
-    try {
-      const ctx = await requirePrivilegedStaff(req, res, 'admin:shop');
-      if (!ctx) return;
-      const orderId = Number(req.params['id']);
-      const { status } = req.body as { status: 'ready_for_collection' | 'completed' };
-
-      const rows = await db.select().from(commerceOrders).where(eq(commerceOrders.id, orderId));
-      const order = rows[0];
-      const orderAcc = order
-        ? (await db.select().from(crmAccounts).where(eq(crmAccounts.id, order.accountId)))[0]
-        : undefined;
-      if (!order || !orderAcc || !branchAllowed(ctx, orderAcc.branchId)) {
-        return sendSafeError(res, 404, 'Order not found.');
-      }
-
-      // Strict Payment-Before-Completion rule
-      if (status === 'completed') {
-        if (order.paymentStatus !== 'paid') {
-          return sendSafeError(
-            res,
-            400,
-            'Fulfilment rule blocked: Cannot mark order Completed until full payment is verified.',
-          );
-        }
-        if (order.fulfilmentStatus !== 'ready_for_collection') {
-          return sendSafeError(
-            res,
-            400,
-            'Fulfilment rule blocked: Order must first be staged as Ready for Collection.',
-          );
-        }
-      }
-
-      const updated = await db
-        .update(commerceOrders)
-        .set({ fulfilmentStatus: status, fulfilledBy: ctx.user.email })
-        .where(eq(commerceOrders.id, orderId))
-        .returning();
-
-      res.json({ order: updated[0] });
-    } catch (err) {
-      sendSafeError(res, 500, 'Failed to update order fulfilment.', err);
-    }
-  });
-
   // ==================== ADMIN COMMS, SYNC CONFLICTS, DARAJA & OWNER KPIs ====================
   app.get('/api/admin/comms', requireAuth, async (req: AuthRequest, res) => {
     try {
@@ -2687,7 +2564,7 @@ async function startServer() {
       if (!data || !branchAllowed(ctx, data.account.branchId)) return sendSafeError(res, 404, 'Account not found.');
       res.json({
         account: data.account,
-        swimmers: data.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob })),
+        swimmers: data.swimmers.map((s) => ({ id: s.id, firstName: s.firstName, lastName: s.lastName, dob: s.dob, kitWish: s.kitWish })),
         required: await formPrefills(data, false),
         missing: missingFormLabels(data),
         canViewMedical: can(ctx.active, 'admin:medical_view'),
@@ -2872,6 +2749,8 @@ async function startServer() {
       if (!data || data.swimmers.length === 0) {
         return sendSafeError(res, 400, 'Add at least one swimmer before submitting.');
       }
+      const noKit = (await joiningTees()).length === 0 ? undefined : data.swimmers.find((x) => !x.kitWish);
+      if (noKit) return sendSafeError(res, 409, `Choose a joining t-shirt for ${noKit.firstName}.`);
       const missing = missingFormLabels(data);
       if (missing.length > 0) {
         return sendSafeError(res, 409, `Signed documents are still missing: ${missing.join('; ')}.`);
@@ -2943,35 +2822,40 @@ async function startServer() {
     return { actorUid: req.user!.uid, actorEmail: email, action, targetType, targetId: String(targetId), details };
   }
 
-  async function activeChannelFor(branchId: number | null) {
+  /** Every payment method families at this venue should see. A venue's own details replace the default of the same kind. */
+  async function channelsFor(branchId: number | null) {
     const rows = await db.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.status, 'active'));
-    return (
-      (branchId !== null ? rows.find((r) => r.branchId === branchId) : undefined) ??
-      rows.find((r) => r.branchId === null) ??
-      null
-    );
+    return CHANNEL_TYPES.map((t) => rows.find((r) => r.channelType === t && branchId !== null && r.branchId === branchId) ?? rows.find((r) => r.channelType === t && r.branchId === null))
+      .filter((r): r is NonNullable<typeof r> => !!r?.visible)
+      .map((c) => ({ channelType: c.channelType, shortcode: c.shortcode, accountNumber: c.accountNumber, bankName: c.bankName, displayName: c.displayName, instructions: c.instructions }));
   }
 
-  // ---- Payment channel (Buy Goods Till / Paybill) ----
+  // ---- Payment methods (Till, Paybill, Send Money, bank) ----
   app.get('/api/parent/payment-channel', requireAuth, async (req: AuthRequest, res) => {
     try {
-      const ctx = await getUserContext(req.user!.uid);
-      if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
-      const accounts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id));
-      const channel = await activeChannelFor(accounts[0]?.branchId ?? null);
-      res.json({
-        channel: channel
-          ? {
-              channelType: channel.channelType,
-              shortcode: channel.shortcode,
-              accountNumber: channel.accountNumber,
-              displayName: channel.displayName,
-              instructions: channel.instructions,
-            }
-          : null,
-      });
+      const own = await ownAccount(req.user!.uid);
+      if (!own) return sendSafeError(res, 404, 'No parent account linked.');
+      const channels = await channelsFor(own.account.branchId);
+      res.json({ channels, channel: channels[0] ?? null });
     } catch (err) {
       sendSafeError(res, 500, 'Unable to load payment details.', err);
+    }
+  });
+
+  app.post('/api/admin/payment-channels/:id/visibility', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const ctx = await requirePrivilegedStaff(req, res, 'finance:payment_settings');
+      if (!ctx) return;
+      const visible = (req.body as { visible?: unknown } | undefined)?.visible;
+      if (typeof visible !== 'boolean') return sendSafeError(res, 400, 'Choose show or hide.');
+      const row = (await db.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.id, Number(req.params['id']) || 0)))[0];
+      // branchAllowed is not used for the default row: only organisation-wide roles may change what every venue shows.
+      if (!row || row.status !== 'active' || (ctx.scopeBranchId !== null && row.branchId !== ctx.scopeBranchId)) return sendSafeError(res, 404, 'Payment method not found.');
+      await db.update(billingPaymentChannels).set({ visible }).where(eq(billingPaymentChannels.id, row.id));
+      await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, visible ? 'PAYMENT_CHANNEL_SHOWN' : 'PAYMENT_CHANNEL_HIDDEN', 'billing_payment_channels', row.id, `${row.channelType} ${row.shortcode} ${visible ? 'shown to' : 'hidden from'} families`));
+      res.json({ ok: true });
+    } catch (err) {
+      sendSafeError(res, 500, 'Failed to change what families see.', err);
     }
   });
 
@@ -3015,8 +2899,8 @@ async function startServer() {
         .select()
         .from(billingPaymentChannels)
         .where(eq(billingPaymentChannels.status, 'pending'));
-      if (pending.some((p) => p.branchId === branchId)) {
-        return sendSafeError(res, 409, 'A change for this venue is already waiting for approval.');
+      if (pending.some((p) => p.branchId === branchId && p.channelType === v.value!.channelType)) {
+        return sendSafeError(res, 409, 'A change to this payment method is already waiting for approval.');
       }
       const created = await db
         .insert(billingPaymentChannels)
@@ -3025,6 +2909,7 @@ async function startServer() {
           channelType: v.value.channelType,
           shortcode: v.value.shortcode,
           accountNumber: v.value.accountNumber,
+          bankName: v.value.bankName ?? '',
           displayName: v.value.displayName,
           instructions: v.value.instructions,
           status: 'pending',
@@ -3065,7 +2950,7 @@ async function startServer() {
       await db.transaction(async (tx) => {
         if (decision === 'approve') {
           const current = (await tx.select().from(billingPaymentChannels).where(eq(billingPaymentChannels.status, 'active')))
-            .filter((c) => c.branchId === row.branchId);
+            .filter((c) => c.branchId === row.branchId && c.channelType === row.channelType);
           for (const c of current) {
             previous = `${c.channelType} ${c.shortcode}`;
             await tx.update(billingPaymentChannels).set({ status: 'retired', retiredAt: new Date() }).where(eq(billingPaymentChannels.id, c.id));
@@ -3925,7 +3810,7 @@ async function startServer() {
       if (dup[0]) return sendSafeError(res, 409, 'A product with that SKU already exists.');
       const row = (await db.insert(commerceProducts).values({
         sku: p.sku, name: p.name, category: p.category, description: p.description, priceKes: p.priceKes,
-        imageUrl: p.imageUrl, variantsJson: variantsFrom(p.sizes), active: true,
+        imageUrl: p.imageUrl, variantsJson: variantsFrom(p.sizes), active: true, joiningTee: p.joiningTee === true,
       }).returning())[0]!;
       await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'PRODUCT_CREATED', 'commerce_products', row.id, `${row.sku} ${row.name} KES ${row.priceKes}`));
       res.status(201).json({ product: row });
@@ -4336,6 +4221,9 @@ async function startServer() {
   registerMediaRoutes(app, deps);
   registerAuthorityRoutes(app, deps);
   registerAccessRoutes(app, deps, SEO_BASE || null);
+  registerShopRoutes(app, deps);
+  registerPoolFeeRoutes(app, deps);
+  registerPolicyRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';

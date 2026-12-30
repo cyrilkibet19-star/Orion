@@ -96,14 +96,18 @@ CREATE INDEX IF NOT EXISTS idx_memberships_user ON core_memberships (user_id);
 --    COALESCE maps the organisation default to 0 so the uniqueness also covers it.
 DO $$ BEGIN
   IF to_regclass('billing_payment_channels') IS NOT NULL THEN
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_active
-      ON billing_payment_channels ((COALESCE(branch_id, 0))) WHERE status = 'active';
-    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_pending
-      ON billing_payment_channels ((COALESCE(branch_id, 0))) WHERE status = 'pending';
+    -- One of each kind (Till, Paybill, Send Money, bank) per venue, so families can be shown several.
+    DROP INDEX IF EXISTS uq_payment_channel_active;
+    DROP INDEX IF EXISTS uq_payment_channel_pending;
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_active_type
+      ON billing_payment_channels ((COALESCE(branch_id, 0)), channel_type) WHERE status = 'active';
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_payment_channel_pending_type
+      ON billing_payment_channels ((COALESCE(branch_id, 0)), channel_type) WHERE status = 'pending';
     ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_type;
-    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_type CHECK (channel_type IN ('till','paybill'));
+    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_type CHECK (channel_type IN ('till','paybill','send_money','bank'));
     ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_shortcode;
-    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_shortcode CHECK (shortcode ~ '^[0-9]{5,7}$');
+    ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_shortcode CHECK (
+      CASE channel_type WHEN 'send_money' THEN shortcode ~ '^0[17][0-9]{8}$' WHEN 'bank' THEN shortcode ~ '^[0-9]{5,20}$' ELSE shortcode ~ '^[0-9]{5,7}$' END);
     ALTER TABLE billing_payment_channels DROP CONSTRAINT IF EXISTS chk_channel_status;
     ALTER TABLE billing_payment_channels ADD CONSTRAINT chk_channel_status CHECK (status IN ('pending','active','retired','rejected'));
   END IF;
@@ -199,5 +203,21 @@ DO $$ BEGIN
   ALTER TABLE ops_slots ADD CONSTRAINT chk_slot_kind CHECK (kind IN ('regular','special','private'));
   ALTER TABLE ops_slot_bookings DROP CONSTRAINT IF EXISTS chk_booking_confirmation;
   ALTER TABLE ops_slot_bookings ADD CONSTRAINT chk_booking_confirmation CHECK (confirmation IN ('awaiting','confirmed'));
+END $$;
+
+-- 11. Pool fee logs, shop orders.
+DO $$ BEGIN
+  IF to_regclass('pool_fee_logs') IS NOT NULL THEN
+    ALTER TABLE pool_fee_logs DROP CONSTRAINT IF EXISTS chk_pool_fee_log;
+    ALTER TABLE pool_fee_logs ADD CONSTRAINT chk_pool_fee_log CHECK (kind IN ('upfront','daily') AND days BETWEEN 1 AND 366 AND (kind = 'upfront' OR days = 1) AND (amount_kes IS NULL OR amount_kes >= 0));
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pool_daily ON pool_fee_logs (swimmer_id, branch_id, start_date) WHERE kind = 'daily' AND voided_at IS NULL;
+    -- A family may log the same receipt once per swimmer, never twice for one swimmer.
+    CREATE UNIQUE INDEX IF NOT EXISTS uq_pool_reference ON pool_fee_logs (swimmer_id, upper(reference)) WHERE kind = 'upfront' AND reference <> '' AND voided_at IS NULL;
+  END IF;
+  IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'commerce_orders' AND column_name = 'kind') THEN
+    ALTER TABLE commerce_orders DROP CONSTRAINT IF EXISTS chk_order_values;
+    ALTER TABLE commerce_orders ADD CONSTRAINT chk_order_values CHECK (
+      kind IN ('shop','joining') AND payment_status IN ('unpaid','paid') AND fulfilment_status IN ('pending','ready_for_collection','completed','cancelled'));
+  END IF;
 END $$;
 COMMIT;

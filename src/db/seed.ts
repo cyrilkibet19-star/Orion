@@ -41,6 +41,8 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'calendar:edit',
   ],
   branch_finance_admin: [
+    'pool:tracking',
+    'shop:take_payment',
     'coach:assess',
     'ops:special_sessions',
     'finance:add_charge',
@@ -69,6 +71,9 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   general_manager: [
+    'pool:tracking',
+    'shop:take_payment',
+    'policies:manage',
     'coach:assess',
     'ops:special_sessions',
     'finance:add_charge',
@@ -101,6 +106,9 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:verify',
   ],
   owner: [
+    'pool:tracking',
+    'shop:take_payment',
+    'policies:manage',
     'coach:assess',
     'ops:special_sessions',
     'finance:add_charge',
@@ -138,6 +146,9 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
     'finance:daraja',
   ],
   superadmin: [
+    'pool:tracking',
+    'shop:take_payment',
+    'policies:manage',
     'ops:special_sessions',
     'finance:add_charge',
     'finance:waiver_propose',

@@ -20,7 +20,7 @@ export interface PlanSwimmer {
   id: number; firstName: string; lastName: string; programmeId: number | null; programmeName: string;
   wish: { slotIds: number[]; months: number; startDate: string } | null; picks: Pick[];
   plan: { sessionsPerWeek: number; monthlyFeeKes: number; startDate: string; endDate: string } | null;
-  expiredOn: string | null; canRenew: boolean; renewalDue: boolean; needsDays: boolean; daysLeftToPick: number;
+  poolDaysLeft?: number; expiredOn: string | null; canRenew: boolean; renewalDue: boolean; needsDays: boolean; daysLeftToPick: number;
 }
 export interface PlanData extends PlanOptions { active: boolean; swimmers: PlanSwimmer[] }
 

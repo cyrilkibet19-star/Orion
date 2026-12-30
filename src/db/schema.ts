@@ -130,6 +130,7 @@ export const crmAccounts = pgTable('crm_accounts', {
 
 export interface PlanWish { slotIds: number[]; months: number; startDate: string }
 
+export interface KitWish { productId: number; productName: string; size: string; priceKes: number }
 export const crmSwimmers = pgTable('crm_swimmers', {
   id: serial('id').primaryKey(),
   accountId: integer('account_id')
@@ -147,6 +148,8 @@ export const crmSwimmers = pgTable('crm_swimmers', {
   programmeId: integer('programme_id'),
   // Training days chosen before the account is approved. Turned into bookings and a plan on approval.
   planWish: jsonb('plan_wish').$type<PlanWish | null>(),
+  // Joining t-shirt chosen before approval, with the price shown at the time. Ordered on approval.
+  kitWish: jsonb('kit_wish').$type<KitWish | null>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -335,13 +338,16 @@ export const commerceProducts = pgTable('commerce_products', {
   imageUrl: text('image_url').notNull(),
   variantsJson: jsonb('variants_json').$type<ProductVariantStock[]>().notNull().default([]),
   active: boolean('active').notNull().default(true),
+  /** Offered to new swimmers as their joining t-shirt. */
+  joiningTee: boolean('joining_tee').notNull().default(false),
 });
 
 export interface OrderLineItem {
   productId: number;
   productName: string;
   size: string;
-  swimmerId: number;
+  /** null: for an adult (swimmerName holds their name). */
+  swimmerId: number | null;
   swimmerName: string;
   qty: number;
   unitPriceKes: number;
@@ -362,6 +368,15 @@ export const commerceOrders = pgTable('commerce_orders', {
   paymentStatus: text('payment_status').notNull().default('unpaid'), // unpaid | paid
   fulfilmentStatus: text('fulfilment_status').notNull().default('pending'), // pending | ready_for_collection | completed
   fulfilledBy: text('fulfilled_by').notNull().default(''),
+  // shop: paid on its own, outside the training balance. joining: on the balance, handed over when it is cleared.
+  kind: text('kind').notNull().default('shop'),
+  contactPhone: text('contact_phone').notNull().default(''),
+  calledAt: timestamp('called_at'),
+  calledByEmail: text('called_by_email').notNull().default(''),
+  paidMethod: text('paid_method').notNull().default(''),
+  paidRef: text('paid_ref').notNull().default(''),
+  paidAt: timestamp('paid_at'),
+  paidByEmail: text('paid_by_email').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -499,7 +514,10 @@ export const crmSignedForms = pgTable('crm_signed_forms', {
 export const billingPaymentChannels = pgTable('billing_payment_channels', {
   id: serial('id').primaryKey(),
   branchId: integer('branch_id').references(() => coreBranches.id),
-  channelType: text('channel_type').notNull(), // till | paybill
+  channelType: text('channel_type').notNull(), // till | paybill | send_money | bank
+  /** Approved details can be shown to or hidden from families at any time. */
+  visible: boolean('visible').notNull().default(true),
+  bankName: text('bank_name').notNull().default(''),
   shortcode: text('shortcode').notNull(), // Till number or Paybill business number (5-7 digits)
   // Paybill only. Blank = each family pays with its own Orion account code.
   accountNumber: text('account_number').notNull().default(''),
@@ -685,3 +703,37 @@ export const mediaFiles = pgTable('media_files', {
   uploadedByEmail: text('uploaded_by_email').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+/** Staff only. What families say they paid the pool. Never part of Orion balances. */
+export const poolFeeLogs = pgTable('pool_fee_logs', {
+  id: serial('id').primaryKey(),
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id).notNull(),
+  branchId: integer('branch_id').references(() => coreBranches.id).notNull(),
+  kind: text('kind').notNull(), // upfront | daily
+  days: integer('days').notNull().default(1),
+  startDate: text('start_date').notNull(), // upfront: first day it covers. daily: the day paid.
+  amountKes: integer('amount_kes'),
+  reference: text('reference').notNull().default(''),
+  note: text('note').notNull().default(''),
+  recordedByEmail: text('recorded_by_email').notNull(),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  voidedAt: timestamp('voided_at'),
+  voidedByEmail: text('voided_by_email').notNull().default(''),
+  voidReason: text('void_reason').notNull().default(''),
+});
+
+export const policyVersions = pgTable('policy_versions', {
+  id: serial('id').primaryKey(),
+  version: integer('version').notNull().unique(),
+  sectionsJson: jsonb('sections_json').$type<Array<{ id: string; title: string; body: string }>>().notNull(),
+  figuresJson: jsonb('figures_json').$type<Record<string, string>>().notNull().default({}),
+  changeNote: text('change_note').notNull().default(''),
+  publishedByEmail: text('published_by_email').notNull(),
+  publishedAt: timestamp('published_at').defaultNow().notNull(),
+});
+export const policyReads = pgTable('policy_reads', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id').references(() => crmAccounts.id).notNull(),
+  version: integer('version').notNull(),
+  readAt: timestamp('read_at').defaultNow().notNull(),
+}, (t) => [uniqueIndex('uq_policy_read').on(t.accountId, t.version)]);

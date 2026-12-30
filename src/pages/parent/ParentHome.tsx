@@ -1,16 +1,17 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, Calendar, CalendarDays, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
+import { ArrowRight, BookOpen, Calendar, CalendarDays, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
+import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { slotTime, type PlanData } from '../../components/TrainingDays';
 import { dateLabel } from '../../shared/billing';
 import { STAGE_LABEL, STAGE_STEPS, swimmerStatusLabel, type OnboardingStage } from '../../shared/onboarding';
 
 export interface ParentOverviewData {
-  account: { accountCode: string; guardianName: string; onboardingStatus: string; statusReason: string } | null;
+  account: { branchId: number; accountCode: string; guardianName: string; onboardingStatus: string; statusReason: string } | null;
   stage: OnboardingStage;
   documents: { signed: number; total: number };
   notices: Array<{ id: number; subject: string; message: string; createdAt: string }>;
@@ -18,6 +19,7 @@ export interface ParentOverviewData {
   swimmers: Array<{ id: number; firstName: string; lastName: string; dob: string; swimCloudUrl: string; currentGroupId: number | null; enrolmentStatus: string }>;
   swimmerAssessments?: Array<{ id: number; swimmerId: number; status: string; scheduledFor: string; coachName: string; venueName: string }>;
   groups: Array<{ id: number; name: string }>;
+  policy: { version: number; changeNote: string; unread: boolean } | null;
   balanceKes: number;
   creditKes: number;
 }
@@ -71,6 +73,7 @@ export default function ParentHome() {
     if (needDays.length > 0) todo.push({ to: '/parent/training', icon: Waves, title: `Pick training days for ${names(needDays)}`, text: 'Training starts once days are picked.' });
     if (leftToPick.length > 0) todo.push({ to: '/parent/training', icon: Waves, title: `Pick another day for ${names(leftToPick)}`, text: 'Already paid for in the plan.' });
     if (renew.length > 0) todo.push({ to: '/parent/training', icon: RefreshCw, title: `Renew training for ${names(renew)}`, text: renew[0]!.expiredOn ? `The plan ended on ${dateLabel(renew[0]!.expiredOn)}.` : `The plan ends on ${dateLabel(renew[0]!.plan!.endDate)}.` });
+    if (data.policy?.unread) todo.push({ to: '/parent/policies', icon: BookOpen, title: data.policy.version > 1 ? 'Club policies were updated' : 'Read the club policies', text: data.policy.changeNote || 'A few minutes. Then tap to confirm.' });
     if (data.balanceKes > 0) todo.push({ to: '/parent/payments', icon: CreditCard, title: `Pay KES ${data.balanceKes.toLocaleString()}`, text: 'Pay by M-Pesa, then send us the confirmation.' });
   }
   const suggestions = plan && !closed
@@ -105,13 +108,23 @@ export default function ParentHome() {
         </section>
       )}
 
+      {plan?.active && (
+        <section aria-label="Pool charges" className="rounded-2xl border border-amber-300 bg-amber-50 p-4 sm:p-5">
+          <h2 className="font-display text-base font-bold text-amber-950">Reminder: pool charges</h2>
+          <p className="mt-1 text-sm text-amber-950">Pool charges are separate from your Orion fees. Pay the pool <strong>each day your swimmer trains</strong>, or <strong>upfront</strong> for the number of days you choose from your subscription.</p>
+          {plan.swimmers.some((s) => (s.poolDaysLeft ?? 0) > 0) && <ul className="mt-2 text-sm text-amber-950">{plan.swimmers.filter((s) => (s.poolDaysLeft ?? 0) > 0).map((s) => <li key={s.id}><strong>{s.firstName}</strong>: {s.poolDaysLeft} pool day{s.poolDaysLeft === 1 ? '' : 's'} left in this subscription</li>)}</ul>}
+          <p className="mt-2 text-sm text-amber-950">Paid upfront? Share the receipt with Orion so we can track your days and tell you when to top up.</p>
+          <PoolChargesNotice branchId={acc?.branchId} className="mt-3 bg-white" />
+        </section>
+      )}
+
       {stage === 'draft' && data.swimmers.length === 0 && <p className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700">Did Orion staff sign you up? You are signed in as <strong className="break-all">{session?.user.email}</strong>. If you gave them a different Google email, sign out and use that one.</p>}
 
       {acc && (
         <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {([
             ['/parent/training', Waves, 'Change training days'], ['/parent/payments', CreditCard, 'Pay or see receipts'], ['/parent/calendar', CalendarDays, 'Calendar'], ['/parent/events', Calendar, 'Galas and camps'],
-            ['/parent/shop', ShoppingBag, 'Buy kit'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'],
+            ['/parent/shop', ShoppingBag, 'Shop'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'], ['/parent/policies', BookOpen, 'Club policies'],
           ] as const).map(([to, Icon, text]) => (
             <Link key={to} to={to} className="flex min-h-16 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold leading-tight text-[#0B1F3A]"><Icon className="h-5 w-5 shrink-0 text-[#0284C7]" />{text}</Link>
           ))}

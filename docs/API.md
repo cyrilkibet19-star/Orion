@@ -30,7 +30,6 @@
 | POST | `/api/parent/swimmers` | Parent (own account) |  | Both |
 | PUT | `/api/parent/swimmers/:id/medical` | Parent (own account) |  | Both |
 | POST | `/api/parent/payments/submit` | Parent (own account) |  | Both |
-| POST | `/api/parent/shop/checkout` | Parent (own account) |  | Both |
 | PUT | `/api/parent/preferences` | Coach or admin (venue-scoped) |  | Both |
 | GET | `/api/parent/forms` | Parent (own account) |  | Both |
 | POST | `/api/parent/forms/sign` | Parent (own account) |  | Both |
@@ -44,6 +43,10 @@
 | POST | `/api/parent/plan/quote` | Parent (own account) |  | Both |
 | POST | `/api/parent/plan/confirm` | Parent (own account) |  | Both |
 | PUT | `/api/parent/plan/squad` | Parent (own account) |  | Both |
+| GET | `/api/parent/policies` | Parent (own account) |  | Both |
+| POST | `/api/parent/policies/read` | Parent (own account) |  | Both |
+| POST | `/api/parent/shop/checkout` | Parent (own account) |  | Both |
+| PUT | `/api/parent/swimmers/:id/kit` | Parent (own account) |  | Both |
 
 ## Calendar (all signed-in users)
 
@@ -102,8 +105,6 @@
 | POST | `/api/admin/finance/runs` | Admin (MFA, venue-scoped) | `finance:runs` | Staff host only |
 | GET | `/api/admin/finance/verify` | Admin (MFA, venue-scoped) | `finance:verify` | Staff host only |
 | POST | `/api/admin/finance/verify` | Admin (MFA, venue-scoped) | `finance:verify` | Staff host only |
-| GET | `/api/admin/shop` | Admin (MFA, venue-scoped) | `admin:shop` | Staff host only |
-| POST | `/api/admin/shop/orders/:id/fulfil` | Admin (MFA, venue-scoped) | `admin:shop` | Staff host only |
 | GET | `/api/admin/comms` | Admin (MFA, venue-scoped) | `admin:comms` | Staff host only |
 | POST | `/api/admin/comms/broadcast` | Admin (MFA, venue-scoped) | `admin:comms` | Staff host only |
 | GET | `/api/admin/attendance/conflicts` | Admin (MFA, venue-scoped) | `admin:conflicts` | Staff host only |
@@ -117,6 +118,7 @@
 | POST | `/api/admin/assisted/accounts/:id/swimmers` | Admin (MFA, venue-scoped) | `admin:assisted_onboard` | Staff host only |
 | POST | `/api/admin/assisted/forms/sign` | Admin (MFA, venue-scoped) | `admin:assisted_onboard` | Staff host only |
 | POST | `/api/admin/assisted/accounts/:id/submit` | Admin (MFA, venue-scoped) | `admin:assisted_onboard` | Staff host only |
+| POST | `/api/admin/payment-channels/:id/visibility` | Admin (MFA, venue-scoped) | `finance:payment_settings` | Staff host only |
 | GET | `/api/admin/payment-channels` | Admin (MFA, venue-scoped) | `finance:payment_settings` | Staff host only |
 | POST | `/api/admin/payment-channels` | Admin (MFA, venue-scoped) | `finance:payment_settings` | Staff host only |
 | POST | `/api/admin/payment-channels/:id/decide` | Admin (MFA, venue-scoped) | `finance:payment_approve` | Staff host only |
@@ -145,6 +147,15 @@
 | POST | `/api/admin/accounts/:id/plan/quote` | Admin (MFA, venue-scoped) | `ops:slots_manage` | Staff host only |
 | POST | `/api/admin/accounts/:id/plan/confirm` | Admin (MFA, venue-scoped) | `ops:slots_manage` | Staff host only |
 | PUT | `/api/admin/accounts/:id/plan/squad` | Admin (MFA, venue-scoped) | `ops:slots_manage` | Staff host only |
+| GET | `/api/admin/policies` | Admin (MFA, venue-scoped) | `policies:manage` | Staff host only |
+| PUT | `/api/admin/policies/draft` | Admin (MFA, venue-scoped) | `policies:manage` | Staff host only |
+| POST | `/api/admin/policies/publish` | Admin (MFA, venue-scoped) | `policies:manage` | Staff host only |
+| GET | `/api/admin/pool-fees` | Admin (MFA, venue-scoped) | `pool:tracking` | Staff host only |
+| POST | `/api/admin/pool-fees` | Admin (MFA, venue-scoped) | `pool:tracking` | Staff host only |
+| POST | `/api/admin/pool-fees/:id/void` | Admin (MFA, venue-scoped) | `pool:tracking` | Staff host only |
+| PUT | `/api/admin/accounts/:id/swimmers/:swimmerId/kit` | Admin (MFA, venue-scoped) | `admin:assisted_onboard` | Staff host only |
+| GET | `/api/admin/shop/to-call` | Admin (MFA, venue-scoped) | `admin:shop` | Staff host only |
+| GET | `/api/admin/shop` | Admin (MFA, venue-scoped) | `admin:shop` | Staff host only |
 
 ## Superadmin
 
@@ -214,6 +225,9 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `owner:dashboard` |  |  |  |  | ✓ | ✓ |
 | `parent:read` | ✓ |  |  |  |  | ✓ |
 | `parent:write` | ✓ |  |  |  |  | ✓ |
+| `policies:manage` |  |  |  | ✓ | ✓ | ✓ |
+| `pool:tracking` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `shop:manage_catalog` |  |  |  | ✓ | ✓ | ✓ |
 | `shop:order` | ✓ |  |  |  |  | ✓ |
+| `shop:take_payment` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `superadmin:all` |  |  |  |  |  | ✓ |

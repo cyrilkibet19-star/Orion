@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { CalendarDays, ClipboardCheck, Inbox, ListChecks, Sparkles, UserPlus, Waves } from 'lucide-react';
+import { CalendarDays, ClipboardCheck, Inbox, ListChecks, Phone, Sparkles, Ticket, UserPlus, Waves } from 'lucide-react';
 import { useCapabilities } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
 import { authFetch } from '../../lib/firebase';
@@ -15,6 +15,9 @@ export default function AdminToday() {
   useEffect(() => {
     authFetch('/api/staff/slots').then((r) => r.json()).then((d) => setSlots(d.slots ?? [])).catch(() => setSlots([]));
   }, []);
+  const shop = has('admin:shop');
+  const [toCall, setToCall] = useState(0);
+  useEffect(() => { if (shop) authFetch('/api/admin/shop/to-call').then((r) => r.json()).then((d) => setToCall(d.toCall ?? 0)).catch(() => {}); }, [shop]);
   const todays = (slots ?? []).filter((s) => s.status === 'active' && s.dayOfWeek === dayOfWeekOf(today) && today >= s.effectiveFrom && (!s.effectiveTo || today <= s.effectiveTo)).sort((a, b) => a.startTime.localeCompare(b.startTime));
   return (
     <div className="space-y-5">
@@ -22,8 +25,9 @@ export default function AdminToday() {
         <h1 className="font-display text-xl font-bold text-[#0B1F3A]">Today</h1>
         <p className="text-sm text-slate-600">{new Date(`${today}T00:00:00Z`).toLocaleDateString('en-KE', { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}</p>
       </div>
+      {toCall > 0 && <Link to="/admin/shop" className="flex min-h-14 items-center gap-3 rounded-xl bg-[#0284C7] px-4 text-sm font-bold text-white"><Phone className="h-5 w-5 shrink-0" />{toCall} new shop order{toCall === 1 ? '' : 's'}: call the customer</Link>}
       <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
-        {([['/admin/assisted', UserPlus, 'Help a client sign up', 'admin:assisted_onboard'], ['/admin/inbox', Inbox, 'Client approvals', 'admin:inbox'], ['/admin/slot-picks', ListChecks, 'Slot picks', 'ops:slots_manage'], ['/admin/special-sessions', Sparkles, 'Special session', 'ops:special_sessions']] as const).filter((x) => has(x[3])).map(([to, Icon, text]) => (
+        {([['/admin/assisted', UserPlus, 'Help a client sign up', 'admin:assisted_onboard'], ['/admin/inbox', Inbox, 'Client approvals', 'admin:inbox'], ['/admin/slot-picks', ListChecks, 'Slot picks', 'ops:slots_manage'], ['/admin/special-sessions', Sparkles, 'Special session', 'ops:special_sessions'], ['/admin/pool-fees', Ticket, 'Pool charges', 'pool:tracking']] as const).filter((x) => has(x[3])).map(([to, Icon, text]) => (
           <Link key={to} to={to} className="flex min-h-16 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold leading-tight text-[#0B1F3A]"><Icon className="h-5 w-5 shrink-0 text-[#0284C7]" />{text}</Link>
         ))}
       </nav>

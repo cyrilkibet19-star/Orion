@@ -9,6 +9,7 @@ import {
   type BillingRules, type Quote, type QuoteContext, type Tier,
 } from '../shared/billing.ts';
 import { WEEKS_PER_MONTH } from '../shared/fees.ts';
+import { poolDays } from '../shared/poolFees.ts';
 import { overrideAppliesTo } from '../shared/onboarding.ts';
 import { BOOKABLE_ACCOUNT_STATUSES, DAY_NAMES, addDays, bookingOutcome, isValidDate, swimmerClash, todayInNairobi } from '../shared/slots.ts';
 import { HttpError, raiseInvoice, type Tx } from './money.ts';
@@ -105,6 +106,8 @@ export async function planView(account: Account) {
     db.select().from(billingSubscriptions).where(and(inArray(billingSubscriptions.swimmerId, ids), eq(billingSubscriptions.status, 'active'), lt(billingSubscriptions.endDate, today))).orderBy(desc(billingSubscriptions.endDate)),
   ]);
   const active = BOOKABLE_ACCOUNT_STATUSES.includes(account.onboardingStatus);
+  const closures = await db.select().from(opsCalendarEvents).where(and(eq(opsCalendarEvents.kind, 'closure'), eq(opsCalendarEvents.status, 'active')));
+  const isClosed = (d: string) => closures.some((c) => (c.branchId === null || c.branchId === account.branchId) && c.startDate <= d && d <= c.endDate);
   const rows = [];
   for (const sw of swimmers) {
     const mine = periods.filter((p) => p.swimmerId === sw.id);
@@ -118,6 +121,8 @@ export async function planView(account: Account) {
       wish: sw.planWish,
       picks: picks.map(({ b, s }) => ({ bookingId: b.id, slotId: s.id, title: s.title, dayOfWeek: s.dayOfWeek, startTime: s.startTime, endTime: s.endTime, coachName: s.coachName, status: b.status, confirmation: b.confirmation, startsOn: b.startsOn, endsOn: b.endsOn })),
       plan: plan && { sessionsPerWeek: plan.sessionsPerWeek, monthlyFeeKes: plan.monthlyFeeKes, startDate: plan.startDate, endDate: last!.endDate },
+      // Pool days still to come, so the family knows how many they could pay the pool for upfront.
+      poolDaysLeft: last ? poolDays(picks.filter((x) => x.b.status === 'booked').map(({ b, s }) => ({ ...s, startsOn: b.startsOn, endsOn: b.endsOn })), today, last.endDate, isClosed).length : 0,
       expiredOn: expired ? past.find((p) => p.swimmerId === sw.id)!.endDate : null,
       canRenew: mine.length === 1 && plan!.endDate <= addDays(today, 31),
       renewalDue: expired || (mine.length === 1 && plan!.endDate <= addDays(today, opts.rules.renewalNoticeDays)),

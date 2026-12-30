@@ -90,8 +90,7 @@ export function validatePoolCharge(input: unknown, partial = false): Result<Part
 }
 
 export interface ProductInput {
-  sku: string; name: string; category: string; description: string; priceKes: number; imageUrl: string; sizes: string[];
-}
+  sku: string; name: string; category: string; description: string; priceKes: number; imageUrl: string; sizes: string[]; joiningTee?: boolean }
 const IMG_RE = /^(https:\/\/[^\s"'<>]+|\/assets\/[A-Za-z0-9_\-./]+|\/api\/public\/media\/[a-f0-9]{32})$/;
 export function validateProduct(input: unknown, partial = false): Result<Partial<ProductInput>> {
   const b = (input ?? {}) as Record<string, unknown>;
@@ -124,6 +123,10 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
     const clean = sizes.map((s) => str(s, 20));
     if (clean.some((s) => !s) || new Set(clean).size !== clean.length) return { ok: false, error: 'Sizes must be non-empty and unique.' };
     out.sizes = clean;
+  }
+  if (b['joiningTee'] !== undefined) {
+    if (typeof b['joiningTee'] !== 'boolean') return { ok: false, error: 'Choose whether this is a joining t-shirt.' };
+    out.joiningTee = b['joiningTee'];
   }
   return { ok: true, value: out };
 }
@@ -195,3 +198,6 @@ export function validateEvent(input: unknown): Result<EventInput> {
   }
   return { ok: true, value: out };
 }
+
+/** How a shop order was paid. */
+export const ORDER_PAY_METHODS: Record<string, string> = { mpesa: 'M-Pesa', bank: 'Bank transfer', card: 'Card', cash: 'Cash' };

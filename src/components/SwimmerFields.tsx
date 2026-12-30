@@ -14,6 +14,8 @@ export interface SwimmerDraft {
   /** Squad and training days (sign-up wizard). 0 = not chosen. */
   programmeId?: number;
   slotIds?: number[];
+  /** Joining t-shirt. */
+  kit?: { productId: number; size: string } | null;
 }
 
 export const blankSwimmer = (lastName = ''): SwimmerDraft => ({

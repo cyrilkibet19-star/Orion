@@ -23,6 +23,8 @@ import {
   Settings,
   ShieldAlert,
   ShoppingBag,
+  BookOpen,
+  Ticket,
   UserCheck,
   Users,
   Waves,
@@ -62,6 +64,7 @@ const SUPERADMIN_JUMP_GROUPS = [
       { path: '/parent/onboarding', label: 'Parent · Onboarding' },
       { path: '/parent/training', label: 'Parent · Training days' },
       { path: '/parent/documents', label: 'Parent · Documents & Signatures' },
+      { path: '/parent/policies', label: 'Parent · Club policies' },
       { path: '/parent/health', label: 'Parent · Health information' },
       { path: '/parent/calendar', label: 'Parent · Calendar' },
       { path: '/parent/payments', label: 'Parent · Payments' },
@@ -110,6 +113,8 @@ const SUPERADMIN_JUMP_GROUPS = [
       { path: '/admin/finance/runs', label: 'Finance · Billing Runs' },
       { path: '/admin/finance/verify', label: 'Finance · Payment Verify' },
       { path: '/admin/finance/daraja', label: 'Finance · Daraja Queue' },
+      { path: '/admin/pool-fees', label: 'Admin · Pool charges tracking' },
+      { path: '/admin/policies', label: 'Admin · Club policies' },
       { path: '/admin/shop', label: 'Admin · Shop Fulfilment' },
       { path: '/admin/events', label: 'Admin · Events & Camps' },
       { path: '/admin/comms', label: 'Admin · Comms Centre' },
@@ -242,6 +247,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
     { to: '/parent/health', label: 'Health', icon: HeartPulse },
     { to: '/parent/shop', label: 'Shop', icon: ShoppingBag },
     { to: '/parent/events', label: 'Events', icon: Calendar },
+    { to: '/parent/policies', label: 'Policies', icon: BookOpen },
   ];
 
   return (
@@ -407,6 +413,7 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
         { to: '/admin/slots', label: 'Slots', icon: Clock, show: isSuperadmin || has('ops:slots_view') },
         { to: '/admin/special-sessions', label: 'Special & Private', icon: Sparkles, show: isSuperadmin || has('ops:special_sessions') },
         { to: '/admin/attendance', label: 'Attendance', icon: ClipboardCheck, show: isSuperadmin || has('attendance:record') },
+        { to: '/admin/pool-fees', label: 'Pool Charges', icon: Ticket, show: isSuperadmin || has('pool:tracking') },
         { to: '/admin/calendar', label: 'Calendar', icon: CalendarDays, show: true },
         { to: '/admin', label: 'Owner Exceptions', icon: ShieldAlert, show: isSuperadmin || has('owner:dashboard'), end: true },
         { to: '/admin/inbox', label: 'Client Approvals', icon: Inbox, show: isSuperadmin || has('admin:inbox') },
@@ -431,7 +438,8 @@ export const AdminShell: React.FC<{ children: React.ReactNode }> = ({ children }
     {
       label: 'Commerce & Comms',
       items: [
-        { to: '/admin/shop', label: 'Shop Fulfilment', icon: ShoppingBag, show: isSuperadmin || has('admin:shop') },
+        { to: '/admin/shop', label: 'Shop', icon: ShoppingBag, show: isSuperadmin || has('admin:shop') },
+        { to: '/admin/policies', label: 'Club Policies', icon: BookOpen, show: isSuperadmin || has('policies:manage') },
         { to: '/admin/events', label: 'Events & Camps', icon: Calendar, show: isSuperadmin || has('admin:events') },
         { to: '/admin/comms', label: 'Comms Centre', icon: MessageSquare, show: isSuperadmin || has('admin:comms') },
       ],

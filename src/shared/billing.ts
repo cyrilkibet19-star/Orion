@@ -190,8 +190,9 @@ export function quoteChange(periods: Period[], slots: SlotShape[], added: SlotSh
   const lines: QuoteLine[] = [];
   periods.forEach((p, i) => {
     const diff = Math.max(0, t.tier.monthlyFeeKes - p.monthlyFeeKes);
-    if (slots.length <= p.sessionsPerWeek || diff === 0) return;
+    if (slots.length <= p.sessionsPerWeek) return;
     let month = monthOf(p.startDate);
+    if (diff === 0) return;
     if (i === 0) {
       const ref = p.startDate > ctx.today ? p.startDate : ctx.today;
       month = monthOf(ref);
