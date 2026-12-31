@@ -126,6 +126,14 @@ export function registerEventRoutes(app: Express, d: Deps) {
       if (Object.keys(patch).length === 0) throw new HttpError(400, 'Nothing to change.');
       const row = (await tx.update(eventsGalas).set(patch).where(eq(eventsGalas.id, cur.id)).returning())[0]!;
       const verb = active === false ? 'removed' : active === true ? 'restored' : 'updated';
+      // Families who are coming must hear that it is off, back on, or at another time or place.
+      const moved = ['eventDate', 'endDate', 'venue'].some((k) => row[k as 'venue'] !== cur[k as 'venue']);
+      if (!eventOver(row, todayInNairobi()) && (row.active !== cur.active || (row.active && moved))) {
+        const ids = [...new Set((await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, cur.id))).map((r) => r.accountId))];
+        const when = `${dateLabel(row.eventDate)}${row.endDate ? ` to ${dateLabel(row.endDate)}` : ''}${row.venue ? `, ${row.venue}` : ''}`;
+        for (const a of ids.length ? await tx.select().from(crmAccounts).where(inArray(crmAccounts.id, ids)) : [])
+          await notifyFamily(tx, a, !row.active ? `Cancelled: ${row.title}` : moved ? `Changed: ${row.title}` : `Back on: ${row.title}`, !row.active ? `${row.title} on ${when} is cancelled.` : `${row.title}: ${when}.`, ctx.user.email, '/parent/events');
+      }
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_' + verb.toUpperCase(), 'events_galas', cur.id, `"${row.title}" ${verb}${row.payPhone !== cur.payPhone ? `, pay number ${cur.payPhone || 'none'} to ${row.payPhone || 'none'}` : ''}`));
       return row;
     });
@@ -279,7 +287,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
         await tx.update(eventsRegistrations).set({ feeKes: amountKes, paymentStatus: amountKes === 0 ? 'free' : 'unpaid' }).where(eq(eventsRegistrations.id, r.id));
         families.set(r.accountId, [...(families.get(r.accountId) ?? []), `${r.swimmerName}: ${amountKes === 0 ? 'no fee' : `KES ${amountKes.toLocaleString()}`}`]);
       }
-      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Fees for your entries: ${e.title}`, `${lines.join('\n')}\nOpen the gala card to see where to pay and to paste your payment message. Please pay by ${dateLabel(dueDate)}.`, ctx.user.email);
+      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Fees for your entries: ${e.title}`, `${lines.join('\n')}\nOpen the gala card to see where to pay and to paste your payment message. Please pay by ${dateLabel(dueDate)}.`, ctx.user.email, '/parent/events');
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_FEES_SENT', 'events_galas', e.id, `"${e.title}": fees for the entries of ${regs.length} swimmers`));
       return regs.length;
     });
@@ -304,7 +312,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
       await tx.update(eventsRegistrations).set(received ? { paymentStatus: 'paid' } : { paymentStatus: 'unpaid', paymentMessage: '' }).where(inArray(eventsRegistrations.id, ids));
       const who = regs.map((r) => r.swimmerName).join(', '), total = `KES ${regs.reduce((n, r) => n + r.feeKes!, 0).toLocaleString()}`;
       const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, regs[0]!.accountId)))[0]!;
-      await notifyFamily(tx, account, received ? `Payment received: ${e.title}` : `Payment not found: ${e.title}`, received ? `We received ${total} for ${who}. Thank you.` : `We could not find your payment of ${total} for ${who}. Please check it and paste the payment message in the gala card again, or contact Orion.`, ctx.user.email);
+      await notifyFamily(tx, account, received ? `Payment received: ${e.title}` : `Payment not found: ${e.title}`, received ? `We received ${total} for ${who}. Thank you.` : `We could not find your payment of ${total} for ${who}. Please check it and paste the payment message in the gala card again, or contact Orion.`, ctx.user.email, '/parent/events');
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, received ? 'EVENT_FEE_RECEIVED' : 'EVENT_FEE_NOT_RECEIVED', 'events_galas', e.id, `"${e.title}": ${total} for ${who}${regs[0]!.paymentMessage ? `, code ${mpesaCode(regs[0]!.paymentMessage) || 'none'}` : ''}`));
     });
     res.json({ ok: true });

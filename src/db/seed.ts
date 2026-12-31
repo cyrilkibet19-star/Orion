@@ -74,6 +74,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   general_manager: [
     'admin:insights',
     'config:contact',
+    'config:notifications',
     'pool:tracking',
     'shop:take_payment',
     'policies:manage',
@@ -111,6 +112,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   owner: [
     'admin:insights',
     'config:contact',
+    'config:notifications',
     'pool:tracking',
     'shop:take_payment',
     'policies:manage',
@@ -153,6 +155,7 @@ export const ROLE_CAPABILITIES: Record<string, string[]> = {
   superadmin: [
     'admin:insights',
     'config:contact',
+    'config:notifications',
     'pool:tracking',
     'shop:take_payment',
     'policies:manage',

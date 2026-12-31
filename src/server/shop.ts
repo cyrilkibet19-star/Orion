@@ -174,7 +174,7 @@ export function registerShopRoutes(app: Express, d: Deps) {
         const r = await act(tx, o, a, ctx, (req.body ?? {}) as Record<string, unknown>);
         const saved = (await tx.update(commerceOrders).set(r.set).where(eq(commerceOrders.id, o.id)).returning())[0]!;
         await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, r.action, 'commerce_orders', o.id, `${o.orderNumber} (${a.accountCode}). ${r.details}`));
-        if (r.tell) await notifyFamily(tx, a, r.tell[0], r.tell[1], ctx.user.email);
+        if (r.tell) await notifyFamily(tx, a, r.tell[0], r.tell[1], ctx.user.email, '/parent/shop');
         return saved;
       });
       res.json({ order });

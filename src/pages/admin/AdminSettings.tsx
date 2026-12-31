@@ -5,6 +5,7 @@ import type { BillingRules } from '../../shared/billing';
 import { DAY_ORDER, DAY_SHORT } from '../../lib/catalog';
 import { Notice, chip, usePage } from '../../components/ui';
 import type { Contact } from '../../shared/contact';
+import { REMINDERS, type NotifySettings, type ReminderKey } from '../../shared/notifications';
 import { MAX_TIER_SESSIONS, POOL_BASIS_LABEL, POOL_CHARGE_BASES, type PoolChargeBasis } from '../../shared/config';
 
 interface Branch { id: number; code: string; name: string; location: string; poolSpec: string; active: boolean }
@@ -23,7 +24,7 @@ const inputBase = 'mt-1 rounded-lg border border-slate-300 px-3 py-2 text-sm foc
 const input = `${inputBase} w-full`;
 const btn = 'rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B1F3A] disabled:opacity-50';
 const ghost = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50';
-const TABS = ['Fees', 'Billing rules', 'Camps', 'Venues', 'Pool charges', 'Training times', 'Contact'] as const;
+const TABS = ['Fees', 'Billing rules', 'Camps', 'Venues', 'Pool charges', 'Training times', 'Contact', 'Notifications'] as const;
 
 export default function AdminSettings() {
   const [cfg, setCfg] = useState<Config | null>(null);
@@ -52,7 +53,7 @@ export default function AdminSettings() {
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-slate-600">Fees, billing rules, camps, venues, pool charges, training times and contact numbers. Every change is recorded in the audit log.</p>
+        <p className="mt-1 text-sm text-slate-600">Fees, billing rules, camps, venues, pool charges, training times, contact numbers and automatic notifications. Every change is recorded in the audit log.</p>
       </div>
 
       <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
@@ -71,6 +72,7 @@ export default function AdminSettings() {
       {tab === 'Camps' && <CampsTab key="camps" cfg={cfg} send={send} />}
       {tab === 'Venues' && <VenuesTab cfg={cfg} send={send} />}
       {tab === 'Contact' && <ContactTab />}
+      {tab === 'Notifications' && <NotificationsTab />}
       {tab === 'Pool charges' && <PoolTab cfg={cfg} send={send} />}
       {tab === 'Training times' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-700 space-y-3">
@@ -326,5 +328,46 @@ const ContactTab: React.FC = () => {
       {f('hours', 'When to call', 'For example: Monday to Saturday, 8 AM to 6 PM.')}
       <button type="submit" disabled={busy || !data.canEdit || !edit} className={`${btn} min-h-11`}>Save contact details</button>
     </form>
+  );
+};
+
+interface NotifyData { settings: NotifySettings; renewalDays: number; canEdit: boolean; pushReady: boolean; phones: number; recent: Array<{ id: number; to: string; subject: string; createdAt: string }> }
+/** The reminders Orion sends by itself. */
+const NotificationsTab: React.FC = () => {
+  const { data, msg, busy, send } = usePage<NotifyData>('/api/admin/config/notifications');
+  const [edit, setEdit] = useState<NotifySettings | null>(null);
+  if (!data) return <Notice msg={msg} />;
+  const s = edit ?? data.settings;
+  const days = (n: number) => `${n} day${n === 1 ? '' : 's'}`;
+  const when: Record<ReminderKey, string> = {
+    training: 'The evening before', event: 'The evening before', assessment: 'The evening before',
+    payment: `${days(s.paymentDaysBefore)} before, and on the due date`, deposit: 'The day after subscribing, and 2 days later if still unpaid',
+    renewal: `${days(data.renewalDays)} before the plan ends, and on its last day (the end of the month)`,
+  };
+  const time = (k: 'morning' | 'evening', label: string) => <label className="block text-sm font-semibold text-slate-700">{label}<input type="time" min="06:00" max="20:30" required className={`${input} min-h-11`} disabled={!data.canEdit} value={s[k]} onChange={(e) => setEdit({ ...s, [k]: e.target.value })} /></label>;
+  return (
+    <div className="max-w-lg space-y-4">
+      <form className="space-y-4 rounded-2xl border border-slate-200 bg-white p-5" onSubmit={async (e) => { e.preventDefault(); if (await send('PUT', '/api/admin/config/notifications', s, 'Saved.')) setEdit(null); }}>
+        <Notice msg={msg} />
+        <ul className="divide-y divide-slate-100">
+          {REMINDERS.map((r) => (
+            <li key={r.key}><label className="flex min-h-14 items-center justify-between gap-4 py-2 text-sm"><span><span className="block font-semibold text-[#0B1F3A]">{r.label}</span><span className="block text-xs text-slate-600">{when[r.key]}</span></span>
+              <input type="checkbox" role="switch" className="h-6 w-6 shrink-0 accent-[#0284C7]" disabled={!data.canEdit} checked={!s.off.includes(r.key)} onChange={(e) => setEdit({ ...s, off: e.target.checked ? s.off.filter((k) => k !== r.key) : [...s.off, r.key] })} /></label></li>
+          ))}
+        </ul>
+        <div className="grid grid-cols-2 gap-3">{time('morning', 'Payments and renewals at')}{time('evening', 'Reminders for tomorrow at')}</div>
+        <label className="block text-sm font-semibold text-slate-700">Days before a payment is due<input inputMode="numeric" className={`${input} min-h-11`} disabled={!data.canEdit} value={s.paymentDaysBefore || ''} onChange={(e) => setEdit({ ...s, paymentDaysBefore: Number(e.target.value.replace(/\D/g, '')) })} /></label>
+        <button type="submit" disabled={busy || !data.canEdit || !edit} className={`${btn} min-h-11`}>Save notifications</button>
+      </form>
+      <div className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5 text-sm text-slate-700">
+        <p><strong>Sent straight away, always:</strong> training moved, cancelled or back on, pool closed, gala changed or cancelled, payments confirmed.</p>
+        <p>{data.pushReady ? `Phone alerts are on for ${data.phones} client${data.phones === 1 ? '' : 's'}. Everyone sees notifications in the app.` : 'Phone alerts are not set up yet. Notifications show inside the app only.'}</p>
+      </div>
+      <div className="rounded-2xl border border-slate-200 bg-white p-5">
+        <h2 className="text-sm font-bold text-[#0B1F3A]">Last reminders sent</h2>
+        {data.recent.length === 0 && <p className="mt-1 text-sm text-slate-600">None yet.</p>}
+        <ul className="divide-y divide-slate-100">{data.recent.map((n) => <li key={n.id} className="py-2 text-sm"><span className="font-semibold">{n.subject}</span><span className="block text-xs text-slate-600">{n.to}, {new Date(n.createdAt).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</span></li>)}</ul>
+      </div>
+    </div>
   );
 };

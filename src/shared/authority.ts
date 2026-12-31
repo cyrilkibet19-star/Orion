@@ -49,6 +49,7 @@ export const CAPABILITIES: CapabilityDef[] = [
   c('Settings', 'config:pricing', 'Change fees, billing rules and camp prices', ORG, true),
   c('Settings', 'config:venues', 'Add and edit venues', ORG, true),
   c('Settings', 'config:contact', 'Change the contact numbers clients see', ORG),
+  c('Settings', 'config:notifications', 'Change the automatic notifications', ORG),
   c('Settings', 'policies:manage', 'Edit and publish the club policies', ORG, true),
   c('Settings', 'config:pool_charges', 'Set pool charges', ADMINS),
   c('Shop and events', 'admin:shop', 'Handle shop orders', ADMINS),

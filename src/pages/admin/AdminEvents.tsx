@@ -199,7 +199,7 @@ export default function AdminEvents() {
         {e.canEdit && (
           <div className="flex gap-5 text-sm font-semibold [&>button]:min-h-11">
             {e.active && <button type="button" className="text-[#0284C7]" onClick={() => open(fromRow(e, data, home))}>Edit</button>}
-            {e.active ? <button type="button" disabled={busy} className="text-red-700" onClick={() => window.confirm(`Remove "${e.title}"? Families no longer see it. Registrations and charges are kept.`) && void send('PATCH', `/api/admin/events/${e.id}`, { active: false }, 'Removed from the family pages.')}>Remove</button>
+            {e.active ? <button type="button" disabled={busy} className="text-red-700" onClick={() => window.confirm(`Remove "${e.title}"? Families no longer see it, and those who are coming are told it is cancelled. Registrations and charges are kept.`) && void send('PATCH', `/api/admin/events/${e.id}`, { active: false }, 'Removed from the family pages.')}>Remove</button>
               : <button type="button" disabled={busy} className="text-[#0284C7]" onClick={() => void send('PATCH', `/api/admin/events/${e.id}`, { active: true }, 'Back on the family pages.')}>Restore</button>}
           </div>
         )}

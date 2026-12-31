@@ -3,6 +3,7 @@ import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, AlertTriangle, Building2, Calendar, CalendarDays, Landmark, CheckCircle2, ClipboardCheck, Clock, Compass, FileText, CreditCard, GitCompareArrows, Globe, Home, Inbox, LogOut, MessageSquare, Receipt, Settings, ShieldAlert, ShoppingBag, BookOpen, Ticket, UserCheck, Users, Waves, SlidersHorizontal, HeartPulse, HandCoins, KeyRound, ListChecks, Sparkles, UserPlus, MoreHorizontal, X, Phone, Search,
 } from 'lucide-react';
+import { NotificationBell } from './NotificationBell';
 import { useAuth, useCapabilities } from '../lib/authContext';
 import { useSurface } from '../lib/surface';
 import { OfflineIndicator, PWAInstallButton } from '../lib/pwa';
@@ -258,6 +259,7 @@ export const ParentShell: React.FC<{ children: React.ReactNode }> = ({ children 
 
           <div className="flex items-center gap-2.5 shrink-0">
             <PWAInstallButton />
+            {session && <NotificationBell />}
             <div className="hidden items-center gap-2.5 md:flex"><SuperadminPageJump /><PortalRoleSwitcher /></div>
             {session && (
               <button

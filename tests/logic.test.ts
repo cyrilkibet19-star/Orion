@@ -2,6 +2,7 @@ import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, val
 import { activeSessions, dateIsActive, monthCover, rolloverCount } from '../src/shared/standing';
 import { csvCell, sessionLines, tally } from '../src/shared/insights';
 import { validateContact, waNumber } from '../src/shared/contact';
+import { DEFAULT_NOTIFY, isTime } from '../src/shared/notifications';
 import { mpesaCode } from '../src/shared/config';
 import { ageOn } from '../src/shared/slots';
 import { poolDays, poolLedger } from '../src/shared/poolFees';
@@ -488,5 +489,12 @@ check('age is counted on the first day of the meet', () => {
 check('the M-Pesa code is read from a payment message', () => {
   assert.equal(mpesaCode('TLU4K2X9QP Confirmed. Ksh1,800.00 sent to 0745199279'), 'TLU4K2X9QP');
   assert.equal(mpesaCode('Sent to 0745199279 for SATURDAYXX'), '', 'phone numbers and words are not codes');
+});
+check('reminders go out at their time, not at night, and not when switched off', () => {
+  assert.equal(isTime(DEFAULT_NOTIFY, 'training', '17:59'), false);
+  assert.equal(isTime(DEFAULT_NOTIFY, 'training', '18:00'), true);
+  assert.equal(isTime(DEFAULT_NOTIFY, 'renewal', '20:59'), true, 'late, but still today');
+  assert.equal(isTime(DEFAULT_NOTIFY, 'renewal', '21:00'), false);
+  assert.equal(isTime({ ...DEFAULT_NOTIFY, off: ['renewal'] }, 'renewal', '10:00'), false);
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

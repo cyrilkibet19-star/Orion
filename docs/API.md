@@ -41,6 +41,10 @@
 | PATCH | `/api/parent/events/registrations/:id` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/decline` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/:id/payment` | Parent (own account) |  | Both |
+| GET | `/api/parent/notifications` | Parent (own account) |  | Both |
+| POST | `/api/parent/notifications/seen` | Parent (own account) |  | Both |
+| POST | `/api/parent/push` | Parent (own account) |  | Both |
+| POST | `/api/parent/push/off` | Parent (own account) |  | Both |
 | GET | `/api/parent/plan/options` | Signed-in user |  | Both |
 | POST | `/api/parent/plan/estimate` | Signed-in user |  | Both |
 | GET | `/api/parent/plan` | Parent (own account) |  | Both |
@@ -157,6 +161,8 @@
 | POST | `/api/admin/accounts/:id/waivers` | Admin (MFA, venue-scoped) | `finance:waiver_propose` | Staff host only |
 | GET | `/api/admin/finance/waivers` | Admin (MFA, venue-scoped) |  | Staff host only |
 | POST | `/api/admin/finance/waivers/:id/decide` | Admin (MFA, venue-scoped) | `finance:waiver_approve` | Staff host only |
+| GET | `/api/admin/config/notifications` | Admin (MFA, venue-scoped) |  | Staff host only |
+| PUT | `/api/admin/config/notifications` | Admin (MFA, venue-scoped) | `config:notifications` | Staff host only |
 | PUT | `/api/admin/config/billing-rules` | Admin (MFA, venue-scoped) | `config:pricing` | Staff host only |
 | GET | `/api/admin/accounts/:id/plan` | Admin (MFA, venue-scoped) | `ops:slots_manage` | Staff host only |
 | POST | `/api/admin/accounts/:id/plan/quote` | Admin (MFA, venue-scoped) | `ops:slots_manage` | Staff host only |
@@ -223,6 +229,7 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `coach:attendance` |  | ✓ |  |  |  | ✓ |
 | `coach:read` |  | ✓ |  |  |  | ✓ |
 | `config:contact` |  |  |  | ✓ | ✓ | ✓ |
+| `config:notifications` |  |  |  | ✓ | ✓ | ✓ |
 | `config:pool_charges` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `config:pricing` |  |  |  | ✓ | ✓ | ✓ |
 | `config:venues` |  |  |  |  | ✓ | ✓ |

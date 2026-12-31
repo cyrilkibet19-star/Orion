@@ -246,6 +246,18 @@ Admins only (`admin:insights`), limited to the admin's venue. For each swimmer o
 - The family pastes the payment message in the card (`POST /api/parent/events/:id/payment`, status `sent`). Staff check the phone and mark it received or not received (`POST /api/admin/events/:id/entry-payment`). A reused M-Pesa code is flagged to staff. A finished gala stays visible to families who still owe.
 - Age is counted on the first day of the event.
 
+## Automatic notifications (`src/server/notifications.ts`, `src/shared/notifications.ts`)
+
+Every notice is one row in `comms_broadcasts`, whoever writes it. Families read them under the bell (`/parent/notifications`); `notices_seen_at` marks what is new.
+
+- **At once, always:** training moved, paused or back on, pool closed or reopened (`tellClosure`), gala changed or cancelled, and the money and booking notices already sent by each route.
+- **Reminders:** `runReminders` runs every 10 minutes. Evening: training, event and assessment tomorrow. Morning: payment due (some days before and on the day), deposit due (the day after subscribing and two days later), race fees due, renewal (`renewalNoticeDays` before the plan ends and on its last day, which is a month end). Nothing goes out from 21:00.
+- **Once only:** a key in `comms_reminders_sent` is saved in the same transaction as the notice, so several servers can run the job. If the server was down it catches up later the same day.
+- Training reminders skip closed pools, reported absences, unconfirmed places and sessions that are not active. Money reminders wait while a payment is being checked.
+- **Phone alerts:** `pushNotices` runs every 20 seconds and sends each new notice (staff messages too) by Web Push to `comms_push_devices`. It needs `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (`npx web-push generate-vapid-keys`). Without them the inbox still works. Endpoints are limited to the phone makers' services. iPhones need the app on the Home Screen.
+- The server must stay running. If the host puts it to sleep, call `runReminders` and `pushNotices` from its scheduler.
+- Settings, Notifications (`config:notifications`): times, days before, switches and the last reminders sent.
+
 ## Contact details (`src/server/contact.ts`)
 
 One phone, WhatsApp, email and hours, in Settings, Contact (`config:contact`). Every client screen reads them live. The policies fill in `{{phone}}` when published.

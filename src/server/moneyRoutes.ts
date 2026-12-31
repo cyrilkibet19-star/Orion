@@ -30,7 +30,7 @@ export function registerMoneyRoutes(app: Express, d: Deps) {
     if (b['dueDate'] && !isValidDate(b['dueDate'])) throw new HttpError(400, 'Choose a valid due date.');
     const invoice = await db.transaction(async (tx) => {
       const inv = await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category, description, amountKes: amount, dueDate: (b['dueDate'] as string) || undefined });
-      await notifyFamily(tx, account, 'New charge on your account', `${description}: KES ${amount.toLocaleString()}.`, ctx.user.email);
+      await notifyFamily(tx, account, 'New charge on your account', `${description}: KES ${amount.toLocaleString()}.`, ctx.user.email, '/parent/payments');
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'CHARGE_ADDED', 'billing_invoices', inv.id, `${account.accountCode}: ${category} KES ${amount}. ${description}`));
       return inv;
     });
@@ -107,7 +107,7 @@ export function registerMoneyRoutes(app: Express, d: Deps) {
         const r = await allocate(tx, w.accountId, w.amountKes, 'waived', w.invoiceId, w.invoiceId !== null);
         if (r.leftKes > 0) throw new HttpError(409, `The balance has changed. Only KES ${(w.amountKes - r.leftKes).toLocaleString()} is left to waive. Decline this and propose a new amount.`);
         allocations = r.allocations;
-        await notifyFamily(tx, account, 'Part of your balance has been waived', `KES ${w.amountKes.toLocaleString()} has been taken off your balance.`, ctx.user.email);
+        await notifyFamily(tx, account, 'Part of your balance has been waived', `KES ${w.amountKes.toLocaleString()} has been taken off your balance.`, ctx.user.email, '/parent/payments');
       }
       await tx.update(billingWaivers).set({ status: approve ? 'approved' : 'rejected', decidedByEmail: ctx.user.email, decidedAt: sql`now()`, allocationsJson: allocations }).where(eq(billingWaivers.id, w.id));
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, approve ? (self ? 'WAIVER_SELF_APPROVED' : 'WAIVER_APPROVED') : 'WAIVER_REJECTED', 'billing_waivers', w.id, `${account.accountCode}: KES ${w.amountKes}`));

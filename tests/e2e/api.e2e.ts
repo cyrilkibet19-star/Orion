@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import pg from 'pg';
+import { pushNotices, runReminders } from '../../src/server/notifications.ts';
 import { addMonths } from '../../src/shared/billing.ts';
 import { addDays, dayOfWeekOf, todayInNairobi } from '../../src/shared/slots.ts';
 
@@ -1575,6 +1576,137 @@ async function main() {
     assert.ok(all.json.swimmers.every((s: any) => s.venueId === karen), 'a venue admin sees only their venue');
     assert.ok(!/allerg|medical/i.test(all.text), 'no health information');
     await db.query('update ops_slots set effective_from=$2 where id=$1', [s1, old]);
+  });
+
+  // ------------------------------------------------------------------ automatic notifications
+  const nf = await mkParent('notifyfam', ['Zuri', 'Tumo']);
+  const [zuriN, tumo] = nf.ids as [number, number];
+  const tmr = addDays(today, 1);
+  let dep = 0;
+  const notes = async (who: Who = nf.who) => (await call(who, 'GET', '/api/parent/notifications', undefined, CLIENT_HOST)).json as { items: any[]; unread: number };
+  const got = async (subject: string, who: Who = nf.who) => (await notes(who)).items.filter((x) => x.subject === subject);
+  const tSlot = day[dayOfWeekOf(tmr)]!;
+  const bill = async (sw: number, amount: number, paid: number, due: string, daysAgo: number, plan = true) => (await db.query(
+    "insert into billing_invoices(account_id,branch_id,invoice_number,billing_month,category,description,amount_kes,paid_kes,status,due_date,plan_json,created_at) values ($1,$2,$3,$4,'tuition','x',$5,$6,$7,$8,$9,$10) returning id",
+    [nf.acc, karen, `NT-${sw}-${due}-${amount}`, tmr.slice(0, 7), amount, paid, paid >= amount ? 'paid' : paid ? 'partially_paid' : 'issued', due, plan ? JSON.stringify({ swimmerId: sw, months: [{ month: tmr.slice(0, 7), amountKes: amount }] }) : null, `${addDays(today, -daysAgo)} 09:00`])).rows[0].id as number;
+  await t('training tomorrow: one reminder for each family, once, only for paid sessions that are running', async () => {
+    for (const sw of [zuriN, tumo]) {
+      await db.query('insert into billing_subscriptions(account_id,swimmer_id,sessions_per_week,monthly_fee_kes,start_date,end_date) values ($1,$2,1,3600,$3,$4)', [nf.acc, sw, today, addDays(today, 20)]);
+      await db.query('insert into ops_slot_bookings(slot_id,swimmer_id,account_id) values ($1,$2,$3)', [tSlot, sw, nf.acc]);
+    }
+    await bill(zuriN, 3600, 3600, addDays(today, 10), 0);
+    dep = await bill(tumo, 4000, 0, addDays(today, 12), 0);
+    assert.equal((await notes()).unread, 0, 'a new family starts with nothing unread');
+    await runReminders('17:59'); await runReminders('21:00');
+    assert.equal((await got('Training tomorrow')).length, 0, 'not before the evening, not at night');
+    await Promise.all([runReminders('18:00'), runReminders('18:00')]);
+    await runReminders('19:00');
+    const n = await got('Training tomorrow');
+    assert.equal(n.length, 1, 'sent once, even by two servers');
+    assert.ok(n[0].message.includes('Zuri') && !n[0].message.includes('Tumo'), 'unpaid sessions are not active');
+    assert.equal(n[0].link, '/parent/training');
+    assert.equal((await got('Training tomorrow', p2.who)).some((x) => x.message.includes('Zuri')), false);
+  });
+  await t('pool closed: families are told at once, and told again when training is back on', async () => {
+    const c = await call(adminK, 'POST', '/api/staff/calendar', { kind: 'closure', title: 'Pump repair', startDate: tmr, endDate: tmr });
+    assert.equal(c.status, 200, c.text);
+    const n = await got('Training cancelled');
+    assert.ok(n.length === 1 && n[0].message.includes('Zuri') && n[0].message.includes('Pump repair'));
+    await db.query("delete from comms_reminders_sent where key like 'training:%'");
+    await runReminders('18:00');
+    assert.equal((await got('Training tomorrow')).length, 1, 'no reminder for a closed pool');
+    assert.equal((await call(adminK, 'PATCH', `/api/staff/calendar/${c.json.event.id}`, { title: 'Pump repair, lane 1' })).status, 200);
+    assert.equal((await got('Training cancelled')).length, 1, 'a new title is not a new cancellation');
+    assert.equal((await call(adminK, 'PATCH', `/api/staff/calendar/${c.json.event.id}`, { status: 'cancelled' })).status, 200);
+    assert.equal((await got('Training is back on')).length, 1);
+  });
+  await t('deposit, payment and renewal reminders: at the right days, once each', async () => {
+    await runReminders('08:59');
+    assert.equal((await got('Deposit due')).length, 0);
+    await db.query('update billing_invoices set created_at=$2 where id=$1', [dep, `${addDays(today, -1)} 09:00`]);
+    await runReminders('09:00'); await runReminders('10:00');
+    assert.ok((await got('Deposit due')).length === 1 && (await got('Deposit due'))[0].message.includes('KES 2,000'));
+    await db.query('update billing_invoices set created_at=$2 where id=$1', [dep, `${addDays(today, -3)} 09:00`]);
+    await runReminders('09:00');
+    assert.equal((await got('Deposit due')).length, 2, 'once more two days later');
+    await db.query("insert into billing_payment_submissions(account_id,branch_id,mpesa_ref,amount_kes,payer_phone,paid_at_text) values ($1,$2,'NTFYPEND01',4000,'0712345678','x')", [nf.acc, karen]);
+    await db.query('update billing_invoices set due_date=$2 where id=$1', [dep, addDays(today, 3)]);
+    await runReminders('09:00');
+    assert.equal((await got('Payment due soon')).length, 0, 'not while Orion checks their payment');
+    await db.query("delete from billing_payment_submissions where mpesa_ref='NTFYPEND01'");
+    await runReminders('09:00'); await runReminders('09:10');
+    assert.equal((await got('Payment due soon')).length, 1);
+    await db.query('update billing_invoices set due_date=$2 where id=$1', [dep, today]);
+    await runReminders('09:00');
+    assert.ok((await got('Payment due today')).length === 1 && (await got('Payment due today'))[0].message.includes('KES 4,000'));
+    assert.equal((await got("Renew Zuri's training")).length, 0, '20 days left');
+    await db.query('update billing_subscriptions set end_date=$2 where swimmer_id=$1', [zuriN, addDays(today, 7)]);
+    await runReminders('09:00'); await runReminders('09:00');
+    assert.equal((await got("Renew Zuri's training")).length, 1);
+    await db.query('update billing_subscriptions set end_date=$2 where swimmer_id=$1', [zuriN, today]);
+    await runReminders('09:00'); await runReminders('09:00');
+    assert.equal((await got("Zuri's plan ends today")).length, 1);
+  });
+  await t('gala tomorrow, race fees due, and a gala moved or cancelled', async () => {
+    const e = (await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Reminder Gala', venue: 'Kasarani', eventDate: tmr, endDate: addDays(today, 2), minAge: 3, maxAge: 30, feeLater: true, payPhone: '0745199279' })).json.event;
+    const r = await call(nf.who, 'POST', '/api/parent/events/register', { eventId: e.id, swimmerId: zuriN, consentSigned: true, dates: [tmr, addDays(today, 2)] }, CLIENT_HOST);
+    assert.equal(r.status, 200, r.text);
+    await call(owner1, 'POST', `/api/admin/events/${e.id}/entry-fees`, { fees: [{ registrationId: r.json.registration.id, amountKes: 1200 }] });
+    await runReminders('18:30'); await runReminders('19:30');
+    assert.ok((await got('Tomorrow: Reminder Gala')).length === 1 && (await got('Tomorrow: Reminder Gala'))[0].message.includes('Kasarani'));
+    assert.ok((await got('Race fees due: Reminder Gala')).length === 1);
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { description: 'Bring caps' })).status, 200);
+    assert.equal((await got('Changed: Reminder Gala')).length, 0);
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { venue: 'Aga Khan Academy' })).status, 200);
+    assert.ok((await got('Changed: Reminder Gala'))[0].message.includes('Aga Khan Academy'));
+    await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { active: false });
+    assert.equal((await got('Cancelled: Reminder Gala')).length, 1);
+  });
+  await t('notification settings: only those allowed change them; a switched-off reminder is not sent', async () => {
+    const put = (who: Who, body: object) => call(who, 'PUT', '/api/admin/config/notifications', body);
+    assert.equal((await put(adminK, { evening: '19:00' })).status, 403);
+    assert.equal((await put(owner1, { evening: '23:00' })).status, 400);
+    assert.equal((await put(owner1, { paymentDaysBefore: 0 })).status, 400);
+    assert.equal((await put(owner1, { off: ['training', 'nonsense'] })).status, 200);
+    await db.query("delete from comms_reminders_sent where key like 'training:%'");
+    await runReminders('18:00');
+    assert.equal((await got('Training tomorrow')).length, 1);
+    const view = (await call(owner1, 'GET', '/api/admin/config/notifications')).json;
+    assert.deepEqual([view.settings.off, view.renewalDays, view.pushReady], [['training'], 7, false]);
+    assert.ok(view.recent.length > 0);
+    assert.ok(!(await call(owner1, 'GET', '/api/admin/comms')).json.broadcasts.some((b: any) => b.sentByEmail === 'system'), 'reminders do not flood Communications');
+    assert.equal((await put(owner1, {})).status, 200);
+  });
+  await t('phone alerts: real phone services only, own family only, once, and dropped when a phone turns them off', async () => {
+    const keys = { p256dh: Buffer.alloc(65, 4).toString('base64url'), auth: Buffer.alloc(16, 1).toString('base64url') };
+    const on = (who: Who, endpoint: string, k: object = keys) => call(who, 'POST', '/api/parent/push', { endpoint, keys: k }, CLIENT_HOST);
+    for (const bad of ['http://fcm.googleapis.com/x', 'https://169.254.169.254/latest', 'https://evil.test/fcm.googleapis.com', 'https://fcm.googleapis.com:8443/x', 'https://a@fcm.googleapis.com/x']) assert.equal((await on(nf.who, bad)).status, 400, bad);
+    assert.equal((await on(nf.who, 'https://fcm.googleapis.com/fcm/send/a', { p256dh: 'x', auth: 'y' })).status, 400);
+    assert.equal((await on(nf.who, 'https://fcm.googleapis.com/fcm/send/a')).status, 200);
+    assert.equal((await on(p2.who, 'https://web.push.apple.com/b')).status, 200);
+    await pushNotices(async () => {}); // clear what earlier tests left
+    await call(owner1, 'POST', '/api/admin/comms/broadcast', { targetScope: 'account', targetId: nf.acc, channel: 'portal', subject: 'Only you', message: 'Hello' });
+    const out: Array<[string, any]> = [];
+    const send = async (x: { endpoint: string }, p: string) => { out.push([x.endpoint, JSON.parse(p)]); };
+    await Promise.all([pushNotices(send), pushNotices(send)]);
+    assert.deepEqual(out.map((x) => [x[0], x[1].title, x[1].url]), [['https://fcm.googleapis.com/fcm/send/a', 'Only you', '/parent/notifications']]);
+    await call(owner1, 'POST', '/api/admin/comms/broadcast', { targetScope: 'all', channel: 'portal', subject: 'Everyone', message: 'Hi' });
+    out.length = 0;
+    await pushNotices(async (x, p) => { await send(x, p); if (x.endpoint.endsWith('/b')) throw Object.assign(new Error('gone'), { statusCode: 410 }); });
+    assert.equal(out.length, 2);
+    const left = async () => (await db.query('select endpoint from comms_push_devices')).rows.map((x) => x.endpoint);
+    assert.deepEqual(await left(), ['https://fcm.googleapis.com/fcm/send/a']);
+    await call(p2.who, 'POST', '/api/parent/push/off', { endpoint: 'https://fcm.googleapis.com/fcm/send/a' }, CLIENT_HOST);
+    assert.equal((await left()).length, 1, 'another family cannot turn it off');
+    await call(nf.who, 'POST', '/api/parent/push/off', { endpoint: 'https://fcm.googleapis.com/fcm/send/a' }, CLIENT_HOST);
+    assert.equal((await left()).length, 0);
+  });
+  await t('reading notifications clears the count', async () => {
+    assert.ok((await notes()).unread > 0);
+    await call(nf.who, 'POST', '/api/parent/notifications/seen', {}, CLIENT_HOST);
+    assert.equal((await notes()).unread, 0);
+    assert.ok((await notes()).items.length > 0);
+    assert.equal((await call(null, 'GET', '/api/parent/notifications', undefined, CLIENT_HOST)).status, 401);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

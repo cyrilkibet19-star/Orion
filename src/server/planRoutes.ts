@@ -62,7 +62,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
       const sw = await swimmerOf(w.account, i.swimmerId);
       if (!open(w.account)) return res.json({ saved: 'wish', quote: await saveWish(db, w.account, sw, i) });
       const out = await db.transaction((tx) => applyPlan(tx, w.account, sw.id, i, w.actor));
-      if (w.actor.staff) await notifyFamily(db, w.account, `${sw.firstName}'s training days`, `Orion updated ${sw.firstName}'s training days. Open Training days to see them.`, w.actor.email);
+      if (w.actor.staff) await notifyFamily(db, w.account, `${sw.firstName}'s training days`, `Orion updated ${sw.firstName}'s training days. Open Training days to see them.`, w.actor.email, '/parent/training');
       res.json({ saved: 'plan', ...out });
     });
     route(app, 'put', `${base}/plan/squad`, 'Failed to change the squad.', async (req, res) => {
@@ -157,10 +157,10 @@ export function registerPlanRoutes(app: Express, d: Deps) {
         if (action === 'confirm') {
           if (r.confirmation === 'confirmed') continue;
           await tx.update(opsSlotBookings).set({ confirmation: 'confirmed' }).where(eq(opsSlotBookings.id, r.id));
-          await notifyFamily(tx, account, `${sw.firstName}'s training time is confirmed`, `${describeSlot(from)} is confirmed. See you at the pool.`, ctx.user.email);
+          await notifyFamily(tx, account, `${sw.firstName}'s training time is confirmed`, `${describeSlot(from)} is confirmed. See you at the pool.`, ctx.user.email, '/parent/training');
         } else if (action === 'decline') {
           await releaseBooking(tx, r);
-          await notifyFamily(tx, account, `Pick another time for ${sw.firstName}`, `${describeSlot(from)} is not available for ${sw.firstName}.${note ? ` ${note}` : ''} Open Training days to pick another time. It is already paid for in the plan.`, ctx.user.email);
+          await notifyFamily(tx, account, `Pick another time for ${sw.firstName}`, `${describeSlot(from)} is not available for ${sw.firstName}.${note ? ` ${note}` : ''} Open Training days to pick another time. It is already paid for in the plan.`, ctx.user.email, '/parent/training');
         } else {
           const others = await tx.select({ s: opsSlots }).from(opsSlotBookings).innerJoin(opsSlots, eq(opsSlots.id, opsSlotBookings.slotId))
             .where(and(eq(opsSlotBookings.swimmerId, r.swimmerId), inArray(opsSlotBookings.status, ['booked', 'waitlist'])));
@@ -168,7 +168,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
           if (others.some((o) => o.s.id !== from.id && swimmerClash(o.s, to!))) throw new HttpError(409, `${sw.firstName} has another session at that time.`);
           await releaseBooking(tx, r);
           await tx.insert(opsSlotBookings).values({ slotId: to!.id, swimmerId: r.swimmerId, accountId: r.accountId, status: 'booked', confirmation: 'confirmed', startsOn: r.startsOn ?? new Date(r.createdAt.getTime() + 3 * 3_600_000).toISOString().slice(0, 10), endsOn: r.endsOn, createdByEmail: ctx.user.email });
-          await notifyFamily(tx, account, `${sw.firstName}'s training time has changed`, `${sw.firstName} now trains on ${describeSlot(to!)} instead of ${describeSlot(from)}.${note ? ` ${note}` : ''}`, ctx.user.email);
+          await notifyFamily(tx, account, `${sw.firstName}'s training time has changed`, `${sw.firstName} now trains on ${describeSlot(to!)} instead of ${describeSlot(from)}.${note ? ` ${note}` : ''}`, ctx.user.email, '/parent/training');
         }
         await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, `SLOT_PICK_${{ confirm: 'CONFIRMED', decline: 'DECLINED', move: 'MOVED' }[action]}`, 'ops_slot_bookings', r.id, `${account.accountCode} ${sw.firstName}: ${describeSlot(from)}${to ? ` -> ${describeSlot(to)}` : ''}${note ? ` (${note})` : ''}`));
       }
@@ -255,7 +255,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
         }
       }
       for (const a of new Map(people.map((p) => [p.a.id, p.a])).values()) {
-        await notifyFamily(tx, a, base.title, `${people.filter((p) => p.a.id === a.id).map((p) => p.sw.firstName).join(', ')}: ${dates.join(', ')}, ${base.startTime} to ${base.endTime}. It is on your calendar${rate > 0 ? ' and your balance' : ''}.`, ctx.user.email);
+        await notifyFamily(tx, a, base.title, `${people.filter((p) => p.a.id === a.id).map((p) => p.sw.firstName).join(', ')}: ${dates.join(', ')}, ${base.startTime} to ${base.endTime}. It is on your calendar${rate > 0 ? ' and your balance' : ''}.`, ctx.user.email, '/parent/training');
       }
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'SPECIAL_SESSION_CREATED', 'ops_slots', dates[0]!, `${kind}: ${base.title}, ${dates.length} date(s), ${people.length} swimmer(s), KES ${rate} each${rate !== set ? ' (price set by hand)' : ''}`));
       return { sessions: dates.length, totalKes: total };
@@ -276,7 +276,7 @@ export function registerPlanRoutes(app: Express, d: Deps) {
         const inv = (await tx.select().from(billingInvoices).where(eq(billingInvoices.invoiceNumber, `SES-${slot.id}-${accountId}`)))[0];
         if (inv) await voidInvoice(tx, inv.id);
         const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0]!;
-        await notifyFamily(tx, account, `${slot.title} cancelled`, `The session on ${slot.effectiveFrom} at ${slot.startTime} is cancelled and its charge has been removed.`, ctx.user.email);
+        await notifyFamily(tx, account, `${slot.title} cancelled`, `The session on ${slot.effectiveFrom} at ${slot.startTime} is cancelled and its charge has been removed.`, ctx.user.email, '/parent/training');
       }
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'SPECIAL_SESSION_CANCELLED', 'ops_slots', slot.id, `${slot.title} ${slot.effectiveFrom}; charges removed`));
     });

@@ -28,10 +28,10 @@ export const nowInNairobi = () => new Date(Date.now() + 3 * 3_600_000).toISOStri
 
 export const describeSlot = (s: Pick<Slot, 'dayOfWeek' | 'startTime' | 'endTime'>) => `${DAY_NAMES[s.dayOfWeek]} ${s.startTime} to ${s.endTime}`;
 
-export async function notifyFamily(q: Q, account: Pick<Account, 'id' | 'branchId' | 'guardianName' | 'accountCode'>, subject: string, message: string, by = 'system') {
+export async function notifyFamily(q: Q, account: Pick<Account, 'id' | 'branchId' | 'guardianName' | 'accountCode'>, subject: string, message: string, by = 'system', link = '') {
   await q.insert(commsBroadcasts).values({
     branchId: account.branchId, targetScope: 'account', targetId: account.id, targetLabel: `${account.guardianName} (${account.accountCode})`,
-    channel: 'portal', templateName: 'automatic', subject, message, recipientCount: 1, sentByEmail: by,
+    channel: 'portal', templateName: 'automatic', subject, message, recipientCount: 1, sentByEmail: by, link,
   });
 }
 
@@ -302,7 +302,7 @@ export async function activateWishes(accountId: number, by: { uid: string; email
       if (!(e instanceof HttpError)) console.error('Plan activation failed:', e);
       const message = e instanceof HttpError ? e.message : 'Please pick the training days again.';
       await db.update(crmSwimmers).set({ planWish: null }).where(eq(crmSwimmers.id, sw.id));
-      await notifyFamily(db, account, `Pick ${sw.firstName}'s training days`, `Your account is approved, but we could not book the days you chose. ${message} Open Training days to pick again.`);
+      await notifyFamily(db, account, `Pick ${sw.firstName}'s training days`, `Your account is approved, but we could not book the days you chose. ${message} Open Training days to pick again.`, 'system', '/parent/training');
       out.push({ name: sw.firstName, ok: false, message });
     }
   }
@@ -316,7 +316,7 @@ export async function coveredSwimmers(q: Q, month: string): Promise<Set<number>>
   return new Set(rows.map((r) => r.id));
 }
 
-/** Hourly: free places given up at renewal, and send renewal requests. Safe to run on several servers. */
+/** Hourly: free places given up at renewal. Safe to run on several servers. */
 export async function housekeeping() {
   const today = todayInNairobi();
   const ended = await db.select().from(opsSlotBookings).where(and(inArray(opsSlotBookings.status, ['booked', 'waitlist']), isNotNull(opsSlotBookings.endsOn), lt(opsSlotBookings.endsOn, today)));
@@ -325,17 +325,4 @@ export async function housekeeping() {
     const cur = (await tx.select().from(opsSlotBookings).where(eq(opsSlotBookings.id, b.id)))[0];
     if (cur && cur.status !== 'cancelled' && cur.endsOn && cur.endsOn < today) await releaseBooking(tx, cur);
   });
-  const rules = await loadBillingRules();
-  const due = await db.select().from(billingSubscriptions).where(and(eq(billingSubscriptions.status, 'active'), isNull(billingSubscriptions.renewalNotifiedAt), lte(billingSubscriptions.endDate, addDays(today, rules.renewalNoticeDays))));
-  for (const p of due) {
-    const renewed = (await db.select().from(billingSubscriptions).where(and(eq(billingSubscriptions.swimmerId, p.swimmerId), eq(billingSubscriptions.status, 'active'), sql`${billingSubscriptions.startDate} > ${p.endDate}`)))[0];
-    await db.transaction(async (tx) => {
-      const mine = await tx.update(billingSubscriptions).set({ renewalNotifiedAt: new Date() }).where(and(eq(billingSubscriptions.id, p.id), isNull(billingSubscriptions.renewalNotifiedAt))).returning();
-      if (!mine[0] || renewed) return;
-      const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, p.accountId)))[0]!;
-      const sw = (await tx.select().from(crmSwimmers).where(eq(crmSwimmers.id, p.swimmerId)))[0]!;
-      if (account.onboardingStatus === 'closed') return;
-      await notifyFamily(tx, account, `Renew ${sw.firstName}'s training`, `${sw.firstName}'s plan ends on ${dateLabel(p.endDate)}. Open Training days to renew for 1 to ${rules.maxMonths} months and keep the same times.`);
-    });
-  }
 }

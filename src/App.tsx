@@ -16,6 +16,7 @@ const ParentPayments = lazy(() => import('./pages/parent/ParentPayments'));
 const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
+const ParentNotifications = lazy(() => import('./pages/parent/ParentNotifications'));
 const ParentContact = lazy(() => import('./pages/parent/ParentContact'));
 const ParentPolicies = lazy(() => import('./pages/parent/ParentPolicies'));
 const ParentTraining = lazy(() => import('./pages/parent/ParentTraining'));
@@ -280,6 +281,7 @@ export default function App() {
               <Route path="/parent" element={parentPage(<ParentHome />)} />
               <Route path="/parent/onboarding" element={parentPage(<ParentOnboarding />)} />
               <Route path="/parent/training" element={parentPage(<ParentTraining />)} />
+              <Route path="/parent/notifications" element={parentPage(<ParentNotifications />)} />
               <Route path="/parent/contact" element={parentPage(<ParentContact />)} />
               <Route path="/parent/policies" element={parentPage(<ParentPolicies />)} />
               <Route path="/parent/health" element={parentPage(<ParentHealth />)} />

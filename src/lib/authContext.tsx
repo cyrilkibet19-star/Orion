@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
+import { turnOffPush } from './push';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
 import { auth, authFetch, logOut, signInWithGoogle } from './firebase';
 
@@ -90,6 +91,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   };
 
   const signOutUser = async () => {
+    await Promise.race([turnOffPush().catch(() => {}), new Promise((ok) => setTimeout(ok, 3_000))]);
     await logOut();
     setSession(null);
   };

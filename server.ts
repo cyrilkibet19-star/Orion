@@ -7,7 +7,7 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { createServer as createViteServer } from 'vite';
 import { createHash } from 'crypto';
-import { asc, desc, eq, and, gte, inArray, isNull, ne, sql } from 'drizzle-orm';
+import { asc, desc, eq, and, gte, inArray, isNull, ne, sql, or } from 'drizzle-orm';
 import { db } from './src/db/index.ts';
 import {
   academyAssessments,
@@ -66,6 +66,7 @@ import { dayChanges, loadStanding, planDues, registerTrainingRoutes } from './sr
 import { registerPoolFeeRoutes } from './src/server/poolFees.ts';
 import { registerContactRoutes } from './src/server/contact.ts';
 import { registerInsightRoutes } from './src/server/insights.ts';
+import { pushKey, registerNotificationRoutes, startNotifications, tellClosure } from './src/server/notifications.ts';
 import { policyStatus, registerPolicyRoutes } from './src/server/policies.ts';
 import {
   ATTENDANCE_STATUSES,
@@ -558,7 +559,7 @@ async function startServer() {
           ? db.select({ swimmerId: opsAttendanceLog.swimmerId, sessionDate: opsAttendanceLog.sessionDate, status: opsAttendanceLog.status })
               .from(opsAttendanceLog).where(inArray(opsAttendanceLog.swimmerId, idList)).orderBy(desc(opsAttendanceLog.sessionDate)).limit(60)
           : Promise.resolve([]),
-        db.select().from(commsBroadcasts).where(gte(commsBroadcasts.createdAt, new Date(Date.now() - 60 * 86_400_000))).orderBy(desc(commsBroadcasts.createdAt)),
+        db.select().from(commsBroadcasts).where(and(gte(commsBroadcasts.createdAt, new Date(Date.now() - 60 * 86_400_000)), or(ne(commsBroadcasts.targetScope, 'account'), eq(commsBroadcasts.targetId, account.id)))).orderBy(desc(commsBroadcasts.createdAt)),
         db.select().from(academyProgrammes),
         db.select().from(billingPriceOverrides).where(and(eq(billingPriceOverrides.accountId, account.id), eq(billingPriceOverrides.status, 'approved'))),
         loadFormsContext(account.id),
@@ -583,7 +584,7 @@ async function startServer() {
         stage: onboardingStage(account.onboardingStatus, swimmers),
         documents: { signed: formsCtx?.required.filter((x) => x.signed).length ?? 0, total: formsCtx?.required.length ?? 0 },
         // Notices an admin published for this family (see /api/admin/comms/broadcast).
-        notices: broadcasts.filter((b) => broadcastReaches(b, family)).slice(0, 8).map((b) => ({ id: b.id, subject: b.subject, message: b.message, createdAt: b.createdAt })),
+        notices: broadcasts.filter((b) => broadcastReaches(b, family)).slice(0, 8).map((b) => ({ id: b.id, subject: b.subject, message: b.message, link: b.link, createdAt: b.createdAt })),
         attendance,
         // The internal reason for a discount is never sent to the family.
         discount: activeDiscount ? { percent: activeDiscount.discountPercent, until: activeDiscount.effectiveTo } : null,
@@ -592,6 +593,7 @@ async function startServer() {
         payments,
         orders: orders.map(familyOrder),
         policy: await policyStatus(account.id),
+        pushKey: pushKey(),
         declines: swimmerIds.size ? await db.select().from(eventsDeclines).where(inArray(eventsDeclines.swimmerId, [...swimmerIds])) : [],
         registrations: await withGalaPay(registrations),
         preferences: prefs[0] ?? null,
@@ -1516,7 +1518,7 @@ async function startServer() {
           : (await tx.insert(academyAssessments).values({ swimmerId: swimmer.id, status: 'scheduled', ...values }).returning())[0]!;
         await tx.update(crmSwimmers).set({ enrolmentStatus: 'assessment_scheduled' }).where(eq(crmSwimmers.id, swimmer.id));
         await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, open ? 'ASSESSMENT_RESCHEDULED' : 'ASSESSMENT_SCHEDULED', 'academy_assessments', row.id, `${account.accountCode}: ${scheduledFor} at ${venue.name} with ${coachName}`));
-        await notifyFamily(tx, account, `${swimmer.firstName}'s assessment is booked`, `${scheduledFor} at ${venue.name} with Coach ${coachName.replace(/^coach\s+/i, '')}.`, ctx.user.email);
+        await notifyFamily(tx, account, `${swimmer.firstName}'s assessment is booked`, `${scheduledFor} at ${venue.name} with Coach ${coachName.replace(/^coach\s+/i, '')}.`, ctx.user.email, '/parent/calendar');
         return row;
       });
       res.json({ assessment });
@@ -1943,7 +1945,7 @@ async function startServer() {
       const ctx = await requirePrivilegedStaff(req, res, 'admin:comms');
       if (!ctx) return;
       const [broadcasts, accounts, programmes, groups] = await Promise.all([
-        db.select().from(commsBroadcasts).orderBy(desc(commsBroadcasts.createdAt)),
+        db.select().from(commsBroadcasts).where(ne(commsBroadcasts.sentByEmail, 'system')).orderBy(desc(commsBroadcasts.createdAt)), // reminders are listed in Settings, Notifications
         db.select().from(crmAccounts),
         db.select().from(academyProgrammes),
         db.select().from(trainingGroups),
@@ -3141,15 +3143,17 @@ async function startServer() {
         .where(eq(opsSlots.id, id))
         .returning();
       const closing = candidate.status === 'closed' && existing.status !== 'closed';
+      const pausing = candidate.status === 'paused' && existing.status === 'active';
+      const resuming = candidate.status === 'active' && existing.status === 'paused';
       // Families booked here must hear about a new time, or that they need to pick again.
-      if (moved || closing) {
+      if (moved || closing || pausing || resuming) {
         const affected = await tx.select({ b: opsSlotBookings, sw: crmSwimmers, a: crmAccounts }).from(opsSlotBookings)
           .innerJoin(crmSwimmers, eq(crmSwimmers.id, opsSlotBookings.swimmerId)).innerJoin(crmAccounts, eq(crmAccounts.id, opsSlotBookings.accountId))
           .where(and(eq(opsSlotBookings.slotId, id), inArray(opsSlotBookings.status, ['booked', 'waitlist'])));
         for (const x of affected) {
           if (closing) await tx.update(opsSlotBookings).set({ status: 'cancelled', cancelledAt: new Date() }).where(eq(opsSlotBookings.id, x.b.id));
-          await notifyFamily(tx, x.a, closing ? `Pick another time for ${x.sw.firstName}` : `${x.sw.firstName}'s training time has changed`,
-            closing ? `${describeSlot(existing)} is no longer running. Open Training days to pick another time. It is already paid for in the plan.` : `${describeSlot(existing)} is now ${describeSlot(rows[0]!)}.`, ctx.user.email);
+          await notifyFamily(tx, x.a, closing ? `Pick another time for ${x.sw.firstName}` : pausing ? `${x.sw.firstName}'s training is cancelled for now` : resuming && !moved ? `${x.sw.firstName}'s training is back on` : `${x.sw.firstName}'s training time has changed`,
+            closing ? `${describeSlot(existing)} is no longer running. Open Training days to pick another time. It is already paid for in the plan.` : pausing ? `${describeSlot(existing)} is not running for now. We will tell you when it starts again.` : resuming && !moved ? `${describeSlot(rows[0]!)} is running again.` : `${describeSlot(existing)} is now ${describeSlot(rows[0]!)}.`, ctx.user.email, '/parent/training');
         }
       }
       await tx.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'SLOT_UPDATED', 'ops_slots', id, `${existing.title}: ${describeSlot(existing)} -> ${describeSlot(rows[0]!)}, ${rows[0]!.status}`));
@@ -3601,12 +3605,11 @@ async function startServer() {
         const branch = (await db.select().from(coreBranches).where(eq(coreBranches.id, branchId)))[0];
         if (!branch) return sendSafeError(res, 400, 'Unknown venue.');
       }
-      const created = await db.insert(opsCalendarEvents).values({
-        branchId,
-        ...v.value,
-        createdByEmail: ctx.user.email,
-        updatedByEmail: ctx.user.email,
-      }).returning();
+      const created = await db.transaction(async (tx) => {
+        const rows = await tx.insert(opsCalendarEvents).values({ branchId, ...v.value!, createdByEmail: ctx.user.email, updatedByEmail: ctx.user.email }).returning();
+        await tellClosure(tx, null, rows[0]!, ctx.user.email);
+        return rows;
+      });
       await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, 'CALENDAR_EVENT_CREATED', 'ops_calendar_events', created[0]!.id, `${v.value.kind}: ${v.value.title} (${v.value.startDate}..${v.value.endDate})`));
       res.json({ event: created[0] });
     } catch (err) {
@@ -3629,9 +3632,12 @@ async function startServer() {
       if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
       if (v.value.kind !== existing.kind && !HAND_KINDS.includes(v.value.kind)) return sendSafeError(res, 400, 'Galas and competitions are added in Events, so families can answer.');
       const status = body.status === 'cancelled' || body.status === 'active' ? body.status : existing.status;
-      const updated = await db.update(opsCalendarEvents).set({
-        ...v.value, status, updatedByEmail: ctx.user.email, updatedAt: new Date(),
-      }).where(eq(opsCalendarEvents.id, id)).returning();
+      const updated = await db.transaction(async (tx) => {
+        const cur = (await tx.select().from(opsCalendarEvents).where(eq(opsCalendarEvents.id, id)).for('update'))[0]!;
+        const rows = await tx.update(opsCalendarEvents).set({ ...v.value!, status, updatedByEmail: ctx.user.email, updatedAt: new Date() }).where(eq(opsCalendarEvents.id, id)).returning();
+        await tellClosure(tx, cur, rows[0]!, ctx.user.email);
+        return rows;
+      });
       await db.insert(opsAuditLogs).values(auditRow(req, ctx.user.email, status !== existing.status ? (status === 'cancelled' ? 'CALENDAR_EVENT_CANCELLED' : 'CALENDAR_EVENT_RESTORED') : 'CALENDAR_EVENT_UPDATED', 'ops_calendar_events', id, `${existing.title}`));
       res.json({ event: updated[0] });
     } catch (err) {
@@ -4259,6 +4265,7 @@ async function startServer() {
   registerPolicyRoutes(app, deps);
   registerContactRoutes(app, deps);
   registerInsightRoutes(app, deps);
+  registerNotificationRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';
@@ -4297,6 +4304,7 @@ async function startServer() {
   const tidy = () => housekeeping().catch((err) => console.error('Housekeeping failed:', err));
   await tidy();
   setInterval(tidy, 60 * 60_000).unref();
+  startNotifications();
 
   const port = Number(process.env['PORT'] ?? 3000);
   app.listen(port, '0.0.0.0', () => {

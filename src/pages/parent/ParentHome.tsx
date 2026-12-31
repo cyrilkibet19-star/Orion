@@ -6,6 +6,7 @@ import { useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
 import { ContactCard } from '../../components/ContactCard';
+import { PhoneAlerts } from '../../components/PhoneAlerts';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { slotTime, type PlanData } from '../../components/TrainingDays';
 import { dateLabel } from '../../shared/billing';
@@ -23,6 +24,7 @@ export interface ParentOverviewData {
   policy: { version: number; changeNote: string; unread: boolean } | null;
   balanceKes: number;
   creditKes: number;
+  pushKey: string | null;
 }
 
 const ATT_STYLE: Record<string, string> = { present: 'bg-emerald-100 text-emerald-800', late: 'bg-amber-100 text-amber-800', absent: 'bg-rose-100 text-rose-800', excused: 'bg-slate-200 text-slate-700' };
@@ -99,6 +101,8 @@ export default function ParentHome() {
       </div>
       {error && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Showing the last saved view. {error}</p>}
 
+      {acc && <PhoneAlerts pushKey={data.pushKey} quiet />}
+
       {todo.length > 0 && (
         <section aria-label="To do" className="space-y-2">
           <h2 className="font-display text-base font-bold text-[#0B1F3A]">To do</h2>
@@ -139,10 +143,11 @@ export default function ParentHome() {
         <section aria-label="Notices" className="rounded-2xl border border-sky-200 bg-sky-50 p-4 sm:p-5">
           <h2 className="flex items-center gap-2 font-display text-base font-bold text-[#0B1F3A]"><Megaphone className="h-4 w-4 text-[#0284C7]" />Notices from Orion</h2>
           <ul className="mt-2 divide-y divide-sky-100">
-            {data.notices.map((n) => (
+            {data.notices.slice(0, 3).map((n) => (
               <li key={n.id} className="py-2"><details><summary className="min-h-11 cursor-pointer py-2 text-sm font-semibold text-[#0B1F3A]">{n.subject} <span className="font-normal text-slate-500">· {new Date(n.createdAt).toLocaleDateString()}</span></summary><p className="whitespace-pre-wrap pb-2 text-sm text-slate-700">{n.message}</p></details></li>
             ))}
           </ul>
+          <Link to="/parent/notifications" className="inline-flex min-h-11 items-center text-sm font-semibold text-[#0284C7]">See all notifications</Link>
         </section>
       )}
 

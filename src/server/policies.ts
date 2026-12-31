@@ -87,7 +87,7 @@ export function registerPolicyRoutes(app: Express, d: Deps) {
       await tx.delete(orgSettings).where(eq(orgSettings.key, DRAFT_KEY));
       await tx.insert(commsBroadcasts).values({
         branchId: null, targetScope: 'all', targetLabel: 'All families', channel: 'portal', templateName: 'automatic', recipientCount: families, sentByEmail: ctx.user.email,
-        subject: prev ? 'Club policies updated' : 'Orion club policies', message: `${prev ? `What changed: ${changeNote}` : 'Our club policies are now in the app.'} Open Club policies to read them.`,
+        subject: prev ? 'Club policies updated' : 'Orion club policies', link: '/parent/policies', message: `${prev ? `What changed: ${changeNote}` : 'Our club policies are now in the app.'} Open Club policies to read them.`,
       });
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'POLICY_PUBLISHED', 'policy_versions', version, changeNote || 'First version'));
     });

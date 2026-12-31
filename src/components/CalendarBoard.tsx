@@ -228,6 +228,7 @@ const EventEditor: React.FC<{
               ))}
             </div>
             <p className="mt-1.5 text-xs text-slate-600">Galas and competitions are added in Events. They show here by themselves.</p>
+            {f.kind === 'closure' && <p className="mt-1 text-xs font-semibold text-amber-800">Training on these days is cancelled, and the families are told straight away.</p>}
           </fieldset>
           <label className="block text-xs font-semibold text-slate-600">Title
             <input className={field} value={f.title} maxLength={100} onChange={(e) => set('title', e.target.value)} placeholder="e.g. Parents meeting" />

@@ -1,5 +1,5 @@
 import type { PlanCharge } from '../shared/standing.ts';
-import {
+import { index,
   boolean,
   integer,
   jsonb,
@@ -126,6 +126,8 @@ export const crmAccounts = pgTable('crm_accounts', {
   // Set when Orion staff created the account on behalf of a client (assisted onboarding).
   assistedByEmail: text('assisted_by_email').notNull().default(''),
   submittedAt: timestamp('submitted_at').defaultNow().notNull(),
+  /** Notices newer than this are unread. */
+  noticesSeenAt: timestamp('notices_seen_at').defaultNow().notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -471,7 +473,26 @@ export const commsBroadcasts = pgTable('comms_broadcasts', {
   subject: text('subject').notNull(),
   message: text('message').notNull(),
   recipientCount: integer('recipient_count').notNull().default(0),
-  sentByEmail: text('sent_by_email').notNull(),
+  sentByEmail: text('sent_by_email').notNull(), // 'system' = an automatic reminder
+  /** The page a family opens from the notice, e.g. /parent/payments. */
+  link: text('link').notNull().default(''),
+  /** When it was sent to phones. null = still to send. */
+  pushedAt: timestamp('pushed_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [index('idx_broadcast_target').on(t.targetScope, t.targetId)]);
+
+/** One row for each automatic reminder, so none is sent twice. */
+export const commsRemindersSent = pgTable('comms_reminders_sent', {
+  key: text('key').primaryKey(), // e.g. training:2027-01-05:12
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+/** Phones and browsers that get alerts. */
+export const commsPushDevices = pgTable('comms_push_devices', {
+  id: serial('id').primaryKey(),
+  userId: integer('user_id').references(() => users.id).notNull(),
+  endpoint: text('endpoint').notNull().unique(),
+  p256dh: text('p256dh').notNull(),
+  auth: text('auth').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
