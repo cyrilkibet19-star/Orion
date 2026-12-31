@@ -44,7 +44,7 @@ export default function AdminPaymentSettings() {
       const res = await authFetch('/api/admin/payment-channels', { method: 'POST', body: JSON.stringify({ branchId: scope || null, channelType: type, shortcode: code, accountNumber: account, displayName: name, bankName: bank }) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Could not submit the change.');
-      setNotice(data?.selfApprovalAllowed ? 'Submitted. Press Activate below to make it live.' : 'Change submitted. It takes effect once a second approver activates it.');
+      setNotice(data?.selfApprovalAllowed ? 'Submitted. Tap Activate below to make it live.' : 'Change submitted. It takes effect once a second approver activates it.');
       setCode(''); setAccount(''); setName(''); setBank('');
       load();
     } catch (err) { setError(err instanceof Error ? err.message : 'Could not submit the change.'); }
@@ -113,7 +113,7 @@ export default function AdminPaymentSettings() {
                 <div className="text-sm"><b>{channelLabel(c.channelType)} {c.shortcode}</b> for {venueName(c.branchId)}<div className="text-xs text-slate-500">Proposed by {c.proposedByEmail}</div></div>
                 {data.canApprove ? (
                   <div className="flex items-center gap-2">
-                    {blocked && <span className="text-xs text-amber-800">Another approver must activate this.</span>}
+                    {blocked && <span className="text-xs text-amber-800">You proposed this, so the owner must activate it.</span>}
                     <button type="button" disabled={blocked} onClick={() => decide(c, 'approve')} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">Activate</button>
                     <button type="button" onClick={() => decide(c, 'reject')} className="rounded-lg border border-rose-300 px-3 py-1.5 text-xs font-semibold text-rose-700">Reject</button>
                   </div>

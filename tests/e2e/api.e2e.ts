@@ -69,6 +69,12 @@ async function main() {
   const owner1 = await mkStaff('owner1', 'owner', null);
   const owner2 = await mkStaff('owner2', 'owner', null);
   const sup = await mkStaff('super1', 'superadmin', null);
+  /** Runs a check as if this owner were a general manager trusted to approve: the two-person rule must hold. */
+  const asManager = async (who: Who, fn: () => Promise<unknown>) => {
+    const set = (role: string, grants: object) => db.query('update core_memberships set role=$2, grants=$3 where user_id=(select id from users where uid=$1)', [who!.uid, role, JSON.stringify(grants)]);
+    await set('general_manager', { 'finance:payment_approve': true, 'finance:payment_settings': true, 'finance:waiver_approve': true, 'admin:price_approve': true });
+    try { await fn(); } finally { await set('owner', {}); }
+  };
   const noMfaAdmin = { ...(await mkStaff('nomfa', 'general_manager', null)), mfa: false };
 
   // Parent households with approved accounts and swimmers
@@ -147,13 +153,13 @@ async function main() {
     assert.equal(r.status, 200);
     assert.equal(r.json.channel.channelType, 'paybill');
   });
-  await t('owner proposes a Buy Goods Till; proposer cannot approve; second owner activates', async () => {
+  await t('a manager who proposes a Buy Goods Till cannot approve it; an owner activates', async () => {
     const bad = await call(owner1, 'POST', '/api/admin/payment-channels', { branchId: null, channelType: 'till', shortcode: '12' });
     assert.equal(bad.status, 400);
     const prop = await call(owner1, 'POST', '/api/admin/payment-channels', { branchId: null, channelType: 'till', shortcode: '5012345', displayName: 'Orion Aquatics' });
     assert.equal(prop.status, 200, prop.text);
     const id = prop.json.channel.id;
-    assert.equal((await call(owner1, 'POST', `/api/admin/payment-channels/${id}/decide`, { decision: 'approve' })).status, 403);
+    await asManager(owner1, async () => assert.equal((await call(owner1, 'POST', `/api/admin/payment-channels/${id}/decide`, { decision: 'approve' })).status, 403));
     // still the old channel until approved
     assert.equal((await call(p1.who, 'GET', '/api/parent/payment-channel', undefined, CLIENT_HOST)).json.channel.channelType, 'paybill');
     assert.equal((await call(owner1, 'POST', '/api/admin/payment-channels', { branchId: null, channelType: 'till', shortcode: '5099999' })).status, 409);
@@ -897,12 +903,15 @@ async function main() {
     const o = await overview(p1.who);
     assert.ok(o.attendance.length > 0 && o.attendance.every((a: any) => p1.ids.includes(a.swimmerId)));
   });
-  await t('nobody approves an account they own or helped to sign up', async () => {
+  await t('staff below owner never approve an account they own or helped to sign up', async () => {
     await db.query('update crm_accounts set onboarding_status=$2, assisted_by_email=$3 where id=$1', [momAcc, 'pending_approval', owner1.email]);
-    const a = (await call(owner1, 'GET', '/api/admin/inbox')).json.accounts.find((x: any) => x.id === momAcc);
-    assert.match(a.conflict, /another admin/);
-    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 403);
-    assert.equal((await call(owner2, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 200);
+    const seen = async () => (await call(owner1, 'GET', '/api/admin/inbox')).json.accounts.find((x: any) => x.id === momAcc).conflict;
+    await asManager(owner1, async () => {
+      assert.match(await seen(), /another admin/);
+      assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 403);
+    });
+    assert.equal(await seen(), null, 'an owner may');
+    assert.equal((await call(owner1, 'POST', `/api/admin/inbox/${momAcc}/decide`, { decision: 'approve' })).status, 200);
   });
   // ------------------------------------------------------------------ plans, picks, balances
   const fam = await mkParent('planfam', ['Zuri', 'Tomi']);
@@ -1038,11 +1047,11 @@ async function main() {
     assert.equal(w.status, 201, w.text);
     assert.equal((await propose(owner1, 1000)).status, 409, 'one at a time');
     const decide = (who: Who) => call(who, 'POST', `/api/admin/finance/waivers/${w.json.waiver.id}/decide`, { approve: true });
-    assert.equal((await decide(owner1)).status, 403, 'not your own');
+    await asManager(owner1, async () => assert.equal((await decide(owner1)).status, 403, 'not your own'));
     assert.equal((await decide(adminK)).status, 403, 'branch admins only propose');
     const wasOwner = (await db.query('select owner_user_id o from crm_accounts where id=$1', [fam.acc])).rows[0].o;
     await db.query("update crm_accounts set owner_user_id=(select id from users where uid='owner2') where id=$1", [fam.acc]);
-    assert.equal((await decide(owner2)).status, 403, 'not for your own family');
+    await asManager(owner2, async () => assert.equal((await decide(owner2)).status, 403, 'not for your own family'));
     await db.query('update crm_accounts set owner_user_id=$2 where id=$1', [fam.acc, wasOwner]);
     assert.equal((await decide(owner2)).status, 200);
     assert.equal((await decide(owner2)).status, 409);
@@ -1417,6 +1426,27 @@ async function main() {
     assert.equal((await book({ slotId: day[2], date: addDays(today, 40) })).status, 409, 'only this month');
     await db.query("insert into ops_rollover_bookings(swimmer_id,slot_id,session_date,from_month,created_by_email) values ($1,$2,$3,$4,'x')", [id, day[dayOfWeekOf(today)], today, last]);
     assert.equal((await markDay(coachK, id)).status, 200, 'a rolled-over session is already paid for');
+  });
+
+  await t('one person as owner or superadmin approves everything they propose; managers do not', async () => {
+    let n = 0;
+    for (const who of [owner1, sup]) {
+      const list = (await call(who, 'GET', '/api/admin/payment-channels')).json;
+      assert.ok(list.canApprove && list.selfApprovalAllowed);
+      const c = await call(who, 'POST', '/api/admin/payment-channels', { branchId: null, channelType: 'send_money', shortcode: `072200000${++n}`, displayName: 'Orion Aquatics' });
+      assert.equal(c.status, 200, c.text);
+      assert.equal((await call(who, 'POST', `/api/admin/payment-channels/${c.json.channel.id}/decide`, { decision: 'approve' })).status, 200);
+      const f = await mkParent(`solo${n}`, ['Solo']);
+      await db.query("insert into billing_invoices(account_id,branch_id,invoice_number,category,description,amount_kes,status,due_date,billing_month) values ($1,$2,$3,'tuition','x',1000,'issued',$4,left($4,7))", [f.acc, karen, `INV-SOLO-${n}`, today]);
+      const w = await call(who, 'POST', `/api/admin/accounts/${f.acc}/waivers`, { amountKes: 400, reason: 'Goodwill' });
+      assert.equal(w.status, 201, w.text);
+      assert.equal((await call(who, 'POST', `/api/admin/finance/waivers/${w.json.waiver.id}/decide`, { approve: true })).status, 200);
+      await pay(f.who, 600, `SOLOPAY00${n}`);
+      const s = (await db.query('select id from billing_payment_submissions where mpesa_ref=$1', [`SOLOPAY00${n}`])).rows[0].id;
+      await asManager(owner1, async () => { if (who === owner1) assert.equal((await call(owner1, 'POST', '/api/admin/finance/verify', { action: 'reverse', submissionId: s, reason: 'Wrong family' })).status, 403); });
+      assert.equal((await call(owner1, 'POST', '/api/admin/finance/verify', { action: 'reverse', submissionId: s, reason: 'Wrong family' })).status, 200);
+    }
+    assert.equal((await db.query("select count(*)::int c from ops_audit_logs where action='PAYMENT_CHANNEL_SELF_ACTIVATED'")).rows[0].c, 2, 'always on the record');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

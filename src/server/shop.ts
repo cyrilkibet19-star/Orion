@@ -187,7 +187,7 @@ export function registerShopRoutes(app: Express, d: Deps) {
   orderAction('pay', 'shop:take_payment', async (tx, o, a, ctx, b) => {
     separate(o);
     if (o.paymentStatus === 'paid') throw new HttpError(409, 'This order is already paid.');
-    if (a.ownerUserId === ctx.user.id && !d.allowSelfApproval) throw new HttpError(403, 'This is your own family order, so another admin must record its payment.');
+    if (a.ownerUserId === ctx.user.id && !d.allowSelfApproval(ctx.active)) throw new HttpError(403, 'This is your own family order, so another admin must record its payment.');
     const method = text(b['method'], 20);
     if (!(method in ORDER_PAY_METHODS)) throw new HttpError(400, 'Choose how it was paid.');
     const ref = text(b['reference'], 40).toUpperCase();

@@ -13,7 +13,8 @@ export interface Deps {
   requireStaff(req: AuthRequest, res: Response, capability: string): Promise<StaffCtx | null>;
   requireSuperadmin(req: AuthRequest, res: Response): Promise<{ user: typeof users.$inferSelect } | null>;
   auditRow(req: AuthRequest, email: string, action: string, type: string, id: string | number, details: string): typeof opsAuditLogs.$inferInsert;
-  allowSelfApproval: boolean;
+  /** May this person approve what they proposed, or decide on their own family? */
+  allowSelfApproval(active: { role: string }): boolean;
 }
 export const can = (m: Pick<Membership, 'role' | 'caps'>, capability: string) => m.role === 'superadmin' || m.caps.includes(capability);
 export const inScope = (ctx: { scopeBranchId: number | null }, branchId: number | null) => ctx.scopeBranchId === null || ctx.scopeBranchId === branchId;

@@ -11,7 +11,7 @@
 | `MFA_DEV_BYPASS` | Dev only; ignored in production |
 | `STAFF_HOSTS` | Comma-separated staff hostnames, e.g. `staff.example.com` |
 | `CLIENT_URL` | Public client URL, used by the staff portal link |
-| `ALLOW_SINGLE_ADMIN_APPROVAL` | `true` lets one admin approve their own payment-channel change (not recommended) |
+| `ALLOW_SINGLE_ADMIN_APPROVAL` | Owner and Superadmin can always approve their own proposals. `true` extends that to every admin (not recommended) |
 | `PORT` | HTTP port |
 
 Firebase Admin credentials are read by `src/lib/firebase-admin.ts`; never commit them.

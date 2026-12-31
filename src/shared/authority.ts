@@ -1,7 +1,7 @@
 /**
  * Authority matrix. Every permission staff can hold, who may hold it, and the built-in defaults'
  * exceptions. Superadmin always has everything and is the only role that does; nothing here can
- * change that. Two-person rules (nobody approves their own proposal) apply whatever is ticked.
+ * change that. Staff below Owner never approve their own proposal, whatever is ticked.
  */
 export type StaffRole = 'coach' | 'branch_finance_admin' | 'general_manager' | 'owner';
 export const MATRIX_ROLES: StaffRole[] = ['coach', 'branch_finance_admin', 'general_manager', 'owner'];
@@ -67,6 +67,12 @@ export function grantProblem(role: string, capability: string, granted: boolean)
   if (granted && !def.assignableTo.includes(role as StaffRole)) return `For security, "${def.label}" cannot be given to a ${ROLE_LABEL[role]}.`;
   return null;
 }
+
+/**
+ * Owner and Superadmin answer for the whole academy, so they may approve what they proposed themselves.
+ * Everyone else needs a second person. Every self-approval is in the audit log.
+ */
+export const approvesOwnWork = (role: string) => role === 'owner' || role === 'superadmin';
 
 /** Order: superadmin has all; then the person's own exception; then the role matrix; then the default. */
 export function isAllowed(role: string, capability: string, defaults: Record<string, string[]>, roleGrants: RoleGrants, personal: Record<string, boolean> = {}): boolean {

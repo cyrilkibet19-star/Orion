@@ -49,7 +49,7 @@ Staff pages must not be reachable from the public client site, yet must share th
 - Org-wide roles: superadmin, owner, general_manager. Others are scoped to their venue(s).
 - Capabilities come from `ROLE_CAPABILITIES` in `src/db/seed.ts`; every route checks a capability and then venue scope. See `API.md` for the matrix.
 - **Staff MFA:** the server accepts staff only if the Firebase token carries `firebase.sign_in_second_factor`. The staff portal implements TOTP sign-in and enrollment. This requires **Firebase Identity Platform with TOTP MFA enabled**. It has not been exercised against real Firebase. `MFA_DEV_BYPASS` exists for dev only and is ignored when `NODE_ENV=production`.
-- **Maker–checker** for money-routing changes (payment channel): propose → a *different* user with `finance:payment_approve` activates. `ALLOW_SINGLE_ADMIN_APPROVAL=true` permits self-approval (audited as `PAYMENT_CHANNEL_SELF_ACTIVATED`); off by default.
+- **Approvals:** staff below Owner never approve their own proposal or their own family: payment methods, waivers, discounts, payment reversals, assisted sign-ups. Owner and Superadmin may (`approvesOwnWork`), because a one-person academy has no second approver. Self-activated payment methods are audited as `PAYMENT_CHANNEL_SELF_ACTIVATED`; every decision names who made it. `ALLOW_SINGLE_ADMIN_APPROVAL=true` extends this to all admins.
 - **User management (superadmin, `/superadmin/users`):** list/search every account, add staff by Google email, change role/venue, deactivate/reactivate, delete. Superadmin routes require MFA. `users.status` (`active|disabled|deleted`) is checked in `requireAuth` on every request, so deactivation is immediate even while the person's token is valid; the identity provider account is also disabled/deleted best-effort (the result is reported). **Delete = anonymise:** name, email, phone numbers and sign-in are removed and the household is closed; invoices, payments, signed forms, swimmers and audit history are kept. Needs a typed-email confirmation, a reason, and an explicit acknowledgement if the family owes money. Self-deactivation/deletion is refused. Parent accounts are created by sign-up or admin-assisted onboarding, not here.
 - **Audit:** `ops_audit_logs` is append-only (DB trigger refuses UPDATE/DELETE). Medical record views, attendance corrections, payment-channel decisions, form views are logged.
 
@@ -152,7 +152,7 @@ Service worker precaches the app shell; attendance changes queue in IndexedDB an
 
 1. **Sign up** (5 steps, no OTP; the Google account already proves the email). `POST /api/parent/onboarding`. Health is an explicit yes/no per swimmer and is never assumed.
 2. **Sign documents.** Forms arrive pre-filled (`buildPrefill`). One signature may cover the consent agreement of several under-18 siblings; medical forms are always one per swimmer. Health details already reported are carried into the form, so skimming it cannot erase them.
-3. **Approve.** One tap, no reason needed. Blocked, with the reason on screen, while documents are missing or when the admin owns or assisted the account (`ALLOW_SINGLE_ADMIN_APPROVAL=true` lifts the second rule; audited). Asking for information or rejecting needs a message, which the parent reads.
+3. **Approve.** One tap, no reason needed. Blocked, with the reason on screen, while documents are missing or when the admin owns or assisted the account (Owner and Superadmin are exempt from the second rule; audited). Asking for information or rejecting needs a message, which the parent reads.
 4. **Assess, or waive.** `POST /api/admin/assessments/schedule` (rebooking moves the booking), `POST /api/admin/swimmers/:id/place` (`waive: true` with a reason). Placement is one locked transaction and needs an approved account and that swimmer's signed forms.
 
 The stage a parent sees is derived by `onboardingStage()` in `src/shared/onboarding.ts` from the account decision and every swimmer. It is not stored, so it cannot fall out of step with what an admin did.
@@ -188,7 +188,7 @@ All prices come from `src/shared/billing.ts` and are recalculated on the server;
 - **Slot Picks:** picks hold the place as `awaiting`; staff confirm, move or decline, and the family is told.
 - **Billing runs** only cover swimmers who hold days without a plan, and give them a one-month plan.
 - **Balance** = charges − payments − approved waivers − credit. A payment settles the chosen charge, then the oldest; the rest is credit and is used on the next charge. Pool charges are never part of it.
-- **Waivers** need two people unless `ALLOW_SINGLE_ADMIN_APPROVAL=true`. Families see the amount, never the reason.
+- **Waivers** need two people, unless Owner or Superadmin decides. Families see the amount, never the reason.
 
 ## Authority matrix
 

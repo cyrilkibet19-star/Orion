@@ -44,7 +44,7 @@ export function registerMoneyRoutes(app: Express, d: Deps) {
     const inv = (await db.select().from(billingInvoices).where(eq(billingInvoices.id, idOf(req.params['id']))))[0];
     if (!inv || inv.status === 'void') throw new HttpError(404, 'Charge not found.');
     const account = await accountFor(ctx, inv.accountId);
-    if (account.ownerUserId === ctx.user.id && !d.allowSelfApproval) throw new HttpError(403, 'This is your own family account. Someone else must do this.');
+    if (account.ownerUserId === ctx.user.id && !d.allowSelfApproval(ctx.active)) throw new HttpError(403, 'This is your own family account. Someone else must do this.');
     if (!HAND_CHARGES.includes(inv.category)) throw new HttpError(409, 'Only charges added by hand can be cancelled here. Use a waiver for this one.');
     await db.transaction(async (tx) => {
       await voidInvoice(tx, inv.id);
@@ -86,7 +86,7 @@ export function registerMoneyRoutes(app: Express, d: Deps) {
     const rows = await db.select({ w: billingWaivers, a: { id: crmAccounts.id, guardianName: crmAccounts.guardianName, accountCode: crmAccounts.accountCode, branchId: crmAccounts.branchId } })
       .from(billingWaivers).innerJoin(crmAccounts, eq(crmAccounts.id, billingWaivers.accountId)).orderBy(desc(billingWaivers.id)).limit(300);
     res.json({
-      canApprove, allowSelfApproval: d.allowSelfApproval,
+      canApprove, allowSelfApproval: d.allowSelfApproval(ctx.active),
       waivers: rows.filter((r) => inScope(ctx, r.a.branchId)).map(({ w, a }) => ({ id: w.id, accountId: a.id, guardianName: a.guardianName, accountCode: a.accountCode, amountKes: w.amountKes, reason: w.reason, status: w.status, proposedByEmail: w.proposedByEmail, decidedByEmail: w.decidedByEmail, createdAt: w.createdAt, mine: w.proposedByUid === req.user!.uid })),
     });
   });
@@ -100,8 +100,8 @@ export function registerMoneyRoutes(app: Express, d: Deps) {
       const account = await accountFor(ctx, w.accountId);
       if (w.status !== 'proposed') throw new HttpError(409, `This waiver was already ${w.status}.`);
       const self = w.proposedByUid === req.user!.uid;
-      if (approve && account.ownerUserId === ctx.user.id && !d.allowSelfApproval) throw new HttpError(403, 'This is your own family account. Someone else must approve it.');
-      if (approve && self && !d.allowSelfApproval) throw new HttpError(403, 'Someone else must approve this waiver. You proposed it.');
+      if (approve && account.ownerUserId === ctx.user.id && !d.allowSelfApproval(ctx.active)) throw new HttpError(403, 'This is your own family account. Someone else must approve it.');
+      if (approve && self && !d.allowSelfApproval(ctx.active)) throw new HttpError(403, 'Someone else must approve this waiver. You proposed it.');
       let allocations = w.allocationsJson;
       if (approve) {
         const r = await allocate(tx, w.accountId, w.amountKes, 'waived', w.invoiceId, w.invoiceId !== null);

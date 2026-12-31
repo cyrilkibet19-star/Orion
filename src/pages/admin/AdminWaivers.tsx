@@ -11,7 +11,7 @@ export default function AdminWaivers() {
   const decide = (w: W, approve: boolean) => send('POST', `/api/admin/finance/waivers/${w.id}/decide`, { approve }, approve ? `${kes(w.amountKes)} waived for ${w.guardianName}. Their balance is updated.` : 'Declined. The balance is unchanged.');
   return (
     <div className="space-y-5">
-      <Title title="Balance waivers" text="Propose a waiver from a client's page. A different person approves it here." />
+      <Title title="Balance waivers" text="Propose a waiver from a client's page, then approve it here. Staff cannot approve their own; Owner and Superadmin can." />
       <Notice msg={msg} />
       {open.length === 0 && <p className={`${card} text-sm text-slate-600`}>No waivers are waiting.</p>}
       {open.map((w) => (

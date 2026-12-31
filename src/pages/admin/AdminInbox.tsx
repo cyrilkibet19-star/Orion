@@ -343,7 +343,7 @@ export default function AdminInbox() {
                 <div className="flex items-center gap-2">
                   <ShieldAlert className="h-4 w-4 text-[#0284C7]" />
                   <h3 className="font-display text-base font-bold text-[#0B1F3A]">
-                    Pricing Review &amp; Overrides (No Self-Approval)
+                    Discounts
                   </h3>
                 </div>
 

@@ -259,7 +259,7 @@ export default function AdminPaymentVerify() {
                   onClick={() => handleAction('reverse')}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-red-300 bg-red-50 px-4 py-2 text-xs font-semibold text-red-800"
                 >
-                  <RotateCcw className="h-3.5 w-3.5" /> Reverse Payment (Maker-Checker)
+                  <RotateCcw className="h-3.5 w-3.5" /> Reverse payment
                 </button>
               </div>
             )}

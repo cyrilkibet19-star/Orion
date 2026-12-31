@@ -96,7 +96,7 @@ import {
 } from './src/shared/formTemplates.ts';
 
 import { lastDayOf, monthCharge } from './src/shared/billing.ts';
-import { effectiveCapabilities } from './src/shared/authority.ts';
+import { approvesOwnWork, effectiveCapabilities } from './src/shared/authority.ts';
 import { can, type Deps } from './src/server/deps.ts';
 import { HttpError, allocate, applyCredit, applyPayment, balanceOf, creditFor, isLive, raiseInvoice, newNumber, undoPayment, type Tx } from './src/server/money.ts';
 import { activateWishes, coveredSwimmers, estimatePlan, describeSlot, housekeeping, loadBillingRules, notifyFamily, readPlanInput, releaseBooking, type PlanInput } from './src/server/plans.ts';
@@ -195,6 +195,7 @@ const STAFF_HOSTS = new Set(
 const APP_ORIGINS = new Set((process.env['APP_ORIGINS'] ?? '').split(',').map((o) => o.trim()).filter((o) => o && o !== '*'));
 // One-admin academies may opt in to deciding their own/assisted accounts and channel changes. Always audited.
 const ALLOW_SINGLE_ADMIN_APPROVAL = process.env['ALLOW_SINGLE_ADMIN_APPROVAL'] === 'true';
+const selfApprovalOk = (active: { role: string }) => approvesOwnWork(active.role) || ALLOW_SINGLE_ADMIN_APPROVAL;
 type Surface = 'client' | 'staff' | 'combined';
 function surfaceOf(req: { headers: { host?: string } }): Surface {
   if (STAFF_HOSTS.size === 0) return 'combined';
@@ -1175,7 +1176,7 @@ async function startServer() {
             ...a,
             stage: onboardingStage(a.onboardingStatus, kids),
             missingDocuments: missing,
-            conflict: decisionConflict(a, ctx.user),
+            conflict: decisionConflict(a, ctx.user, ctx.active),
           };
         }),
         swimmers: swimmers.filter((x) => acctIds.has(x.accountId)),
@@ -1283,8 +1284,8 @@ async function startServer() {
   });
 
   /** Four-eyes rule on accounts. Returns why this staff member may not decide, or null. */
-  function decisionConflict(a: typeof crmAccounts.$inferSelect, me: { id: number; email: string }): string | null {
-    if (ALLOW_SINGLE_ADMIN_APPROVAL) return null;
+  function decisionConflict(a: typeof crmAccounts.$inferSelect, me: { id: number; email: string }, active: { role: string }): string | null {
+    if (selfApprovalOk(active)) return null;
     if (a.ownerUserId === me.id) return 'This is your own family account, so another admin must decide it.';
     if (a.assistedByEmail && a.assistedByEmail.toLowerCase() === me.email.toLowerCase()) return 'You helped this client sign up, so another admin must decide it.';
     return null;
@@ -1315,7 +1316,7 @@ async function startServer() {
       if (!target || !branchAllowed(ctx, target.branchId)) {
         return sendSafeError(res, 404, 'Account not found.');
       }
-      const conflict = decisionConflict(target, ctx.user);
+      const conflict = decisionConflict(target, ctx.user, ctx.active);
       if (conflict) return sendSafeError(res, 403, conflict);
       if (!['pending_approval', 'info_requested'].includes(target.onboardingStatus)) {
         return sendSafeError(res, 409, `This account is "${target.onboardingStatus}" and is not awaiting a decision.`);
@@ -1420,11 +1421,11 @@ async function startServer() {
       }
 
       // Enforce NO SELF-APPROVAL invariant
-      if (existing.proposedByUid === req.user!.uid && decision === 'approved') {
+      if (existing.proposedByUid === req.user!.uid && decision === 'approved' && !selfApprovalOk(ctx.active)) {
         return sendSafeError(
           res,
           403,
-          'Maker-checker violation: The staff member who proposed a price override cannot self-approve it.',
+          'You proposed this discount, so the owner or another manager must approve it.',
         );
       }
 
@@ -1882,11 +1883,11 @@ async function startServer() {
           return sendSafeError(res, 400, 'Mandatory reversal reason (min 5 chars) is required.');
         }
         // Maker-checker enforcement
-        if (sub.verifiedByUid && sub.verifiedByUid === req.user!.uid) {
+        if (sub.verifiedByUid && sub.verifiedByUid === req.user!.uid && !selfApprovalOk(ctx.active)) {
           return sendSafeError(
             res,
             403,
-            'Maker-checker violation: You cannot reverse a payment you verified yourself. Another Branch & Finance Admin or Owner must reverse it.',
+            'You verified this payment, so the owner or another admin must reverse it.',
           );
         }
 
@@ -2876,7 +2877,7 @@ async function startServer() {
         branches: branches.filter((b) => branchAllowed(ctx, b.id)),
         canApprove: can(ctx.active, 'finance:payment_approve'),
         canEditOrgDefault: ctx.scopeBranchId === null,
-        selfApprovalAllowed: ALLOW_SINGLE_ADMIN_APPROVAL,
+        selfApprovalAllowed: selfApprovalOk(ctx.active),
         me: ctx.user.email,
       });
     } catch (err) {
@@ -2947,7 +2948,7 @@ async function startServer() {
       }
       if (row.status !== 'pending') return sendSafeError(res, 409, 'This change has already been decided.');
       const selfApproval = row.proposedByUid === req.user!.uid;
-      if (selfApproval && decision === 'approve' && !ALLOW_SINGLE_ADMIN_APPROVAL) {
+      if (selfApproval && decision === 'approve' && !selfApprovalOk(ctx.active)) {
         return sendSafeError(res, 403, 'A different approver must activate this change. You proposed it.');
       }
       let previous: string | null = null;
@@ -4239,7 +4240,7 @@ async function startServer() {
     }
   });
 
-  const deps: Deps = { ownAccount, requireAdmin: requirePrivilegedStaff, requireStaff: requireStaffScope, requireSuperadmin, auditRow, allowSelfApproval: ALLOW_SINGLE_ADMIN_APPROVAL };
+  const deps: Deps = { ownAccount, requireAdmin: requirePrivilegedStaff, requireStaff: requireStaffScope, requireSuperadmin, auditRow, allowSelfApproval: selfApprovalOk };
   registerPlanRoutes(app, deps);
   registerMoneyRoutes(app, deps);
   registerEventRoutes(app, deps);

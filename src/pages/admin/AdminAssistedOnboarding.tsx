@@ -202,7 +202,7 @@ export default function AdminAssistedOnboarding() {
 
       <section className="space-y-2 rounded-2xl border border-slate-200 bg-white p-5">
         <h2 className="text-sm font-bold text-[#0B1F3A]">4. Submit for approval</h2>
-        <p className="text-xs text-slate-600">Another authorised staff member reviews and approves, because the person who assisted cannot approve their own onboarding.</p>
+        <p className="text-xs text-slate-600">It then waits in Client Approvals. Owner and Superadmin can approve it themselves; other staff need a second person.</p>
         {ctx.missing.length > 0 && <p className="text-xs text-amber-800">Still needed: {ctx.missing.join('; ')}.</p>}
         <button type="button" disabled={locked || busy || ctx.swimmers.length === 0 || ctx.missing.length > 0} onClick={submitForApproval} className="w-full rounded-xl bg-[#0284C7] py-3 text-sm font-semibold text-white disabled:opacity-40">Submit for approval</button>
       </section>
