@@ -1,4 +1,6 @@
 /** Validation for admin-configurable settings: fees, venues, pool charges, products, org settings. Pure. */
+import { isPhone } from './onboarding.ts';
+
 export const MIN_TIER_SESSIONS = 1;
 export const MAX_TIER_SESSIONS = 7;
 export const MAX_FEE_KES = 1_000_000;
@@ -140,7 +142,7 @@ export const MAX_EVENT_SESSIONS = 3;
 export interface EventSessionInput { name: string; startTime: string; endTime: string; capacity: number }
 export interface EventInput {
   eventType: EventType; title: string; eventDate: string; endDate: string | null; branchId: number | null; venue: string;
-  eligibleProgrammes: string; minAge: number; maxAge: number; feeLater: boolean; importantInfo: string; entriesClose: string | null; feeKes: number; transportNotes: string; description: string;
+  eligibleProgrammes: string; minAge: number; maxAge: number; feeLater: boolean; importantInfo: string; entriesClose: string | null; payPhone: string; feeKes: number; transportNotes: string; description: string;
   capacity: null; sessionsJson: EventSessionInput[]; trainingDays: number[]; weeklyFeeKes: number | null; walkInFeeKes: number | null; flyerUrl: string;
 }
 const isRealDate = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v) && !Number.isNaN(Date.parse(v + 'T00:00:00Z')) && new Date(v + 'T00:00:00Z').toISOString().slice(0, 10) === v;
@@ -166,10 +168,11 @@ export function validateEvent(input: unknown): Result<EventInput> {
   if (flyerUrl && !IMG_RE.test(flyerUrl)) return bad('Upload the flyer, or use an https:// link.');
   const out: EventInput = {
     eventType, title, eventDate, endDate: last === eventDate ? null : last, branchId: null, venue: '', eligibleProgrammes: str(b['eligibleProgrammes'], 200) || 'All squads',
-    minAge: ages[0] as number, maxAge: ages[1] as number, feeKes: 0, feeLater: eventType === 'gala' && b['feeLater'] === true, importantInfo: eventType === 'gala' ? str(b['importantInfo'], 5000) : '', entriesClose: eventType === 'gala' ? str(b['entriesClose'], 10) || null : null, transportNotes: str(b['transportNotes'], 600), description: str(b['description'], 600),
+    minAge: ages[0] as number, maxAge: ages[1] as number, feeKes: 0, feeLater: eventType === 'gala' && b['feeLater'] === true, importantInfo: eventType === 'gala' ? str(b['importantInfo'], 5000) : '', entriesClose: eventType === 'gala' ? str(b['entriesClose'], 10) || null : null, payPhone: eventType === 'gala' ? str(b['payPhone'], 30) : '', transportNotes: str(b['transportNotes'], 600), description: str(b['description'], 600),
     capacity: null, sessionsJson: [], trainingDays: [], weeklyFeeKes: null, walkInFeeKes: null, flyerUrl,
   };
   if (out.entriesClose && (!isRealDate(out.entriesClose) || out.entriesClose > eventDate)) return bad('Entries must close on or before the first day.');
+  if (out.payPhone && !isPhone(out.payPhone)) return bad('Enter a valid phone number for gala payments.');
   if (eventType !== 'camp' && !out.feeLater) {
     const f = money('feeKes', 'Fee');
     if (f.e !== undefined) return bad(f.e);
@@ -202,3 +205,6 @@ export function validateEvent(input: unknown): Result<EventInput> {
 
 /** How a shop order was paid. */
 export const ORDER_PAY_METHODS: Record<string, string> = { mpesa: 'M-Pesa', bank: 'Bank transfer', card: 'Card', cash: 'Cash' };
+
+/** The code in an M-Pesa message, e.g. TLU4K2X9QP. */
+export const mpesaCode = (message: string) => message.match(/\b(?=[A-Z]*\d)(?=\d*[A-Z])[A-Z0-9]{10}\b/)?.[0] ?? '';

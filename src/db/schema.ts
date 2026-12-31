@@ -404,6 +404,8 @@ export const eventsGalas = pgTable('events_galas', {
   importantInfo: text('important_info').notNull().default(''),
   /** Galas: last day families can confirm, decline or change. null = until the gala. */
   entriesClose: text('entries_close'),
+  /** Galas: the phone number families pay race fees to. Never on the Orion balance. */
+  payPhone: text('pay_phone').notNull().default(''),
   transportNotes: text('transport_notes').notNull().default(''),
   capacity: integer('capacity'), // null = open
   // Camps and clinics: up to three sessions a day, each with its own time and places.
@@ -436,7 +438,11 @@ export const eventsRegistrations = pgTable('events_registrations', {
   /** The family's message to Orion. */
   note: text('note').notNull().default(''),
   invoiceId: integer('invoice_id').references(() => billingInvoices.id),
-  paymentStatus: text('payment_status').notNull().default('unpaid'),
+  paymentStatus: text('payment_status').notNull().default('unpaid'), // galas: fee_later | unpaid | sent | paid | free
+  /** Galas: this swimmer's total for their races, paid outside Orion fees. null = not posted. */
+  feeKes: integer('fee_kes'),
+  /** Galas: the payment message the family pasted. */
+  paymentMessage: text('payment_message').notNull().default(''),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 

@@ -239,7 +239,9 @@ Admins only (`admin:insights`), limited to the admin's venue. For each swimmer o
 
 - The card opens to show the flyer or meet summons, transport and **Important information** (`important_info`), which staff type: price per race, times, fines and so on.
 - Galas longer than a day ask which days. Families can leave a note, change both, or answer "not coming" (`events_declines`) until `entries_close`.
-- Entries are charged per race, so confirming creates no charge (`fee_later`). When entries are done, staff post the total for each swimmer's races once (`POST /api/admin/events/:id/entry-fees`). It goes on the balance and the family is told.
+- Entries are charged per race, so confirming creates no charge (`fee_later`). When entries are done, staff post the total for each swimmer's races (`POST /api/admin/events/:id/entry-fees`) and the family is told. It can be corrected until they pay.
+- **Gala fees are never Orion receivables**, like pool charges: no invoice, no balance. The amount (`events_registrations.fee_kes`) shows in the family's gala card with the gala's `pay_phone`. That number is not in the public catalogue.
+- The family pastes the payment message in the card (`POST /api/parent/events/:id/payment`, status `sent`). Staff check the phone and mark it received or not received (`POST /api/admin/events/:id/entry-payment`). A reused M-Pesa code is flagged to staff. A finished gala stays visible to families who still owe.
 - Age is counted on the first day of the event.
 
 ## Contact details (`src/server/contact.ts`)

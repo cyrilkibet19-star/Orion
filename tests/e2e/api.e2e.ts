@@ -1454,7 +1454,7 @@ async function main() {
   await db.query("update crm_swimmers set dob='2014-01-01' where account_id=$1", [gf.acc]);
   const g1 = addDays(today, 20), g2 = addDays(today, 21), g3 = addDays(today, 22);
   let galaId = 0;
-  await t('a gala over several days: choose days, leave a note, decline; the entry fee comes later, once', async () => {
+  await t('a gala over several days: choose days, leave a note, decline; race fees stay off the Orion balance', async () => {
     const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999, entriesClose: addDays(today, 10), importantInfo: '- KES 600 for each race\n- Warm-up 6:45 AM' });
     assert.equal(add.status, 201, add.text);
     galaId = add.json.event.id;
@@ -1492,11 +1492,40 @@ async function main() {
     assert.equal((await fee(coachK, [{ registrationId: id, amountKes: 1500 }])).status, 403);
     assert.equal((await fee(adminK, [{ registrationId: id, amountKes: 1500 }])).status, 403, 'galas belong to every branch');
     for (const bad of [[], [{ registrationId: id, amountKes: -1 }], [{ registrationId: id, amountKes: 1.5 }], [{ registrationId: id, amountKes: '5' }], [{ registrationId: 999999, amountKes: 5 }]]) assert.equal((await fee(owner1, bad)).status, 400);
-    const twice = await Promise.all([1, 2].map(() => fee(owner1, [{ registrationId: id, amountKes: 1500 }])));
-    assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409], 'charged once');
-    const after = (await balance(gf.who)) as any;
-    assert.equal(after.balanceKes, before + 1500);
-    assert.ok(after.notices.some((n: any) => n.subject === 'Fees for your entries: Three Day Gala' && n.message.includes('KES 1,500')));
+    assert.equal((await fee(owner1, [{ registrationId: id, amountKes: 1500 }])).status, 400, 'a number to pay to comes first');
+    assert.equal((await patch({ payPhone: 'cash' })).status, 400);
+    assert.equal((await patch({ payPhone: '0745 199 279' })).status, 200);
+    assert.ok(!('payPhone' in (await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.find((e: any) => e.id === galaId)), 'visitors do not see the pay number');
+    const pay = (who: Who, message: string) => call(who, 'POST', `/api/parent/events/${galaId}/payment`, { message }, CLIENT_HOST);
+    const mark = (who: Who, received: unknown) => call(who, 'POST', `/api/admin/events/${galaId}/entry-payment`, { registrationIds: [id], received });
+    const SMS = 'TLU4K2X9QP Confirmed. Ksh1,800.00 sent to ORION 0745199279 on 31/12/26 at 5:20 PM.';
+    assert.equal((await pay(gf.who, SMS)).status, 409, 'nothing posted yet');
+    assert.equal((await fee(owner1, [{ registrationId: id, amountKes: 1500 }])).status, 200);
+    assert.equal((await fee(owner1, [{ registrationId: id, amountKes: 1800 }])).status, 200, 'can be corrected before payment');
+    const mineNow = async () => { const x = (await balance(gf.who)) as any; return { x, r: x.registrations.find((y: any) => y.id === id) }; };
+    const after = await mineNow();
+    assert.deepEqual([after.x.balanceKes, after.r.feeKes, after.r.payPhone, after.r.invoiceId, after.r.paymentStatus], [before, 1800, '0745 199 279', null, 'unpaid'], 'never on the balance');
+    assert.ok(after.x.notices.some((n: any) => n.subject === 'Fees for your entries: Three Day Gala' && n.message.includes('KES 1,800')));
+    assert.equal((await pay(gf.who, 'paid')).status, 400);
+    assert.equal((await pay(p1.who, SMS)).status, 409, 'other families have nothing here');
+    assert.equal((await pay(gf.who, SMS)).status, 200);
+    assert.deepEqual([(await mineNow()).r.paymentStatus, (await mineNow()).r.paymentMessage], ['sent', SMS]);
+    assert.equal((await fee(owner1, [{ registrationId: id, amountKes: 5 }])).status, 409, 'not while a payment is being checked');
+    const seen = async (who: Who) => (await call(who, 'GET', '/api/admin/events')).json.registrations.find((y: any) => y.id === id);
+    assert.deepEqual([(await seen(owner1)).paymentMessage, (await seen(owner1)).codeReused], [SMS, false]);
+    assert.equal((await seen(adminK))?.paymentMessage ?? '', '', 'only those who run the gala read it');
+    assert.equal((await mark(coachK, true)).status, 403);
+    assert.equal((await mark(adminK, true)).status, 403);
+    assert.equal((await mark(owner1, 'yes')).status, 400);
+    assert.equal((await mark(owner1, false)).status, 200);
+    assert.equal((await mineNow()).r.paymentStatus, 'unpaid');
+    assert.equal((await pay(gf.who, SMS)).status, 200);
+    const both = await Promise.all([mark(owner1, true), mark(owner1, true)]);
+    assert.deepEqual(both.map((x) => x.status).sort(), [200, 409], 'confirmed once');
+    const end = await mineNow();
+    assert.deepEqual([end.r.paymentStatus, end.x.balanceKes], ['paid', before]);
+    assert.ok(end.x.notices.some((n: any) => n.subject === 'Payment received: Three Day Gala'));
+    assert.equal((await pay(gf.who, SMS)).status, 409);
     assert.equal((await edit(gf.who, { dates: [g1] })).status, 409, 'entries are done');
   });
   await t('contact details: shown to clients, changed only by those allowed, live at once', async () => {

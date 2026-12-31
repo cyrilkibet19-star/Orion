@@ -117,7 +117,8 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
   S('events', 'Galas, camps and trips', `
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
 - Confirm or decline in the app before entries close. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
-- Gala entries are charged for each race. The price is in the gala's Important information. We post the total for your swimmer's races to your account after entries are done.
+- Gala entries are charged for each race. The price is in the gala's Important information. We post the total for your swimmer's races in the gala card after entries are done.
+- Gala fees are separate from Orion fees. Pay them to the phone number shown in the gala card, then paste your payment message in the same card.
 ~ Entries must be paid for before the gala starts.
 - Camps train from Monday to Friday unless the camp notice says otherwise.
 ~ On trips, swimmers stay with the team and follow the team leader. Parents give written consent and emergency details before we travel.

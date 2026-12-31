@@ -7,13 +7,14 @@ import { DAY_SHORT } from '../../lib/catalog';
 import { Flyer, daysText, eventPrice, eventWhen, sessionTime, typeLabel, type PublicEvent } from '../../components/Events';
 import { PolicyBody } from '../../components/PolicyText';
 import { fieldCls, labelCls } from '../../components/SwimmerFields';
+import { kes } from '../../components/ui';
 import { dateLabel } from '../../shared/billing';
 import { dayOfWeekOf, todayInNairobi } from '../../shared/slots';
 
 interface Swimmer { id: number; firstName: string; lastName: string }
-interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string }
+interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string; feeKes: number | null; paymentMessage: string; eventTitle: string; payPhone: string }
 interface Decline { id: number; eventId: number; swimmerId: number }
-const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free', fee_later: 'fees to follow' };
+const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', sent: 'payment sent', free: 'free', fee_later: 'fees to follow' };
 /** Families answer yes or no to these. Camps and clinics are simply registered for. */
 const asksReply = (e: PublicEvent) => ['gala', 'trip', 'other'].includes(e.eventType);
 
@@ -44,6 +45,11 @@ export default function ParentEvents() {
       {events === null && <div className="h-40 animate-pulse rounded-2xl bg-slate-200" />}
       {events?.length === 0 && <p className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">Nothing is open right now. New events appear here as soon as Orion adds them.</p>}
       <div className="grid gap-4 md:grid-cols-2">
+        {/* A finished gala leaves the list, but a fee still owed stays until it is paid. */}
+        {events && [...new Set(regs.filter((r) => r.feeKes && ['unpaid', 'sent'].includes(r.paymentStatus) && !events.some((e) => e.id === r.eventId)).map((r) => r.eventId))].map((id) => {
+          const mine = regs.filter((r) => r.eventId === id);
+          return <article key={`p${id}`} className="space-y-3 self-start rounded-2xl border border-slate-200 bg-white p-4 sm:p-5"><h2 className="font-display text-xl font-bold text-[#0B1F3A]">{mine[0]!.eventTitle}</h2><GalaPay regs={mine} onDone={load} /></article>;
+        })}
         {(events ?? []).map((ev) => {
           const mine = regs.filter((r) => r.eventId === ev.id);
           // Galas carry a lot to read, so their cards open. Everything else shows in full.
@@ -70,13 +76,14 @@ export default function ParentEvents() {
               <p className="text-xs text-slate-500">Ages {ev.minAge} to {ev.maxAge}. {ev.eligibleProgrammes}.</p>
               {mine.map((r) => (
                 <div key={r.id} className="flex items-start justify-between gap-2 text-sm">
-                  <p className="font-semibold text-emerald-700">{r.swimmerName} is {asksReply(ev) ? 'confirmed' : 'in'}{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({PAID[r.paymentStatus] ?? r.paymentStatus})
+                  <p className="font-semibold text-emerald-700">{r.swimmerName} is {asksReply(ev) ? 'confirmed' : 'in'}{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({r.feeKes ? `${kes(r.feeKes)}, ` : ''}{PAID[r.paymentStatus] ?? r.paymentStatus})
                     {ev.eventType === 'gala' && r.datesJson.length > 0 && <span className="block font-normal text-slate-700">Swimming on {r.datesJson.map(dateLabel).join(', ')}</span>}{r.note && <span className="block font-normal text-slate-700">Your note: {r.note}</span>}</p>
                   {full && !closed && r.paymentStatus === 'fee_later' && <button type="button" className="min-h-11 shrink-0 px-2 font-semibold text-[#0284C7]" onClick={() => { setNotice(null); setEditing(r); setOpen(ev.id); }}>Change</button>}
                 </div>
               ))}
+              {full && <GalaPay regs={mine} onDone={load} />}
               {declines.filter((x) => x.eventId === ev.id).map((x) => <p key={x.id} className="text-sm text-slate-700">{swimmers.find((w) => w.id === x.swimmerId)?.firstName} is not coming</p>)}
-              {gala && <button type="button" aria-expanded={full} onClick={() => { setShown(full ? null : ev.id); setOpen(null); setEditing(null); }} className={`min-h-12 w-full rounded-xl text-sm font-semibold ${full ? 'border border-slate-300 bg-white text-slate-700' : 'bg-[#0284C7] text-white'}`}>{full ? 'Close' : mine.length || declines.some((x) => x.eventId === ev.id) || closed ? 'Open' : 'Open and answer'}</button>}
+              {gala && <button type="button" aria-expanded={full} onClick={() => { setShown(full ? null : ev.id); setOpen(null); setEditing(null); }} className={`min-h-12 w-full rounded-xl text-sm font-semibold ${full ? 'border border-slate-300 bg-white text-slate-700' : 'bg-[#0284C7] text-white'}`}>{full ? 'Close' : mine.some((r) => r.feeKes && r.paymentStatus === 'unpaid') ? 'Open and pay' : mine.length || declines.some((x) => x.eventId === ev.id) || closed ? 'Open' : 'Open and answer'}</button>}
               {full && !closed && (open === ev.id
                 ? <Register key={editing?.id ?? 'new'} ev={ev} swimmers={swimmers} regs={mine} editing={editing} onCancel={() => { setOpen(null); setEditing(null); }} onDone={async (m) => { setOpen(null); setEditing(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
                 : (swimmers.length === 0 || ev.eventType === 'camp' || mine.length < swimmers.length) && <button type="button" onClick={() => { setNotice(null); setEditing(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : asksReply(ev) ? (swimmers.every((w) => mine.some((r) => r.swimmerId === w.id) || declines.some((x) => x.eventId === ev.id && x.swimmerId === w.id)) ? 'Change an answer' : mine.length ? 'Answer for another swimmer' : 'Confirm or decline') : mine.length ? 'Register another' : 'Register'}</button>)}
@@ -87,6 +94,56 @@ export default function ParentEvents() {
     </div>
   );
 }
+
+/** Gala fees are not Orion fees: the family's own total, the number to pay to, and their payment message. */
+const GalaPay: React.FC<{ regs: Registration[]; onDone: () => Promise<void> }> = ({ regs, onDone }) => {
+  const fees = regs.filter((r) => r.feeKes);
+  const [message, setMessage] = useState('');
+  const [again, setAgain] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  if (fees.length === 0) return null;
+  const { payPhone, eventId } = fees[0]!;
+  const sum = (list: Registration[]) => list.reduce((n, r) => n + r.feeKes!, 0);
+  const owing = fees.filter((r) => r.paymentStatus === 'unpaid');
+  const sent = fees.filter((r) => r.paymentStatus === 'sent');
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await authFetch(`/api/parent/events/${eventId}/payment`, { method: 'POST', body: JSON.stringify({ message }) });
+      if (!res.ok) throw new Error((await res.json()).error || 'Could not send your message.');
+      setMessage(''); setAgain(false);
+      await onDone();
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not send your message.'); }
+    setBusy(false);
+  };
+  return (
+    <section aria-label="Your race fees" className="space-y-3 rounded-xl border border-sky-300 bg-sky-50 p-3 text-sm text-slate-800">
+      <h3 className="font-display text-base font-bold text-[#0B1F3A]">Your race fees</h3>
+      <ul className="space-y-1">
+        {fees.map((r) => <li key={r.id} className="flex justify-between gap-3"><span>{r.swimmerName}</span><span className="shrink-0 font-semibold">{kes(r.feeKes!)}{r.paymentStatus === 'paid' ? ', paid' : ''}</span></li>)}
+        {fees.length > 1 && <li className="flex justify-between gap-3 border-t border-sky-200 pt-1 font-bold"><span>Total</span><span>{kes(sum(fees))}</span></li>}
+      </ul>
+      {owing.length > 0 && (
+        <div>
+          <p>Pay {kes(sum(owing))} to</p>
+          <div className="flex items-center justify-between gap-3"><p className="text-xl font-bold text-[#0B1F3A]">{payPhone}</p><button type="button" className="min-h-11 px-2 font-semibold text-[#0284C7]" onClick={() => void navigator.clipboard.writeText(payPhone.replace(/\s/g, '')).then(() => setCopied(true), () => {})}>{copied ? 'Copied' : 'Copy number'}</button></div>
+          <p className="text-xs text-slate-600">Gala fees are separate from your Orion balance.</p>
+        </div>
+      )}
+      {sent.length > 0 && <p className="whitespace-pre-wrap break-words"><span className="block font-semibold">Payment message sent. Orion is checking it.</span>{sent[0]!.paymentMessage}</p>}
+      {owing.length === 0 && sent.length === 0 && <p className="font-semibold text-emerald-700">Paid. Thank you.</p>}
+      {owing.length > 0 || again ? (
+        <div className="space-y-2">
+          <label className={labelCls}>Paste your payment message<textarea rows={4} maxLength={1000} className={fieldCls} value={message} onChange={(e) => setMessage(e.target.value)} /></label>
+          {error && <p role="alert" className="text-red-700">{error}</p>}
+          <button type="button" disabled={busy || message.trim().length < 10} onClick={() => void submit()} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{busy ? 'Sending…' : 'Send to Orion'}</button>
+        </div>
+      ) : sent.length > 0 && <button type="button" className="min-h-11 font-semibold text-[#0284C7]" onClick={() => setAgain(true)}>Correct the message</button>}
+    </section>
+  );
+};
 
 const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registration[]; editing: Registration | null; onCancel: () => void; onDone: (msg: string) => Promise<void> }> = ({ ev, swimmers: everyone, regs, editing, onCancel, onDone }) => {
   const isCamp = ev.eventType === 'camp' && (ev.weeks?.length ?? 0) > 0;

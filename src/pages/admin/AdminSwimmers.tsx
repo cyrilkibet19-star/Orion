@@ -22,7 +22,7 @@ interface Data { today: string; range: { from: string; to: string } | null; venu
 const F0 = { q: '', family: '', venue: '', squad: '', day: '', time: '', slot: '', pay: '', att: '', plan: '', event: '', reply: '' };
 type Filters = typeof F0;
 const REPLY = { going: 'Coming', declined: 'Not coming', none: 'No answer yet' } as const;
-const PAYMENT: Record<string, string> = { paid: 'paid', unpaid: 'not paid', free: 'no fee', fee_later: 'fees not posted yet' };
+const PAYMENT: Record<string, string> = { paid: 'paid', unpaid: 'not paid', sent: 'payment to check', free: 'no fee', fee_later: 'fees not posted yet' };
 const STATE: Record<SessionLine['state'], [string, string]> = {
   attended: ['Attended', 'text-emerald-700'], late: ['Late', 'text-emerald-700'], absent: ['Absent', 'text-red-700'], excused: ['Excused', 'text-amber-800'], reported: ['Told us: away', 'text-amber-800'], unmarked: ['Not marked', 'text-slate-500'], upcoming: ['To come', 'text-slate-600'],
 };

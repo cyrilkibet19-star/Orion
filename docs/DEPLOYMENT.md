@@ -63,7 +63,7 @@ Uploaded pictures and flyers are kept in the database (`media_files`, 5 MB each 
 1. Back up the database.
 2. `psql -f db/migrations/2026-12-shop-pool-policies.sql`
 3. `psql -f db/migrations/2026-12-deposits-and-rollovers.sql`
-4. `psql -f db/migrations/2026-12-gala-replies.sql`
+4. `psql -f db/migrations/2026-12-gala-replies.sql`, then `2026-12-gala-payments.sql`
 5. `psql -f db/hardening.sql`
 
 Before opening registers: every swimmer who trains needs a subscription in the app, because the register refuses unpaid sessions. To move over gradually, switch off **Only paid sessions can be attended** in Settings, Billing rules.

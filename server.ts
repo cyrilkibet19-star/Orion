@@ -109,7 +109,7 @@ import { loadRoleGrants, registerAuthorityRoutes } from './src/server/authorityR
 import { findUserByEmail, isBlankAccount, registerAccessRoutes } from './src/server/access.ts';
 import { emailKey } from './src/shared/email.ts';
 import { registerMediaRoutes } from './src/server/mediaRoutes.ts';
-import { publicEvents, registerEventRoutes } from './src/server/eventRoutes.ts';
+import { publicEvents, registerEventRoutes, withGalaPay } from './src/server/eventRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -593,7 +593,7 @@ async function startServer() {
         orders: orders.map(familyOrder),
         policy: await policyStatus(account.id),
         declines: swimmerIds.size ? await db.select().from(eventsDeclines).where(inArray(eventsDeclines.swimmerId, [...swimmerIds])) : [],
-        registrations,
+        registrations: await withGalaPay(registrations),
         preferences: prefs[0] ?? null,
         sessions,
         groups,

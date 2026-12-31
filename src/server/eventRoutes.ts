@@ -1,9 +1,9 @@
 import type { Express } from 'express';
-import { and, asc, desc, eq } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
+import { billingPaymentSubmissions, coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
 import { campDates, campWeeks, dateLabel, quoteCamp, type CampShape } from '../shared/billing.ts';
-import { isVenueEvent, validateEvent } from '../shared/config.ts';
+import { isVenueEvent, mpesaCode, validateEvent } from '../shared/config.ts';
 import { ageOn, todayInNairobi } from '../shared/slots.ts';
 import { idOf, inScope, route, text, type Deps, type StaffCtx } from './deps.ts';
 import { HttpError, raiseInvoice, type Tx } from './money.ts';
@@ -23,7 +23,7 @@ export async function publicEvents(liveBranches: Set<number>) {
   const rows = (await db.select().from(eventsGalas).where(eq(eventsGalas.active, true)).orderBy(asc(eventsGalas.eventDate))).filter((e) => (e.branchId === null || liveBranches.has(e.branchId)) && !eventOver(e, today));
   const regs = rows.length ? await db.select({ eventId: eventsRegistrations.eventId, sessionName: eventsRegistrations.sessionName, dates: eventsRegistrations.datesJson }).from(eventsRegistrations) : [];
   return rows.map((e) => {
-    const { registeredCount: _n, capacity: _c, ...pub } = e;
+    const { registeredCount: _n, capacity: _c, payPhone: _p, ...pub } = e;
     const left = datesOf(e).filter((d) => d >= today);
     return {
       ...pub,
@@ -35,6 +35,13 @@ export async function publicEvents(liveBranches: Set<number>) {
       weeks: e.eventType === 'camp' ? campWeeks(campOf(e)).map((w) => ({ monday: w.monday, dates: w.dates.filter((d) => d >= today) })).filter((w) => w.dates.length) : [],
     };
   });
+}
+
+/** A family's entries, with where to pay once a gala fee is posted. The title is there because finished galas leave the catalogue. */
+export async function withGalaPay(regs: Array<typeof eventsRegistrations.$inferSelect>) {
+  const ids = [...new Set(regs.filter((r) => r.feeKes !== null).map((r) => r.eventId))];
+  const galas = ids.length ? await db.select({ id: eventsGalas.id, title: eventsGalas.title, payPhone: eventsGalas.payPhone }).from(eventsGalas).where(inArray(eventsGalas.id, ids)) : [];
+  return regs.map((r) => { const g = r.feeKes === null ? undefined : galas.find((x) => x.id === r.eventId); return { ...r, eventTitle: g?.title ?? '', payPhone: g?.payPhone ?? '' }; });
 }
 
 /** Families answer until entries close. After that Orion makes any change. */
@@ -67,9 +74,16 @@ export function registerEventRoutes(app: Express, d: Deps) {
     ]);
     const [declines, names] = [await db.select().from(eventsDeclines), await db.select({ id: crmSwimmers.id, accountId: crmSwimmers.accountId, f: crmSwimmers.firstName, l: crmSwimmers.lastName }).from(crmSwimmers)];
     const mine = new Set(accounts.filter((a) => inScope(ctx, a.branchId)).map((a) => a.id));
+    // The same M-Pesa code for another family, another gala or Orion fees is worth a second look.
+    const used = new Set((await db.select({ ref: billingPaymentSubmissions.mpesaRef }).from(billingPaymentSubmissions)).map((x) => x.ref));
+    const codes = regs.map((r) => ({ code: mpesaCode(r.paymentMessage), accountId: r.accountId, eventId: r.eventId })).filter((x) => x.code);
+    const manages = new Set(events.filter((e) => mayManage(ctx, e.branchId)).map((e) => e.id));
     res.json({
       events: events.filter((e) => e.branchId === null || inScope(ctx, e.branchId)).map((e) => ({ ...e, canEdit: mayManage(ctx, e.branchId) })),
-      registrations: regs.filter((r) => mine.has(r.accountId)),
+      registrations: regs.filter((r) => mine.has(r.accountId)).map((r) => {
+        const code = mpesaCode(r.paymentMessage);
+        return { ...r, paymentMessage: manages.has(r.eventId) ? r.paymentMessage : '', codeReused: !!code && (used.has(code) || codes.some((x) => x.code === code && (x.accountId !== r.accountId || x.eventId !== r.eventId))) };
+      }),
       declines: declines.flatMap((x) => { const s = names.find((n) => n.id === x.swimmerId); return s && mine.has(s.accountId) ? [{ id: x.id, eventId: x.eventId, swimmerName: `${s.f} ${s.l}`, note: x.note }] : []; }),
       campDefaults: { weeklyFeeKes: rules.campWeeklyKes, walkInFeeKes: rules.campWalkInKes, trainingDays: rules.campDays },
       orgWide: ctx.scopeBranchId === null, scopeBranchId: ctx.scopeBranchId,
@@ -112,7 +126,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
       if (Object.keys(patch).length === 0) throw new HttpError(400, 'Nothing to change.');
       const row = (await tx.update(eventsGalas).set(patch).where(eq(eventsGalas.id, cur.id)).returning())[0]!;
       const verb = active === false ? 'removed' : active === true ? 'restored' : 'updated';
-      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_' + verb.toUpperCase(), 'events_galas', cur.id, `"${row.title}" ${verb}`));
+      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_' + verb.toUpperCase(), 'events_galas', cur.id, `"${row.title}" ${verb}${row.payPhone !== cur.payPhone ? `, pay number ${cur.payPhone || 'none'} to ${row.payPhone || 'none'}` : ''}`));
       return row;
     });
     res.json({ event });
@@ -219,7 +233,24 @@ export function registerEventRoutes(app: Express, d: Deps) {
     res.json({ ok: true });
   });
 
-  /** Entries are done: the total for each swimmer's races goes on their family's balance, once. */
+  /** The family pays outside the app and pastes the payment message. One message covers everything they still owe for this gala. */
+  route(app, 'post', '/api/parent/events/:id/payment', 'Failed to send your payment message.', async (req, res) => {
+    const own = await d.ownAccount(req.user!.uid);
+    if (!own) throw new HttpError(404, 'Event not found.');
+    const message = text((req.body as Record<string, unknown> | undefined)?.['message'], 1000);
+    if (message.length < 10) throw new HttpError(400, 'Paste the whole payment message.');
+    await db.transaction(async (tx) => {
+      await tx.select({ id: eventsGalas.id }).from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))).for('update');
+      const regs = (await tx.select().from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, idOf(req.params['id'])), eq(eventsRegistrations.accountId, own.account.id)))).filter((r) => r.feeKes);
+      const owing = regs.filter((r) => r.paymentStatus === 'unpaid');
+      const target = owing.length ? owing : regs.filter((r) => r.paymentStatus === 'sent'); // nothing owing: they are correcting the message
+      if (target.length === 0) throw new HttpError(409, 'There is nothing to pay for this gala.');
+      await tx.update(eventsRegistrations).set({ paymentStatus: 'sent', paymentMessage: message }).where(inArray(eventsRegistrations.id, target.map((r) => r.id)));
+    });
+    res.json({ ok: true });
+  });
+
+  /** Entries are done: the total for each swimmer's races shows in the family's gala card. Never an invoice. Can be corrected until they pay. */
   route(app, 'post', '/api/admin/events/:id/entry-fees', 'Failed to post the fees.', async (req, res) => {
     const ctx = await d.requireAdmin(req, res, 'admin:events');
     if (!ctx) return;
@@ -237,21 +268,45 @@ export function registerEventRoutes(app: Express, d: Deps) {
       if (!mayManage(ctx, e.branchId)) throw new HttpError(403, 'This event is for all branches. A General Manager or Owner sets its fees.');
       const regs = (await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, e.id))).filter((r) => fees.has(r.id));
       if (regs.length !== fees.size) throw new HttpError(400, 'One of those swimmers is not in this event.');
-      if (regs.some((r) => r.paymentStatus !== 'fee_later')) throw new HttpError(409, 'Some of those fees were already posted. Refresh and try again.');
+      if (e.eventType !== 'gala') throw new HttpError(400, 'Only galas are charged per race.');
+      if (regs.some((r) => r.invoiceId !== null || !['fee_later', 'unpaid', 'free'].includes(r.paymentStatus))) throw new HttpError(409, 'One of those swimmers has already paid or sent a payment message. Refresh and try again.');
+      if (!e.payPhone && [...fees.values()].some((x) => x > 0)) throw new HttpError(400, 'Edit the gala and add the phone number clients pay to first.');
       const today = todayInNairobi();
       const dueDate = e.eventDate < today ? today : e.eventDate;
       const families = new Map<number, string[]>();
       for (const r of regs) {
         const amountKes = fees.get(r.id)!;
-        const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, r.accountId)))[0]!;
-        const invoice = amountKes === 0 ? null : await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'event', amountKes, dueDate, description: `${e.title}, race entries, ${r.swimmerName}` });
-        await tx.update(eventsRegistrations).set({ invoiceId: invoice?.id ?? null, paymentStatus: invoice === null ? 'free' : invoice.status === 'paid' ? 'paid' : 'unpaid' }).where(eq(eventsRegistrations.id, r.id));
-        families.set(account.id, [...(families.get(account.id) ?? []), `${r.swimmerName}: ${amountKes === 0 ? 'no fee' : `KES ${amountKes.toLocaleString()}`}`]);
+        await tx.update(eventsRegistrations).set({ feeKes: amountKes, paymentStatus: amountKes === 0 ? 'free' : 'unpaid' }).where(eq(eventsRegistrations.id, r.id));
+        families.set(r.accountId, [...(families.get(r.accountId) ?? []), `${r.swimmerName}: ${amountKes === 0 ? 'no fee' : `KES ${amountKes.toLocaleString()}`}`]);
       }
-      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Fees for your entries: ${e.title}`, `${lines.join('\n')}\nPlease pay by ${dateLabel(dueDate)}.`, ctx.user.email);
+      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Fees for your entries: ${e.title}`, `${lines.join('\n')}\nOpen the gala card to see where to pay and to paste your payment message. Please pay by ${dateLabel(dueDate)}.`, ctx.user.email);
       await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_FEES_SENT', 'events_galas', e.id, `"${e.title}": fees for the entries of ${regs.length} swimmers`));
       return regs.length;
     });
     res.json({ ok: true, count });
+  });
+
+  /** Staff checked the phone: the money came in, or it did not. */
+  route(app, 'post', '/api/admin/events/:id/entry-payment', 'Failed to save the payment.', async (req, res) => {
+    const ctx = await d.requireAdmin(req, res, 'admin:events');
+    if (!ctx) return;
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const ids = Array.isArray(b['registrationIds']) ? [...new Set(b['registrationIds'].map(idOf))].slice(0, 50) : [];
+    const received = b['received'];
+    if (ids.length === 0 || typeof received !== 'boolean') throw new HttpError(400, 'Choose the payment.');
+    await db.transaction(async (tx) => {
+      const e = (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))).for('update'))[0];
+      if (!e || (e.branchId !== null && !inScope(ctx, e.branchId))) throw new HttpError(404, 'Event not found.');
+      if (!mayManage(ctx, e.branchId)) throw new HttpError(403, 'This event is for all branches. A General Manager or Owner checks its payments.');
+      const regs = await tx.select().from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), inArray(eventsRegistrations.id, ids)));
+      if (regs.length !== ids.length || new Set(regs.map((r) => r.accountId)).size !== 1) throw new HttpError(400, 'Choose swimmers from one family in this event.');
+      if (regs.some((r) => !r.feeKes || !(received ? ['unpaid', 'sent'] : ['sent', 'paid']).includes(r.paymentStatus))) throw new HttpError(409, 'That payment has changed. Refresh and try again.');
+      await tx.update(eventsRegistrations).set(received ? { paymentStatus: 'paid' } : { paymentStatus: 'unpaid', paymentMessage: '' }).where(inArray(eventsRegistrations.id, ids));
+      const who = regs.map((r) => r.swimmerName).join(', '), total = `KES ${regs.reduce((n, r) => n + r.feeKes!, 0).toLocaleString()}`;
+      const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, regs[0]!.accountId)))[0]!;
+      await notifyFamily(tx, account, received ? `Payment received: ${e.title}` : `Payment not found: ${e.title}`, received ? `We received ${total} for ${who}. Thank you.` : `We could not find your payment of ${total} for ${who}. Please check it and paste the payment message in the gala card again, or contact Orion.`, ctx.user.email);
+      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, received ? 'EVENT_FEE_RECEIVED' : 'EVENT_FEE_NOT_RECEIVED', 'events_galas', e.id, `"${e.title}": ${total} for ${who}${regs[0]!.paymentMessage ? `, code ${mpesaCode(regs[0]!.paymentMessage) || 'none'}` : ''}`));
+    });
+    res.json({ ok: true });
   });
 }

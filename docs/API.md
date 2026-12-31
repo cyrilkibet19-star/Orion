@@ -40,6 +40,7 @@
 | POST | `/api/parent/events/register` | Parent (own account) |  | Both |
 | PATCH | `/api/parent/events/registrations/:id` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/decline` | Parent (own account) |  | Both |
+| POST | `/api/parent/events/:id/payment` | Parent (own account) |  | Both |
 | GET | `/api/parent/plan/options` | Signed-in user |  | Both |
 | POST | `/api/parent/plan/estimate` | Signed-in user |  | Both |
 | GET | `/api/parent/plan` | Parent (own account) |  | Both |
@@ -148,6 +149,7 @@
 | POST | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | PATCH | `/api/admin/events/:id` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events/:id/entry-fees` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| POST | `/api/admin/events/:id/entry-payment` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | GET | `/api/admin/swimmers` | Signed-in user |  | Staff host only |
 | GET | `/api/admin/swimmers/:id/sessions` | Signed-in user |  | Staff host only |
 | POST | `/api/admin/accounts/:id/charges` | Admin (MFA, venue-scoped) | `finance:add_charge` | Staff host only |
