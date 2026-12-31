@@ -135,7 +135,7 @@ export function validateProduct(input: unknown, partial = false): Result<Partial
 
 export const EVENT_TYPES = ['gala', 'camp', 'clinic', 'trip', 'other'] as const;
 export type EventType = (typeof EVENT_TYPES)[number];
-export const EVENT_TYPE_LABEL: Record<string, string> = { gala: 'Gala', camp: 'Camp', clinic: 'Clinic', trip: 'Trip', other: 'Other' };
+export const EVENT_TYPE_LABEL: Record<string, string> = { gala: 'Gala or competition', camp: 'Camp', clinic: 'Clinic', trip: 'Trip', other: 'Other' };
 /** Camps and clinics happen at one of our venues, in sessions. Everything else is for all branches with open places. */
 export const isVenueEvent = (t: string) => t === 'camp' || t === 'clinic';
 export const MAX_EVENT_SESSIONS = 3;
@@ -152,7 +152,7 @@ export function validateEvent(input: unknown): Result<EventInput> {
   const b = (input ?? {}) as Record<string, unknown>;
   const bad = (error: string) => ({ ok: false as const, error });
   const eventType = str(b['eventType'], 20) as EventType;
-  if (!EVENT_TYPES.includes(eventType)) return bad('Choose gala, camp, clinic, trip or other.');
+  if (!EVENT_TYPES.includes(eventType)) return bad('Choose gala or competition, camp, clinic, trip or other.');
   const title = str(b['title'], 120);
   if (title.length < 2) return bad('Title is required.');
   const eventDate = str(b['eventDate'], 10);
@@ -167,7 +167,7 @@ export function validateEvent(input: unknown): Result<EventInput> {
   const flyerUrl = str(b['flyerUrl'], 500);
   if (flyerUrl && !IMG_RE.test(flyerUrl)) return bad('Upload the flyer, or use an https:// link.');
   const out: EventInput = {
-    eventType, title, eventDate, endDate: last === eventDate ? null : last, branchId: null, venue: '', eligibleProgrammes: str(b['eligibleProgrammes'], 200) || 'All squads',
+    eventType, title, eventDate, endDate: last === eventDate ? null : last, branchId: null, venue: str(b['venue'], 160), eligibleProgrammes: str(b['eligibleProgrammes'], 200) || 'All squads',
     minAge: ages[0] as number, maxAge: ages[1] as number, feeKes: 0, feeLater: eventType === 'gala' && b['feeLater'] === true, importantInfo: eventType === 'gala' ? str(b['importantInfo'], 5000) : '', entriesClose: eventType === 'gala' ? str(b['entriesClose'], 10) || null : null, payPhone: eventType === 'gala' ? str(b['payPhone'], 30) : '', transportNotes: str(b['transportNotes'], 600), description: str(b['description'], 600),
     capacity: null, sessionsJson: [], trainingDays: [], weeklyFeeKes: null, walkInFeeKes: null, flyerUrl,
   };
@@ -182,7 +182,6 @@ export function validateEvent(input: unknown): Result<EventInput> {
 
   if (!isInt(b['branchId']) || b['branchId'] < 1) return bad('Choose the branch.');
   out.branchId = b['branchId'];
-  out.venue = str(b['venue'], 160);
   const sessions = b['sessionsJson'];
   if (!Array.isArray(sessions) || sessions.length < 1 || sessions.length > MAX_EVENT_SESSIONS) return bad(`Add 1 to ${MAX_EVENT_SESSIONS} sessions.`);
   for (const [i, raw] of sessions.entries()) {

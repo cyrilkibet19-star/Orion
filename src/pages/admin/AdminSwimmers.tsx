@@ -106,7 +106,7 @@ export default function AdminSwimmers() {
           {pick('pay', 'Payment', [['owes', 'Family owes money'], ['part', 'Sessions not fully paid'], ['clear', 'Nothing owed']])}
           {pick('att', 'Attendance', [['low', 'Under 60%'], ['good', '80% or more'], ['away', 'Not seen for 2 weeks'], ['unmarked', 'Has sessions not marked']])}
           {pick('plan', 'Subscription', [['active', 'Running'], ['ending', 'Ends within 7 days'], ['none', 'None or ended']])}
-          {pick('event', 'Gala, trip or camp', data.events.map((e) => [String(e.id), `${e.title}, ${dateLabel(e.eventDate)}`]), 'Any')}
+          {pick('event', 'Gala, competition, trip or camp', data.events.map((e) => [String(e.id), `${e.title}, ${dateLabel(e.eventDate)}`]), 'Any')}
           {f.event && pick('reply', 'Their answer', Object.entries(REPLY), 'Any answer')}
         </div>
       )}
@@ -171,7 +171,7 @@ const Detail: React.FC<{ s: Swimmer; d: Data; query: string; onFamily: () => voi
       {s.late > 0 && <p className="text-xs text-slate-600">{s.late} of those attended were late.</p>}
       <dl className="space-y-1.5 text-sm">{facts.map(([k, v]) => <div key={k} className="grid grid-cols-[7.5rem_1fr] gap-2"><dt className="text-slate-600">{k}</dt><dd className="text-[#0B1F3A]">{v}</dd></div>)}</dl>
       {s.events.length > 0 && (
-        <div><h3 className="text-sm font-bold text-[#0B1F3A]">Galas, trips and camps</h3>
+        <div><h3 className="text-sm font-bold text-[#0B1F3A]">Galas, competitions, trips and camps</h3>
           <ul className="divide-y divide-slate-100">{s.events.map((r) => { const e = d.events.find((x) => x.id === r.id)!; return <li key={r.id} className="py-2 text-sm"><span className="font-semibold text-[#0B1F3A]">{e.title}</span>, {dateLabel(e.eventDate)}<span className={`block text-xs font-semibold ${r.reply === 'going' ? 'text-emerald-700' : r.reply === 'declined' ? 'text-red-700' : 'text-amber-800'}`}>{REPLY[r.reply]}{r.payment && `, ${PAYMENT[r.payment] ?? r.payment}`}</span>{r.dates.length > 0 && <span className="block text-xs text-slate-600">Days: {r.dates.map(dateLabel).join(', ')}</span>}{r.note && <span className="block text-xs text-slate-700">Note: {r.note}</span>}</li>; })}</ul></div>
       )}
       <button type="button" aria-expanded={show} className={`${chip(show)} w-full`} onClick={() => setShow(!show)}>{show ? 'Hide' : 'Show'} each session</button>

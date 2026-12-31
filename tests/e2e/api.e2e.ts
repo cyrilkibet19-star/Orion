@@ -335,7 +335,7 @@ async function main() {
 
   // ------------------------------------------------------------------ calendar
   await t('calendar: coach creates for own venue only; org-wide needs an org-wide role', async () => {
-    const mine = await call(coachK, 'POST', '/api/staff/calendar', { kind: 'competition', title: 'Karen Time Trials', startDate: addDays(today, 5), endDate: addDays(today, 5), branchId: null });
+    const mine = await call(coachK, 'POST', '/api/staff/calendar', { kind: 'training', title: 'Karen Time Trials', startDate: addDays(today, 5), endDate: addDays(today, 5), branchId: null });
     assert.equal(mine.status, 200);
     assert.equal(mine.json.event.branchId, karen, 'a coach cannot publish to all venues');
     const org = await call(owner1, 'POST', '/api/staff/calendar', { kind: 'holiday', title: 'Public holiday', startDate: addDays(today, 3), endDate: addDays(today, 3), branchId: null });
@@ -343,6 +343,8 @@ async function main() {
     assert.equal((await call(coachK, 'PATCH', `/api/staff/calendar/${org.json.event.id}`, { title: 'Hijack' })).status, 404);
     assert.equal((await call(coachR, 'PATCH', `/api/staff/calendar/${mine.json.event.id}`, { title: 'Hijack' })).status, 404);
     assert.equal((await call(coachK, 'PATCH', `/api/staff/calendar/${mine.json.event.id}`, { title: 'Karen Time Trials (updated)' })).status, 200);
+    assert.match((await call(owner1, 'POST', '/api/staff/calendar', { kind: 'competition', title: 'County Open', startDate: today })).text, /added in Events/);
+    assert.equal((await call(coachK, 'PATCH', `/api/staff/calendar/${mine.json.event.id}`, { kind: 'competition' })).status, 400);
     assert.equal((await call(coachK, 'POST', '/api/staff/calendar', { kind: 'party', title: 'x', startDate: today })).status, 400);
     assert.equal((await call(p1.who, 'POST', '/api/staff/calendar', { kind: 'meeting', title: 'No', startDate: today })).status, 403);
   });
@@ -1455,10 +1457,10 @@ async function main() {
   const g1 = addDays(today, 20), g2 = addDays(today, 21), g3 = addDays(today, 22);
   let galaId = 0;
   await t('a gala over several days: choose days, leave a note, decline; race fees stay off the Orion balance', async () => {
-    const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999, entriesClose: addDays(today, 10), importantInfo: '- KES 600 for each race\n- Warm-up 6:45 AM' });
+    const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', venue: 'Kasarani Aquatic Centre', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999, entriesClose: addDays(today, 10), importantInfo: '- KES 600 for each race\n- Warm-up 6:45 AM' });
     assert.equal(add.status, 201, add.text);
     galaId = add.json.event.id;
-    assert.deepEqual([add.json.event.feeLater, add.json.event.feeKes], [true, 0]);
+    assert.deepEqual([add.json.event.feeLater, add.json.event.feeKes, add.json.event.venue], [true, 0, 'Kasarani Aquatic Centre']);
     assert.deepEqual((await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.find((e: any) => e.id === galaId).days, [g1, g2, g3]);
     const patch = (body: object) => call(owner1, 'PATCH', `/api/admin/events/${galaId}`, body);
     assert.equal((await patch({ entriesClose: g2 })).status, 400, 'entries close before the gala starts');

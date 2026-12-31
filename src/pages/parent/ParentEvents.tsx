@@ -40,7 +40,7 @@ export default function ParentEvents() {
 
   return (
     <div className="space-y-5">
-      <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Galas, camps and trips</h1>
+      <h1 className="font-display text-2xl font-bold tracking-tight text-[#0B1F3A]">Galas, competitions, camps and trips</h1>
       {notice && <p role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-sm text-emerald-900">{notice} <Link to="/parent/payments" className="font-semibold underline">Payments</Link></p>}
       {events === null && <div className="h-40 animate-pulse rounded-2xl bg-slate-200" />}
       {events?.length === 0 && <p className="rounded-2xl border border-dashed border-slate-300 p-8 text-center text-sm text-slate-600">Nothing is open right now. New events appear here as soon as Orion adds them.</p>}

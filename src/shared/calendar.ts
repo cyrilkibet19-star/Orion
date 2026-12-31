@@ -1,11 +1,13 @@
 // Calendar rules and the merged feed builder (pure). The feed combines three sources so nobody
 // has to enter the same thing twice:
-//   1. ops_calendar_events  - anything staff add by hand (competitions, closures, meetings ...)
+//   1. ops_calendar_events  - anything staff add by hand (closures, meetings ...). Galas and competitions are the same thing and are added in Events
 //   2. ops_slots            - recurring training, expanded into dated occurrences
 //   3. events_galas         - the existing gala / camp / clinic registrations
 import { addDays, dayOfWeekOf, isValidDate, isValidTime, slotOccurrences, timeToMinutes, type SlotShape } from './slots';
 
 export const CALENDAR_KINDS = ['training', 'competition', 'assessment', 'camp', 'meeting', 'holiday', 'closure'] as const;
+/** What staff may add by hand. Galas and competitions need entries, fees and answers, so they are added in Events. */
+export const HAND_KINDS: readonly CalendarKind[] = CALENDAR_KINDS.filter((k) => k !== 'competition');
 export type CalendarKind = (typeof CALENDAR_KINDS)[number];
 
 export interface KindStyle {
@@ -18,7 +20,7 @@ export interface KindStyle {
 
 export const KIND_STYLES: Record<CalendarKind, KindStyle> = {
   training: { label: 'Training', chip: 'bg-sky-50 text-sky-800 border-sky-200', dot: 'bg-sky-500', icon: 'waves' },
-  competition: { label: 'Competition', chip: 'bg-amber-50 text-amber-900 border-amber-300', dot: 'bg-amber-500', icon: 'trophy' },
+  competition: { label: 'Gala or competition', chip: 'bg-amber-50 text-amber-900 border-amber-300', dot: 'bg-amber-500', icon: 'trophy' },
   assessment: { label: 'Assessment', chip: 'bg-violet-50 text-violet-800 border-violet-200', dot: 'bg-violet-500', icon: 'clipboard' },
   camp: { label: 'Camp / Clinic', chip: 'bg-emerald-50 text-emerald-800 border-emerald-200', dot: 'bg-emerald-500', icon: 'tent' },
   meeting: { label: 'Meeting', chip: 'bg-slate-100 text-slate-700 border-slate-300', dot: 'bg-slate-500', icon: 'users' },

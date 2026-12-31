@@ -385,9 +385,9 @@ check('camps: weekly and walk-in prices, weekdays only', () => {
   const late = p({ weeks: ['2027-04-05'] }, '2027-04-08');
   assert.ok(late.ok && late.totalKes === 3000 && late.dates.length === 2, 'two days left cost two walk-ins');
 });
-check('events: venue and sessions only for camps and clinics', () => {
+check('events: branch and sessions only for camps and clinics; any event can have a venue', () => {
   const gala = validateEvent({ eventType: 'gala', title: 'County Gala', eventDate: '2027-04-10', endDate: '2027-04-11', feeKes: 1500, branchId: 3, venue: 'x', capacity: 40, sessionsJson: [1] });
-  assert.ok(gala.ok && gala.value.branchId === null && gala.value.venue === '' && gala.value.capacity === null && gala.value.sessionsJson.length === 0);
+  assert.ok(gala.ok && gala.value.venue === 'x' && gala.value.branchId === null && gala.value.capacity === null && gala.value.sessionsJson.length === 0);
   const session = { startTime: '09:00', endTime: '11:00', capacity: 20 };
   const camp = { eventType: 'camp', title: 'Easter camp', eventDate: '2027-04-05', endDate: '2027-04-18', branchId: 1, weeklyFeeKes: 5000, walkInFeeKes: 1500, trainingDays: [1, 2, 3, 4, 5], sessionsJson: [session, session, session] };
   assert.ok(validateEvent(camp).ok);

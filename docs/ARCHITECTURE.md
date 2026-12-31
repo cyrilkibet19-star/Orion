@@ -235,8 +235,10 @@ All figures are in Settings, Billing rules: deposit (50%), days to pay the rest 
 
 Admins only (`admin:insights`), limited to the admin's venue. For each swimmer over a period (their subscription, a month, or chosen dates): sessions signed up for, attended, missed, reported away, not marked, to come and extra; plus payments, training times and gala answers. A session belongs to exactly one group. "Signed up" means scheduled on the swimmer's days inside a subscription; days given up later still count until the change. The attendance percentage uses only sessions that were marked. Filters run in the browser; `GET /api/admin/swimmers/:id/sessions` lists every session. Health information is never included.
 
-## Galas (`src/server/eventRoutes.ts`)
+## Galas and competitions (`src/server/eventRoutes.ts`)
 
+- A competition is a gala: one type (`gala`), labelled "Gala or competition", added only in Events. The calendar shows it by itself and no longer accepts competitions added by hand; older ones stay visible.
+- Staff type the venue of each one.
 - The card opens to show the flyer or meet summons, transport and **Important information** (`important_info`), which staff type: price per race, times, fines and so on.
 - Galas longer than a day ask which days. Families can leave a note, change both, or answer "not coming" (`events_declines`) until `entries_close`.
 - Entries are charged per race, so confirming creates no charge (`fee_later`). When entries are done, staff post the total for each swimmer's races (`POST /api/admin/events/:id/entry-fees`) and the family is told. It can be corrected until they pay.

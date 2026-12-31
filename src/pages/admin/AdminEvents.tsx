@@ -65,7 +65,7 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
         <label className={labelCls}>First day<input type="date" required className={inputCls} value={d.eventDate} onChange={(e) => set({ eventDate: e.target.value, endDate: d.endDate && d.endDate < e.target.value ? e.target.value : d.endDate })} /></label>
         <label className={labelCls}>Last day<input type="date" min={d.eventDate} className={inputCls} value={d.endDate} onChange={(e) => set({ endDate: e.target.value })} /><span className="font-normal text-slate-500">Leave empty for one day</span></label>
         {atVenue && <label className={labelCls}>Branch<select className={inputCls} value={d.branchId} disabled={!orgWide || d.registered} onChange={(e) => set({ branchId: Number(e.target.value) })}>{branches.map((b) => <option key={b.id} value={b.id}>{b.name}</option>)}</select></label>}
-        {atVenue && <label className={labelCls}>Venue<input className={inputCls} value={d.venue} placeholder="The branch pool, if empty" onChange={(e) => set({ venue: e.target.value })} /></label>}
+        <label className={labelCls}>Venue<input required={gala} maxLength={160} className={inputCls} value={d.venue} placeholder={atVenue ? 'The branch pool, if empty' : 'Type where it takes place'} onChange={(e) => set({ venue: e.target.value })} /></label>
       </div>
       {atVenue && (
         <>
@@ -100,7 +100,7 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
       </div>
       <fieldset><legend className={labelCls}>Open to {d.squads.length === 0 ? '(none picked means every squad)' : ''}</legend><div className="mt-1 flex flex-wrap gap-2">{PATHWAY_SQUADS.map((s) => <button key={s.key} type="button" aria-pressed={d.squads.includes(s.programmeName)} className={chip(d.squads.includes(s.programmeName))} onClick={() => set({ squads: d.squads.includes(s.programmeName) ? d.squads.filter((x) => x !== s.programmeName) : [...d.squads, s.programmeName] })}>{s.tag}</button>)}</div></fieldset>
       <UploadField label={gala ? 'Flyer or meet summons' : 'Flyer'} pdf value={d.flyerUrl} onChange={(flyerUrl) => set({ flyerUrl })} />
-      <label className={labelCls}>Details for families<textarea rows={3} className={inputCls} value={d.description} placeholder={atVenue ? '' : 'Say where it takes place'} onChange={(e) => set({ description: e.target.value })} /></label>
+      <label className={labelCls}>Details for families<textarea rows={3} className={inputCls} value={d.description} onChange={(e) => set({ description: e.target.value })} /></label>
       {gala && <label className={labelCls}>Important information<textarea rows={9} maxLength={5000} className={inputCls} value={d.importantInfo} onChange={(e) => set({ importantInfo: e.target.value })} /><span className="font-normal text-slate-500">Clients see this when they open the gala. Put the price per race here, and things like relay price, warm-up and start times, qualifying times, no-show fines and spectator gate fees. Start a line with "- " for a bullet.</span></label>}
       <label className={labelCls}>Transport notes (optional)<input className={inputCls} value={d.transportNotes} onChange={(e) => set({ transportNotes: e.target.value })} /></label>
       <div className="flex gap-2"><button type="button" className={secondary} onClick={onCancel}>Cancel</button><button type="submit" disabled={busy} className={`${primary} flex-1 sm:flex-none`}>{busy ? 'Saving…' : d.id ? 'Save changes' : 'Publish'}</button></div>
@@ -190,6 +190,7 @@ export default function AdminEvents() {
         <p className="text-sm text-slate-700">{eventWhen(e)}{e.trainingDays.length ? `, ${daysText(e.trainingDays)}` : ''}{e.venue ? `, ${e.venue}` : ''}</p>
         <p className="text-sm font-bold text-[#0B1F3A]">{eventPrice(e)}</p>
         {e.entriesClose && <p className="text-sm text-slate-700">Entries close on {dateLabel(e.entriesClose)}</p>}
+        {e.eventType === 'gala' && !e.venue && e.active && <p className="text-xs font-semibold text-amber-800">Add the venue.</p>}
         {e.eventType === 'gala' && !e.importantInfo && e.active && <p className="text-xs font-semibold text-amber-800">No important information yet. Add the price per race.</p>}
         {e.eventType === 'gala' && !e.payPhone && e.active && <p className="text-xs font-semibold text-amber-800">Add the phone number clients pay to.</p>}
         {e.sessionsJson.map((s) => <p key={s.name} className="text-xs text-slate-600">{s.name}, {s.startTime} to {s.endTime}, {s.capacity} places a day, {regs.filter((r) => r.sessionName === s.name).length} registered</p>)}
@@ -209,7 +210,7 @@ export default function AdminEvents() {
   const removed = data.events.filter((e) => !e.active);
   return (
     <div className="space-y-5">
-      <Title title="Events" text={data.orgWide ? 'Galas, camps, clinics and trips. Families see an event as soon as you publish it.' : 'Camps and clinics at your venue. Galas and trips are for all branches, so a General Manager or Owner adds them.'}>
+      <Title title="Events" text={data.orgWide ? 'Galas, competitions, camps, clinics and trips. Families see an event as soon as you publish it.' : 'Camps and clinics at your venue. Galas and trips are for all branches, so a General Manager or Owner adds them.'}>
         {!draft && <button type="button" className={primary} onClick={() => open(blank(data, home))}>Add event</button>}
       </Title>
       <Notice msg={msg} />

@@ -114,7 +114,8 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 ~ Orion supports clean sport. Doping is never allowed. Check medicines and supplements before competing.
 ~ Breaking the rules normally leads to a warning, then a meeting with the family, then suspension or removal. Serious cases, or any risk to safety, can mean immediate suspension. Families are heard before a final decision.
 - Fees are not refunded when a swimmer is suspended or removed.`),
-  S('events', 'Galas, camps and trips', `
+  S('events', 'Galas, competitions, camps and trips', `
+- Competitions follow the same rules as galas.
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
 - Confirm or decline in the app before entries close. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
 - Gala entries are charged for each race. The price is in the gala's Important information. We post the total for your swimmer's races in the gala card after entries are done.

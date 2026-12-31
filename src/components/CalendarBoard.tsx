@@ -17,7 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { authFetch } from '../lib/firebase';
-import { CALENDAR_KINDS, KIND_STYLES, type CalendarKind, type FeedItem } from '../shared/calendar';
+import { CALENDAR_KINDS, HAND_KINDS, KIND_STYLES, type CalendarKind, type FeedItem } from '../shared/calendar';
 import { addDays, dayOfWeekOf, todayInNairobi } from '../shared/slots';
 
 const ICONS = { waves: Waves, trophy: Trophy, clipboard: ClipboardCheck, tent: Tent, users: Users, sun: Sun, ban: Ban } as const;
@@ -220,16 +220,17 @@ const EventEditor: React.FC<{
           <fieldset>
             <legend className="text-xs font-semibold text-slate-600">Type</legend>
             <div className="mt-1 flex flex-wrap gap-1.5">
-              {CALENDAR_KINDS.map((k) => (
+              {(f.kind === 'competition' ? CALENDAR_KINDS : HAND_KINDS).map((k) => (
                 <button key={k} type="button" aria-pressed={f.kind === k} onClick={() => set('kind', k)}
                   className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${f.kind === k ? `${KIND_STYLES[k].chip} ring-2 ring-offset-1 ring-[#0284C7]` : 'border-slate-200 text-slate-600'}`}>
                   {KIND_STYLES[k].label}
                 </button>
               ))}
             </div>
+            <p className="mt-1.5 text-xs text-slate-600">Galas and competitions are added in Events. They show here by themselves.</p>
           </fieldset>
           <label className="block text-xs font-semibold text-slate-600">Title
-            <input className={field} value={f.title} maxLength={100} onChange={(e) => set('title', e.target.value)} placeholder="e.g. County Short Course Gala" />
+            <input className={field} value={f.title} maxLength={100} onChange={(e) => set('title', e.target.value)} placeholder="e.g. Parents meeting" />
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="block text-xs font-semibold text-slate-600">From
@@ -315,7 +316,7 @@ export default function CalendarBoard() {
   const openNew = (date: string) => {
     const orgWide = !!data?.canEditOrgWide;
     setEditor({
-      kind: 'competition', title: '', description: '', startDate: date, endDate: date, allDay: true,
+      kind: 'meeting', title: '', description: '', startDate: date, endDate: date, allDay: true,
       startTime: '08:00', endTime: '10:00', venueNote: '', audience: 'everyone',
       branchId: orgWide ? null : (data?.scopeBranchId ?? data?.branches[0]?.id ?? null), cancelled: false,
     });

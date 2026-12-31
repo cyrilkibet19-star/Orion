@@ -87,7 +87,7 @@ import {
   medicalFromSwimmer, onboardingStage, overrideAppliesTo, validateMedical, validateSwimmer,
   type BroadcastFamily, type SwimmerInput,
 } from './src/shared/onboarding.ts';
-import { buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput, type FeedAssessmentRow, type FeedBooking } from './src/shared/calendar.ts';
+import { HAND_KINDS, buildFeed, clampRange, validateCalendarEvent, type CalendarEventInput, type FeedAssessmentRow, type FeedBooking } from './src/shared/calendar.ts';
 import {
   FORM_TEMPLATES,
   ageOn,
@@ -3591,6 +3591,7 @@ async function startServer() {
       const body = req.body as CalendarEventInput & { branchId?: number | null };
       const v = validateCalendarEvent(body);
       if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
+      if (!HAND_KINDS.includes(v.value.kind)) return sendSafeError(res, 400, 'Galas and competitions are added in Events, so families can answer.');
       const requested = body.branchId === null || body.branchId === undefined || body.branchId === 0 ? null : Number(body.branchId);
       const branchId = ctx.scopeBranchId !== null ? ctx.scopeBranchId : requested;
       if (requested === null && ctx.scopeBranchId !== null) {
@@ -3626,6 +3627,7 @@ async function startServer() {
       const body = req.body as CalendarEventInput & { status?: string };
       const v = validateCalendarEvent({ ...existing, ...body });
       if (!v.value) return sendSafeError(res, 400, v.errors.join(' '));
+      if (v.value.kind !== existing.kind && !HAND_KINDS.includes(v.value.kind)) return sendSafeError(res, 400, 'Galas and competitions are added in Events, so families can answer.');
       const status = body.status === 'cancelled' || body.status === 'active' ? body.status : existing.status;
       const updated = await db.update(opsCalendarEvents).set({
         ...v.value, status, updatedByEmail: ctx.user.email, updatedAt: new Date(),
