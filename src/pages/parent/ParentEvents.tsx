@@ -5,14 +5,15 @@ import { authFetch } from '../../lib/firebase';
 import { apiUrl, useLiveRefresh } from '../../lib/api';
 import { DAY_SHORT } from '../../lib/catalog';
 import { Flyer, daysText, eventPrice, eventWhen, sessionTime, typeLabel, type PublicEvent } from '../../components/Events';
+import { PolicyBody } from '../../components/PolicyText';
 import { fieldCls, labelCls } from '../../components/SwimmerFields';
 import { dateLabel } from '../../shared/billing';
-import { dayOfWeekOf } from '../../shared/slots';
+import { dayOfWeekOf, todayInNairobi } from '../../shared/slots';
 
 interface Swimmer { id: number; firstName: string; lastName: string }
 interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string }
 interface Decline { id: number; eventId: number; swimmerId: number }
-const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free', fee_later: 'entry fee to follow' };
+const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free', fee_later: 'fees to follow' };
 /** Families answer yes or no to these. Camps and clinics are simply registered for. */
 const asksReply = (e: PublicEvent) => ['gala', 'trip', 'other'].includes(e.eventType);
 
@@ -22,6 +23,7 @@ export default function ParentEvents() {
   const [regs, setRegs] = useState<Registration[]>([]);
   const [declines, setDeclines] = useState<Decline[]>([]);
   const [open, setOpen] = useState<number | null>(null);
+  const [shown, setShown] = useState<number | null>(null); // the gala card that is open
   const [editing, setEditing] = useState<Registration | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -44,6 +46,10 @@ export default function ParentEvents() {
       <div className="grid gap-4 md:grid-cols-2">
         {(events ?? []).map((ev) => {
           const mine = regs.filter((r) => r.eventId === ev.id);
+          // Galas carry a lot to read, so their cards open. Everything else shows in full.
+          const gala = ev.eventType === 'gala';
+          const full = !gala || shown === ev.id;
+          const closed = !!ev.entriesClose && ev.entriesClose < todayInNairobi();
           return (
             <article key={ev.id} className="space-y-3 self-start rounded-2xl border border-slate-200 bg-white p-4 sm:p-5">
               <div>
@@ -51,26 +57,29 @@ export default function ParentEvents() {
                 <h2 className="font-display text-xl font-bold text-[#0B1F3A]">{ev.title}</h2>
                 <p className="mt-1 text-sm font-bold text-[#0B1F3A]">{eventPrice(ev)}</p>
               </div>
-              <Flyer url={ev.flyerUrl} title={ev.title} />
+              {full && <Flyer url={ev.flyerUrl} title={ev.title} />}
               <ul className="space-y-1.5 text-sm text-slate-700">
                 <li className="flex gap-2"><Calendar className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{eventWhen(ev)}{ev.eventType === 'camp' && ev.trainingDays.length > 0 ? `, ${daysText(ev.trainingDays)}` : ''}</li>
                 {ev.sessionsJson.map((s) => <li key={s.name} className="flex gap-2"><Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{sessionTime(s)}</li>)}
+                {ev.entriesClose && <li className="flex gap-2"><Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{closed ? 'Entries closed on' : 'Entries close on'} {dateLabel(ev.entriesClose)}</li>}
                 {ev.venue && <li className="flex gap-2"><MapPin className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{ev.venue}</li>}
               </ul>
               {ev.description && <p className="whitespace-pre-wrap text-sm text-slate-600">{ev.description}</p>}
-              {ev.transportNotes && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Transport: {ev.transportNotes}</p>}
+              {full && ev.importantInfo && <section aria-label="Important information" className="rounded-xl border border-amber-300 bg-amber-50 p-3"><h3 className="mb-1.5 font-display text-base font-bold text-amber-950">Important information</h3><PolicyBody body={ev.importantInfo} /></section>}
+              {full && ev.transportNotes && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Transport: {ev.transportNotes}</p>}
               <p className="text-xs text-slate-500">Ages {ev.minAge} to {ev.maxAge}. {ev.eligibleProgrammes}.</p>
               {mine.map((r) => (
                 <div key={r.id} className="flex items-start justify-between gap-2 text-sm">
                   <p className="font-semibold text-emerald-700">{r.swimmerName} is {asksReply(ev) ? 'confirmed' : 'in'}{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({PAID[r.paymentStatus] ?? r.paymentStatus})
                     {ev.eventType === 'gala' && r.datesJson.length > 0 && <span className="block font-normal text-slate-700">Swimming on {r.datesJson.map(dateLabel).join(', ')}</span>}{r.note && <span className="block font-normal text-slate-700">Your note: {r.note}</span>}</p>
-                  {r.paymentStatus === 'fee_later' && <button type="button" className="min-h-11 shrink-0 px-2 font-semibold text-[#0284C7]" onClick={() => { setNotice(null); setEditing(r); setOpen(ev.id); }}>Change</button>}
+                  {full && !closed && r.paymentStatus === 'fee_later' && <button type="button" className="min-h-11 shrink-0 px-2 font-semibold text-[#0284C7]" onClick={() => { setNotice(null); setEditing(r); setOpen(ev.id); }}>Change</button>}
                 </div>
               ))}
               {declines.filter((x) => x.eventId === ev.id).map((x) => <p key={x.id} className="text-sm text-slate-700">{swimmers.find((w) => w.id === x.swimmerId)?.firstName} is not coming</p>)}
-              {open === ev.id
+              {gala && <button type="button" aria-expanded={full} onClick={() => { setShown(full ? null : ev.id); setOpen(null); setEditing(null); }} className={`min-h-12 w-full rounded-xl text-sm font-semibold ${full ? 'border border-slate-300 bg-white text-slate-700' : 'bg-[#0284C7] text-white'}`}>{full ? 'Close' : mine.length || declines.some((x) => x.eventId === ev.id) || closed ? 'Open' : 'Open and answer'}</button>}
+              {full && !closed && (open === ev.id
                 ? <Register key={editing?.id ?? 'new'} ev={ev} swimmers={swimmers} regs={mine} editing={editing} onCancel={() => { setOpen(null); setEditing(null); }} onDone={async (m) => { setOpen(null); setEditing(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
-                : (swimmers.length === 0 || ev.eventType === 'camp' || mine.length < swimmers.length) && <button type="button" onClick={() => { setNotice(null); setEditing(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : asksReply(ev) ? (swimmers.every((w) => mine.some((r) => r.swimmerId === w.id) || declines.some((x) => x.eventId === ev.id && x.swimmerId === w.id)) ? 'Change an answer' : mine.length ? 'Answer for another swimmer' : 'Confirm or decline') : mine.length ? 'Register another' : 'Register'}</button>}
+                : (swimmers.length === 0 || ev.eventType === 'camp' || mine.length < swimmers.length) && <button type="button" onClick={() => { setNotice(null); setEditing(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : asksReply(ev) ? (swimmers.every((w) => mine.some((r) => r.swimmerId === w.id) || declines.some((x) => x.eventId === ev.id && x.swimmerId === w.id)) ? 'Change an answer' : mine.length ? 'Answer for another swimmer' : 'Confirm or decline') : mine.length ? 'Register another' : 'Register'}</button>)}
             </article>
           );
         })}
@@ -130,7 +139,7 @@ const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registrat
       const res = await authFetch('/api/parent/events/register', { method: 'POST', body: JSON.stringify({ ...body, note, consentSigned: consent, expectedTotalKes: price.total }) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Could not register.');
-      await onDone(`${d.registration.swimmerName} is ${reply ? 'confirmed' : 'registered'} for ${ev.title}.${ev.feeLater ? ' We will tell you the entry fee once entries are done.' : ''}${d.invoice ? ` KES ${d.invoice.amountKes.toLocaleString()} is on your balance.` : ''}`);
+      await onDone(`${d.registration.swimmerName} is ${reply ? 'confirmed' : 'registered'} for ${ev.title}.${ev.feeLater ? ' We will post the fees for the races once entries are done.' : ''}${d.invoice ? ` KES ${d.invoice.amountKes.toLocaleString()} is on your balance.` : ''}`);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not register.'); setBusy(false); }
   };
   const chip = (on: boolean) => `min-h-11 rounded-lg border px-3 text-sm font-semibold disabled:opacity-40 ${on ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]' : 'border-slate-300 bg-white text-slate-700'}`;

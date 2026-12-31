@@ -2,6 +2,7 @@ import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, val
 import { activeSessions, dateIsActive, monthCover, rolloverCount } from '../src/shared/standing';
 import { csvCell, sessionLines, tally } from '../src/shared/insights';
 import { validateContact, waNumber } from '../src/shared/contact';
+import { ageOn } from '../src/shared/slots';
 import { poolDays, poolLedger } from '../src/shared/poolFees';
 import { POLICY_DRAFT, cleanDraft, fillFigures, policyFigures, validatePolicy } from '../src/shared/policies';
 import { DEFAULT_BILLING_RULES, quoteCamp, quoteChange, quoteNewPlan, slotLevel, type QuoteContext, type QuoteResult } from '../src/shared/billing';
@@ -477,5 +478,10 @@ check('contact details: a phone is required, the rest is optional', () => {
   assert.ok(!validateContact({}).ok && !validateContact({ phone: '0745199279', email: 'x' }).ok && !validateContact({ phone: '0745199279', whatsapp: 'abc' }).ok);
   assert.ok(validateContact({ phone: '0745 199 279' }).ok);
   assert.equal(waNumber('0745 199 279'), '254745199279');
+});
+check('age is counted on the first day of the meet', () => {
+  assert.equal(ageOn('2014-12-20', '2026-01-17'), 11, 'still 11: birthday later in the year');
+  assert.equal(ageOn('2017-01-17', '2026-01-17'), 9, 'a birthday on the first day counts');
+  assert.equal(ageOn('2017-01-18', '2026-01-17'), 8);
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

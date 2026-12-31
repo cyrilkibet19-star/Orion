@@ -235,9 +235,12 @@ All figures are in Settings, Billing rules: deposit (50%), days to pay the rest 
 
 Admins only (`admin:insights`), limited to the admin's venue. For each swimmer over a period (their subscription, a month, or chosen dates): sessions signed up for, attended, missed, reported away, not marked, to come and extra; plus payments, training times and gala answers. A session belongs to exactly one group. "Signed up" means scheduled on the swimmer's days inside a subscription; days given up later still count until the change. The attendance percentage uses only sessions that were marked. Filters run in the browser; `GET /api/admin/swimmers/:id/sessions` lists every session. Health information is never included.
 
-## Gala answers and entry fees (`src/server/eventRoutes.ts`)
+## Galas (`src/server/eventRoutes.ts`)
 
-Galas longer than a day ask which days. Families can leave a note, change both until fees are set, or answer "not coming" (`events_declines`). With `fee_later`, confirming creates no charge; when entries are done, staff send each swimmer's fee once (`POST /api/admin/events/:id/entry-fees`), which adds it to the balance and tells the family.
+- The card opens to show the flyer or meet summons, transport and **Important information** (`important_info`), which staff type: price per race, times, fines and so on.
+- Galas longer than a day ask which days. Families can leave a note, change both, or answer "not coming" (`events_declines`) until `entries_close`.
+- Entries are charged per race, so confirming creates no charge (`fee_later`). When entries are done, staff post the total for each swimmer's races once (`POST /api/admin/events/:id/entry-fees`). It goes on the balance and the family is told.
+- Age is counted on the first day of the event.
 
 ## Contact details (`src/server/contact.ts`)
 

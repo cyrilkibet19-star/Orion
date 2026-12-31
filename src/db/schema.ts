@@ -398,8 +398,12 @@ export const eventsGalas = pgTable('events_galas', {
   minAge: integer('min_age').notNull().default(5),
   maxAge: integer('max_age').notNull().default(18),
   feeKes: integer('fee_kes').notNull(),
-  /** Galas: families confirm first. Entry fees are set per swimmer once entries are done. */
+  /** Galas: charged per race. Families confirm first; each swimmer's total is posted once entries are done. */
   feeLater: boolean('fee_later').notNull().default(false),
+  /** Galas: what families must know, shown when they open the card. */
+  importantInfo: text('important_info').notNull().default(''),
+  /** Galas: last day families can confirm, decline or change. null = until the gala. */
+  entriesClose: text('entries_close'),
   transportNotes: text('transport_notes').notNull().default(''),
   capacity: integer('capacity'), // null = open
   // Camps and clinics: up to three sessions a day, each with its own time and places.

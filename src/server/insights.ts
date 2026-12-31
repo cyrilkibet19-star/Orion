@@ -8,7 +8,7 @@ import type { AuthRequest } from '../middleware/auth.ts';
 import { addMonths, lastDayOf, monthOf } from '../shared/billing.ts';
 import { sessionLines, tally } from '../shared/insights.ts';
 import { onboardingStage } from '../shared/onboarding.ts';
-import { addDays, isValidDate, slotOccurrences, todayInNairobi } from '../shared/slots.ts';
+import { addDays, ageOn, isValidDate, slotOccurrences, todayInNairobi } from '../shared/slots.ts';
 import { idOf, inScope, route, type Deps } from './deps.ts';
 import { HttpError, balanceOf, creditFor } from './money.ts';
 import { loadStanding } from './training.ts';
@@ -90,7 +90,6 @@ export function registerInsightRoutes(app: Express, d: Deps) {
       swimmers: mine.map(({ s, a }) => {
         const x = sessions(s.id);
         const programmeId = s.programmeId ?? a.preferredProgrammeId;
-        const born = Number(s.dob.slice(0, 4));
         return {
           id: s.id, name: `${s.firstName} ${s.lastName}`, dob: s.dob, accountId: a.id, family: a.guardianName, accountCode: a.accountCode, phone: a.guardianPhone,
           stage: onboardingStage(a.onboardingStatus, people.filter((p) => p.a.id === a.id).map((p) => p.s)), enrolment: s.enrolmentStatus,
@@ -100,7 +99,7 @@ export function registerInsightRoutes(app: Express, d: Deps) {
           paid: st.reach(s.id), familyBalanceKes: money.get(a.id) ?? 0,
           events: shown.flatMap((e) => {
             const r = regs.filter((y) => y.eventId === e.id && y.swimmerId === s.id), no = declines.find((y) => y.eventId === e.id && y.swimmerId === s.id);
-            const age = Number(e.eventDate.slice(0, 4)) - born;
+            const age = ageOn(s.dob, e.eventDate);
             if (r.length === 0 && !no && (age < e.minAge || age > e.maxAge || (e.branchId !== null && e.branchId !== a.branchId))) return []; // not for them
             return [{ id: e.id, reply: r.length ? 'going' : no ? 'declined' : 'none', dates: r.flatMap((y) => y.datesJson).sort(), note: r.map((y) => y.note).filter(Boolean).join(' / ') || no?.note || '', payment: r[0]?.paymentStatus ?? '' }];
           }),

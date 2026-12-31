@@ -4,7 +4,7 @@ import { db } from '../db/index.ts';
 import { coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
 import { campDates, campWeeks, dateLabel, quoteCamp, type CampShape } from '../shared/billing.ts';
 import { isVenueEvent, validateEvent } from '../shared/config.ts';
-import { todayInNairobi } from '../shared/slots.ts';
+import { ageOn, todayInNairobi } from '../shared/slots.ts';
 import { idOf, inScope, route, text, type Deps, type StaffCtx } from './deps.ts';
 import { HttpError, raiseInvoice, type Tx } from './money.ts';
 import { loadBillingRules, notifyFamily } from './plans.ts';
@@ -35,6 +35,11 @@ export async function publicEvents(liveBranches: Set<number>) {
       weeks: e.eventType === 'camp' ? campWeeks(campOf(e)).map((w) => ({ monday: w.monday, dates: w.dates.filter((d) => d >= today) })).filter((w) => w.dates.length) : [],
     };
   });
+}
+
+/** Families answer until entries close. After that Orion makes any change. */
+function checkOpen(e: EventRow) {
+  if (e.entriesClose && e.entriesClose < todayInNairobi()) throw new HttpError(409, `Entries closed on ${dateLabel(e.entriesClose)}. Please contact Orion.`);
 }
 
 export function registerEventRoutes(app: Express, d: Deps) {
@@ -158,9 +163,10 @@ export function registerEventRoutes(app: Express, d: Deps) {
       // The event row is locked, so the last place cannot be sold twice.
       const e = (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(b['eventId']))).for('update'))[0];
       if (!e || !e.active) throw new HttpError(404, 'Event not found.');
+      checkOpen(e);
       const sw = (await tx.select().from(crmSwimmers).where(and(eq(crmSwimmers.id, idOf(b['swimmerId'])), eq(crmSwimmers.accountId, account.id))))[0];
       if (!sw) throw new HttpError(404, 'Swimmer not found.');
-      const age = Number(e.eventDate.slice(0, 4)) - Number(sw.dob.slice(0, 4));
+      const age = ageOn(sw.dob, e.eventDate);
       if (age < e.minAge || age > e.maxAge) throw new HttpError(400, `${sw.firstName} (age ${age}) is outside the ${e.minAge} to ${e.maxAge} years allowed for this event.`);
       const entry = await priceEntry(tx, e, b);
       if (typeof b['expectedTotalKes'] === 'number' && b['expectedTotalKes'] !== entry.totalKes) throw new HttpError(409, `The price is now KES ${entry.totalKes.toLocaleString()}. Check it and try again.`);
@@ -193,6 +199,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
       const e = r && (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, r.eventId)))[0];
       if (!r || !e) throw new HttpError(404, 'Registration not found.');
       if (r.paymentStatus !== 'fee_later') throw new HttpError(409, 'Entries for this gala are done. Please contact Orion to change anything.');
+      checkOpen(e);
       const { dates } = await priceEntry(tx, { ...e, capacity: null }, b); // they already hold a place
       await tx.update(eventsRegistrations).set({ datesJson: dates, note: text(b['note'], 500) }).where(eq(eventsRegistrations.id, r.id));
     });
@@ -205,22 +212,23 @@ export function registerEventRoutes(app: Express, d: Deps) {
     const e = (await db.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(b['eventId']))))[0];
     if (!sw || !e || !e.active) throw new HttpError(404, 'Event not found.');
     if (eventOver(e, todayInNairobi())) throw new HttpError(409, 'This event has finished.');
+    checkOpen(e);
     if ((await db.select({ id: eventsRegistrations.id }).from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), eq(eventsRegistrations.swimmerId, sw.id))))[0]) throw new HttpError(409, `${sw.firstName} is already confirmed. Please contact Orion to change this.`);
     const note = text(b['note'], 500);
     await db.insert(eventsDeclines).values({ eventId: e.id, swimmerId: sw.id, note }).onConflictDoUpdate({ target: [eventsDeclines.eventId, eventsDeclines.swimmerId], set: { note } });
     res.json({ ok: true });
   });
 
-  /** Entries are done: each swimmer's entry fee goes on their family's balance, once. */
-  route(app, 'post', '/api/admin/events/:id/entry-fees', 'Failed to send the entry fees.', async (req, res) => {
+  /** Entries are done: the total for each swimmer's races goes on their family's balance, once. */
+  route(app, 'post', '/api/admin/events/:id/entry-fees', 'Failed to post the fees.', async (req, res) => {
     const ctx = await d.requireAdmin(req, res, 'admin:events');
     if (!ctx) return;
     const list = (req.body as { fees?: unknown } | undefined)?.fees;
-    if (!Array.isArray(list) || list.length === 0 || list.length > 500) throw new HttpError(400, 'Enter at least one entry fee.');
+    if (!Array.isArray(list) || list.length === 0 || list.length > 500) throw new HttpError(400, 'Enter at least one fee.');
     const fees = new Map<number, number>();
     for (const x of list as Array<Record<string, unknown>>) {
       const id = idOf(x?.['registrationId']), amount = x?.['amountKes'];
-      if (!id || fees.has(id) || typeof amount !== 'number' || !Number.isInteger(amount) || amount < 0 || amount > 1_000_000) throw new HttpError(400, 'Each entry fee must be a whole number of KES.');
+      if (!id || fees.has(id) || typeof amount !== 'number' || !Number.isInteger(amount) || amount < 0 || amount > 1_000_000) throw new HttpError(400, 'Each fee must be a whole number of KES.');
       fees.set(id, amount);
     }
     const count = await db.transaction(async (tx) => {
@@ -229,19 +237,19 @@ export function registerEventRoutes(app: Express, d: Deps) {
       if (!mayManage(ctx, e.branchId)) throw new HttpError(403, 'This event is for all branches. A General Manager or Owner sets its fees.');
       const regs = (await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, e.id))).filter((r) => fees.has(r.id));
       if (regs.length !== fees.size) throw new HttpError(400, 'One of those swimmers is not in this event.');
-      if (regs.some((r) => r.paymentStatus !== 'fee_later')) throw new HttpError(409, 'Some of those fees were already sent. Refresh and try again.');
+      if (regs.some((r) => r.paymentStatus !== 'fee_later')) throw new HttpError(409, 'Some of those fees were already posted. Refresh and try again.');
       const today = todayInNairobi();
       const dueDate = e.eventDate < today ? today : e.eventDate;
       const families = new Map<number, string[]>();
       for (const r of regs) {
         const amountKes = fees.get(r.id)!;
         const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, r.accountId)))[0]!;
-        const invoice = amountKes === 0 ? null : await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'event', amountKes, dueDate, description: `${e.title}, entry fee, ${r.swimmerName}` });
+        const invoice = amountKes === 0 ? null : await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'event', amountKes, dueDate, description: `${e.title}, race entries, ${r.swimmerName}` });
         await tx.update(eventsRegistrations).set({ invoiceId: invoice?.id ?? null, paymentStatus: invoice === null ? 'free' : invoice.status === 'paid' ? 'paid' : 'unpaid' }).where(eq(eventsRegistrations.id, r.id));
         families.set(account.id, [...(families.get(account.id) ?? []), `${r.swimmerName}: ${amountKes === 0 ? 'no fee' : `KES ${amountKes.toLocaleString()}`}`]);
       }
-      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Entry fees for ${e.title}`, `${lines.join('\n')}\nPlease pay by ${dateLabel(dueDate)}.`, ctx.user.email);
-      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_FEES_SENT', 'events_galas', e.id, `"${e.title}": entry fees for ${regs.length} swimmers`));
+      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Fees for your entries: ${e.title}`, `${lines.join('\n')}\nPlease pay by ${dateLabel(dueDate)}.`, ctx.user.email);
+      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_FEES_SENT', 'events_galas', e.id, `"${e.title}": fees for the entries of ${regs.length} swimmers`));
       return regs.length;
     });
     res.json({ ok: true, count });

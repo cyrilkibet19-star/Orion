@@ -116,9 +116,9 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 - Fees are not refunded when a swimmer is suspended or removed.`),
   S('events', 'Galas, camps and trips', `
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
-- Confirm or decline in the app by the date given. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
-- Gala entry fees are communicated after entries are done.
-~ Entry fees must be paid before the gala starts.
+- Confirm or decline in the app before entries close. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
+- Gala entries are charged for each race. The price is in the gala's Important information. We post the total for your swimmer's races to your account after entries are done.
+~ Entries must be paid for before the gala starts.
 - Camps train from Monday to Friday unless the camp notice says otherwise.
 ~ On trips, swimmers stay with the team and follow the team leader. Parents give written consent and emergency details before we travel.
 ~ Wear Orion team kit at galas and team events.`),

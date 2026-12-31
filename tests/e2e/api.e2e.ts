@@ -1455,11 +1455,14 @@ async function main() {
   const g1 = addDays(today, 20), g2 = addDays(today, 21), g3 = addDays(today, 22);
   let galaId = 0;
   await t('a gala over several days: choose days, leave a note, decline; the entry fee comes later, once', async () => {
-    const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999 });
+    const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999, entriesClose: addDays(today, 10), importantInfo: '- KES 600 for each race\n- Warm-up 6:45 AM' });
     assert.equal(add.status, 201, add.text);
     galaId = add.json.event.id;
     assert.deepEqual([add.json.event.feeLater, add.json.event.feeKes], [true, 0]);
     assert.deepEqual((await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.find((e: any) => e.id === galaId).days, [g1, g2, g3]);
+    const patch = (body: object) => call(owner1, 'PATCH', `/api/admin/events/${galaId}`, body);
+    assert.equal((await patch({ entriesClose: g2 })).status, 400, 'entries close before the gala starts');
+    assert.match((await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.find((e: any) => e.id === galaId).importantInfo, /600 for each race/);
     const [gala, hali] = gf.ids as [number, number];
     const post = (who: Who, path: string, body: object) => call(who, 'POST', `/api/parent/events/${path}`, { eventId: galaId, ...body }, CLIENT_HOST);
     const reg = (body: object) => post(gf.who, 'register', { consentSigned: true, swimmerId: gala, ...body });
@@ -1481,6 +1484,10 @@ async function main() {
     assert.equal((await edit(p1.who, { dates: [g1] })).status, 404);
     assert.equal((await edit(gf.who, { dates: [] })).status, 400);
     assert.equal((await edit(gf.who, { dates: [g1, g2], note: 'Peanut-free lunch please' })).status, 200);
+    await db.query('update events_galas set entries_close=$2 where id=$1', [galaId, addDays(today, -1)]);
+    assert.equal((await edit(gf.who, { dates: [g1] })).status, 409, 'entries are closed');
+    assert.equal((await post(gf.who, 'decline', { swimmerId: hali })).status, 409);
+    assert.equal((await reg({ swimmerId: hali, dates: [g1] })).status, 409);
     const fee = (who: Who, fees: unknown) => call(who, 'POST', `/api/admin/events/${galaId}/entry-fees`, { fees });
     assert.equal((await fee(coachK, [{ registrationId: id, amountKes: 1500 }])).status, 403);
     assert.equal((await fee(adminK, [{ registrationId: id, amountKes: 1500 }])).status, 403, 'galas belong to every branch');
@@ -1489,7 +1496,7 @@ async function main() {
     assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409], 'charged once');
     const after = (await balance(gf.who)) as any;
     assert.equal(after.balanceKes, before + 1500);
-    assert.ok(after.notices.some((n: any) => n.subject === 'Entry fees for Three Day Gala' && n.message.includes('KES 1,500')));
+    assert.ok(after.notices.some((n: any) => n.subject === 'Fees for your entries: Three Day Gala' && n.message.includes('KES 1,500')));
     assert.equal((await edit(gf.who, { dates: [g1] })).status, 409, 'entries are done');
   });
   await t('contact details: shown to clients, changed only by those allowed, live at once', async () => {

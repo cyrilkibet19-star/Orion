@@ -50,6 +50,10 @@ export function addDays(date: string, days: number): string {
 }
 
 /** Today's date in Nairobi (UTC+3, no daylight saving). */
+/** Age in full years on a date. Meets count age on their first day. */
+export function ageOn(dob: string, date: string): number {
+  return Number(date.slice(0, 4)) - Number(dob.slice(0, 4)) - (date.slice(5) < dob.slice(5) ? 1 : 0);
+}
 export function todayInNairobi(now: Date = new Date()): string {
   return new Date(now.getTime() + 3 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
