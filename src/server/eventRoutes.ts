@@ -1,18 +1,20 @@
 import type { Express } from 'express';
 import { and, asc, desc, eq } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { coreBranches, crmAccounts, crmSwimmers, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
+import { coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
 import { campDates, campWeeks, dateLabel, quoteCamp, type CampShape } from '../shared/billing.ts';
 import { isVenueEvent, validateEvent } from '../shared/config.ts';
 import { todayInNairobi } from '../shared/slots.ts';
 import { idOf, inScope, route, text, type Deps, type StaffCtx } from './deps.ts';
 import { HttpError, raiseInvoice, type Tx } from './money.ts';
-import { loadBillingRules } from './plans.ts';
+import { loadBillingRules, notifyFamily } from './plans.ts';
 
 type EventRow = typeof eventsGalas.$inferSelect;
 const lastDay = (e: Pick<EventRow, 'eventDate' | 'endDate'>) => e.endDate ?? e.eventDate;
 export const eventOver = (e: Pick<EventRow, 'eventDate' | 'endDate'>, today: string) => lastDay(e) < today;
 const datesOf = (e: EventRow) => campDates({ eventDate: e.eventDate, endDate: lastDay(e), trainingDays: e.trainingDays.length ? e.trainingDays : [0, 1, 2, 3, 4, 5, 6] });
+/** A gala over several days: families say which days they swim. */
+const picksDays = (e: Pick<EventRow, 'eventType' | 'eventDate' | 'endDate'>) => e.eventType === 'gala' && lastDay(e) > e.eventDate;
 const campOf = (e: EventRow): CampShape => ({ eventDate: e.eventDate, endDate: lastDay(e), trainingDays: e.trainingDays, weeklyFeeKes: e.weeklyFeeKes ?? 0, walkInFeeKes: e.walkInFeeKes ?? 0 });
 
 /** Events with full sessions marked (never how many places are left). */
@@ -25,6 +27,7 @@ export async function publicEvents(liveBranches: Set<number>) {
     const left = datesOf(e).filter((d) => d >= today);
     return {
       ...pub,
+      days: picksDays(e) ? left : [],
       sessionsJson: e.sessionsJson.map((s) => ({
         name: s.name, startTime: s.startTime, endTime: s.endTime,
         fullDates: left.filter((d) => regs.filter((r) => r.eventId === e.id && r.sessionName === s.name && r.dates.includes(d)).length >= s.capacity),
@@ -57,10 +60,12 @@ export function registerEventRoutes(app: Express, d: Deps) {
       db.select().from(eventsGalas).orderBy(asc(eventsGalas.eventDate)), db.select().from(eventsRegistrations).orderBy(desc(eventsRegistrations.createdAt)),
       db.select({ id: crmAccounts.id, branchId: crmAccounts.branchId }).from(crmAccounts), loadBillingRules(),
     ]);
+    const [declines, names] = [await db.select().from(eventsDeclines), await db.select({ id: crmSwimmers.id, accountId: crmSwimmers.accountId, f: crmSwimmers.firstName, l: crmSwimmers.lastName }).from(crmSwimmers)];
     const mine = new Set(accounts.filter((a) => inScope(ctx, a.branchId)).map((a) => a.id));
     res.json({
       events: events.filter((e) => e.branchId === null || inScope(ctx, e.branchId)).map((e) => ({ ...e, canEdit: mayManage(ctx, e.branchId) })),
       registrations: regs.filter((r) => mine.has(r.accountId)),
+      declines: declines.flatMap((x) => { const s = names.find((n) => n.id === x.swimmerId); return s && mine.has(s.accountId) ? [{ id: x.id, eventId: x.eventId, swimmerName: `${s.f} ${s.l}`, note: x.note }] : []; }),
       campDefaults: { weeklyFeeKes: rules.campWeeklyKes, walkInFeeKes: rules.campWalkInKes, trainingDays: rules.campDays },
       orgWide: ctx.scopeBranchId === null, scopeBranchId: ctx.scopeBranchId,
     });
@@ -120,6 +125,13 @@ export function registerEventRoutes(app: Express, d: Deps) {
       const q = quoteCamp(campOf(e), { weeks: list('weeks'), dates: list('dates') }, today);
       if (!q.ok) throw new HttpError(400, q.error);
       ({ dates, totalKes, label } = q);
+    } else if (picksDays(e)) {
+      const open = datesOf(e).filter((x) => x >= today);
+      const want = Array.isArray(b['dates']) ? [...new Set(b['dates'])].filter((x): x is string => typeof x === 'string').sort() : [];
+      if (want.length === 0) throw new HttpError(400, 'Choose the days your swimmer will take part.');
+      if (want.some((x) => !open.includes(x))) throw new HttpError(400, 'Choose days of this gala that are still to come.');
+      dates = want;
+      label = want.length === open.length ? 'all days' : want.map(dateLabel).join(', ');
     } else if (session) dates = datesOf(e).filter((x) => x >= today);
     if (session) {
       const regs = await tx.select().from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), eq(eventsRegistrations.sessionName, session.name)));
@@ -153,7 +165,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
       const entry = await priceEntry(tx, e, b);
       if (typeof b['expectedTotalKes'] === 'number' && b['expectedTotalKes'] !== entry.totalKes) throw new HttpError(409, `The price is now KES ${entry.totalKes.toLocaleString()}. Check it and try again.`);
       const before = await tx.select().from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), eq(eventsRegistrations.swimmerId, sw.id)));
-      if (before.some((r) => entry.dates.length === 0 || r.datesJson.length === 0 || r.datesJson.some((x) => entry.dates.includes(x)))) throw new HttpError(409, `${sw.firstName} is already registered${entry.dates.length > 1 ? ' for some of those days' : ''}.`);
+      if (before.some((r) => e.eventType !== 'camp' || entry.dates.length === 0 || r.datesJson.length === 0 || r.datesJson.some((x) => entry.dates.includes(x)))) throw new HttpError(409, `${sw.firstName} is already registered${entry.dates.length > 1 ? ' for some of those days' : ''}.`);
       const today = todayInNairobi();
       const first = entry.dates[0] ?? e.eventDate;
       const invoice = entry.totalKes === 0 ? null : await raiseInvoice(tx, {
@@ -162,11 +174,76 @@ export function registerEventRoutes(app: Express, d: Deps) {
       });
       const registration = (await tx.insert(eventsRegistrations).values({
         eventId: e.id, accountId: account.id, swimmerId: sw.id, swimmerName: `${sw.firstName} ${sw.lastName}`, consentSigned: true, sessionName: entry.session?.name ?? '', datesJson: entry.dates,
-        invoiceId: invoice?.id ?? null, paymentStatus: invoice === null ? 'free' : invoice.status === 'paid' ? 'paid' : 'unpaid',
+        note: text(b['note'], 500), invoiceId: invoice?.id ?? null, paymentStatus: e.feeLater ? 'fee_later' : invoice === null ? 'free' : invoice.status === 'paid' ? 'paid' : 'unpaid',
       }).returning())[0]!;
       await tx.update(eventsGalas).set({ registeredCount: e.registeredCount + 1 }).where(eq(eventsGalas.id, e.id));
+      await tx.delete(eventsDeclines).where(and(eq(eventsDeclines.eventId, e.id), eq(eventsDeclines.swimmerId, sw.id)));
       return { registration, invoice };
     });
     res.json(out);
+  });
+
+  /** Changing the days or the note, until entry fees are set. */
+  route(app, 'patch', '/api/parent/events/registrations/:id', 'Failed to save the change.', async (req, res) => {
+    const own = await d.ownAccount(req.user!.uid);
+    if (!own) throw new HttpError(404, 'Registration not found.');
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    await db.transaction(async (tx) => {
+      const r = (await tx.select().from(eventsRegistrations).where(and(eq(eventsRegistrations.id, idOf(req.params['id'])), eq(eventsRegistrations.accountId, own.account.id))).for('update'))[0];
+      const e = r && (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, r.eventId)))[0];
+      if (!r || !e) throw new HttpError(404, 'Registration not found.');
+      if (r.paymentStatus !== 'fee_later') throw new HttpError(409, 'Entries for this gala are done. Please contact Orion to change anything.');
+      const { dates } = await priceEntry(tx, { ...e, capacity: null }, b); // they already hold a place
+      await tx.update(eventsRegistrations).set({ datesJson: dates, note: text(b['note'], 500) }).where(eq(eventsRegistrations.id, r.id));
+    });
+    res.json({ ok: true });
+  });
+  route(app, 'post', '/api/parent/events/decline', 'Failed to save your answer.', async (req, res) => {
+    const own = await d.ownAccount(req.user!.uid);
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    const sw = own && (await db.select().from(crmSwimmers).where(and(eq(crmSwimmers.id, idOf(b['swimmerId'])), eq(crmSwimmers.accountId, own.account.id))))[0];
+    const e = (await db.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(b['eventId']))))[0];
+    if (!sw || !e || !e.active) throw new HttpError(404, 'Event not found.');
+    if (eventOver(e, todayInNairobi())) throw new HttpError(409, 'This event has finished.');
+    if ((await db.select({ id: eventsRegistrations.id }).from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), eq(eventsRegistrations.swimmerId, sw.id))))[0]) throw new HttpError(409, `${sw.firstName} is already confirmed. Please contact Orion to change this.`);
+    const note = text(b['note'], 500);
+    await db.insert(eventsDeclines).values({ eventId: e.id, swimmerId: sw.id, note }).onConflictDoUpdate({ target: [eventsDeclines.eventId, eventsDeclines.swimmerId], set: { note } });
+    res.json({ ok: true });
+  });
+
+  /** Entries are done: each swimmer's entry fee goes on their family's balance, once. */
+  route(app, 'post', '/api/admin/events/:id/entry-fees', 'Failed to send the entry fees.', async (req, res) => {
+    const ctx = await d.requireAdmin(req, res, 'admin:events');
+    if (!ctx) return;
+    const list = (req.body as { fees?: unknown } | undefined)?.fees;
+    if (!Array.isArray(list) || list.length === 0 || list.length > 500) throw new HttpError(400, 'Enter at least one entry fee.');
+    const fees = new Map<number, number>();
+    for (const x of list as Array<Record<string, unknown>>) {
+      const id = idOf(x?.['registrationId']), amount = x?.['amountKes'];
+      if (!id || fees.has(id) || typeof amount !== 'number' || !Number.isInteger(amount) || amount < 0 || amount > 1_000_000) throw new HttpError(400, 'Each entry fee must be a whole number of KES.');
+      fees.set(id, amount);
+    }
+    const count = await db.transaction(async (tx) => {
+      const e = (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))).for('update'))[0];
+      if (!e || (e.branchId !== null && !inScope(ctx, e.branchId))) throw new HttpError(404, 'Event not found.');
+      if (!mayManage(ctx, e.branchId)) throw new HttpError(403, 'This event is for all branches. A General Manager or Owner sets its fees.');
+      const regs = (await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, e.id))).filter((r) => fees.has(r.id));
+      if (regs.length !== fees.size) throw new HttpError(400, 'One of those swimmers is not in this event.');
+      if (regs.some((r) => r.paymentStatus !== 'fee_later')) throw new HttpError(409, 'Some of those fees were already sent. Refresh and try again.');
+      const today = todayInNairobi();
+      const dueDate = e.eventDate < today ? today : e.eventDate;
+      const families = new Map<number, string[]>();
+      for (const r of regs) {
+        const amountKes = fees.get(r.id)!;
+        const account = (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, r.accountId)))[0]!;
+        const invoice = amountKes === 0 ? null : await raiseInvoice(tx, { accountId: account.id, branchId: account.branchId, category: 'event', amountKes, dueDate, description: `${e.title}, entry fee, ${r.swimmerName}` });
+        await tx.update(eventsRegistrations).set({ invoiceId: invoice?.id ?? null, paymentStatus: invoice === null ? 'free' : invoice.status === 'paid' ? 'paid' : 'unpaid' }).where(eq(eventsRegistrations.id, r.id));
+        families.set(account.id, [...(families.get(account.id) ?? []), `${r.swimmerName}: ${amountKes === 0 ? 'no fee' : `KES ${amountKes.toLocaleString()}`}`]);
+      }
+      for (const [id, lines] of families) await notifyFamily(tx, (await tx.select().from(crmAccounts).where(eq(crmAccounts.id, id)))[0]!, `Entry fees for ${e.title}`, `${lines.join('\n')}\nPlease pay by ${dateLabel(dueDate)}.`, ctx.user.email);
+      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_FEES_SENT', 'events_galas', e.id, `"${e.title}": entry fees for ${regs.length} swimmers`));
+      return regs.length;
+    });
+    res.json({ ok: true, count });
   });
 }

@@ -31,6 +31,7 @@ import {
   crmSwimmers,
   darajaStaging,
   eventsGalas,
+  eventsDeclines,
   eventsRegistrations,
   opsAttendanceLog,
   opsRolloverBookings,
@@ -63,6 +64,8 @@ import { CHANNEL_TYPES, validatePaymentChannel } from './src/shared/paymentChann
 import { familyOrder, joiningTees, orderAccountKit, readKit, registerShopRoutes, saveKit } from './src/server/shop.ts';
 import { dayChanges, loadStanding, planDues, registerTrainingRoutes } from './src/server/training.ts';
 import { registerPoolFeeRoutes } from './src/server/poolFees.ts';
+import { registerContactRoutes } from './src/server/contact.ts';
+import { registerInsightRoutes } from './src/server/insights.ts';
 import { policyStatus, registerPolicyRoutes } from './src/server/policies.ts';
 import {
   ATTENDANCE_STATUSES,
@@ -589,6 +592,7 @@ async function startServer() {
         payments,
         orders: orders.map(familyOrder),
         policy: await policyStatus(account.id),
+        declines: swimmerIds.size ? await db.select().from(eventsDeclines).where(inArray(eventsDeclines.swimmerId, [...swimmerIds])) : [],
         registrations,
         preferences: prefs[0] ?? null,
         sessions,
@@ -4251,6 +4255,8 @@ async function startServer() {
   registerPoolFeeRoutes(app, deps);
   registerTrainingRoutes(app, deps);
   registerPolicyRoutes(app, deps);
+  registerContactRoutes(app, deps);
+  registerInsightRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';

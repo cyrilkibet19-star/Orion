@@ -1,10 +1,11 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight, BookOpen, Calendar, CalendarDays, CalendarX, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
+import { ArrowRight, BookOpen, Calendar, CalendarDays, CalendarX, Phone, CreditCard, ExternalLink, FileSignature, HeartPulse, Megaphone, RefreshCw, ShoppingBag, UserPlus, Waves } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
 import { useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
+import { ContactCard } from '../../components/ContactCard';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { slotTime, type PlanData } from '../../components/TrainingDays';
 import { dateLabel } from '../../shared/billing';
@@ -127,7 +128,7 @@ export default function ParentHome() {
         <nav aria-label="Quick actions" className="grid grid-cols-2 gap-2 sm:grid-cols-4">
           {([
             ['/parent/training#absences', CalendarX, "Can't come?"], ['/parent/training', Waves, 'Change training days'], ['/parent/payments', CreditCard, 'Pay or see receipts'], ['/parent/calendar', CalendarDays, 'Calendar'], ['/parent/events', Calendar, 'Galas and camps'],
-            ['/parent/shop', ShoppingBag, 'Shop'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'], ['/parent/policies', BookOpen, 'Club policies'],
+            ['/parent/shop', ShoppingBag, 'Shop'], ['/parent/health', HeartPulse, 'Health information'], ['/parent/documents', FileSignature, 'Documents'], ['/parent/onboarding', UserPlus, 'Add a swimmer'], ['/parent/policies', BookOpen, 'Club policies'], ['/parent/contact', Phone, 'Contact us'],
           ] as const).map(([to, Icon, text]) => (
             <Link key={to} to={to} className="flex min-h-16 items-center gap-2.5 rounded-xl border border-slate-200 bg-white px-3 text-sm font-semibold leading-tight text-[#0B1F3A]"><Icon className="h-5 w-5 shrink-0 text-[#0284C7]" />{text}</Link>
           ))}
@@ -197,6 +198,7 @@ export default function ParentHome() {
       )}
 
       <CalendarPanel fullPath="/parent/calendar" />
+      <ContactCard />
     </div>
   );
 }

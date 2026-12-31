@@ -688,7 +688,7 @@ async function main() {
     assert.ok(days.every((x: any) => x.mine));
   });
   await t('gala entry is billed once per swimmer; removing keeps registrations; restore brings it back', async () => {
-    const enter = (id: number) => call(p1.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: id, consentSigned: true }, CLIENT_HOST);
+    const enter = (id: number) => call(p1.who, 'POST', '/api/parent/events/register', { eventId: evId, swimmerId: id, consentSigned: true, dates: [`${eventYear}-03-14`] }, CLIENT_HOST);
     assert.equal((await enter(p1.ids[0]!)).json.invoice.amountKes, 3500);
     assert.equal((await enter(p1.ids[0]!)).status, 409, 'not twice');
     assert.equal((await enter(p1.ids[1]!)).status, 200);
@@ -1447,6 +1447,96 @@ async function main() {
       assert.equal((await call(owner1, 'POST', '/api/admin/finance/verify', { action: 'reverse', submissionId: s, reason: 'Wrong family' })).status, 200);
     }
     assert.equal((await db.query("select count(*)::int c from ops_audit_logs where action='PAYMENT_CHANNEL_SELF_ACTIVATED'")).rows[0].c, 2, 'always on the record');
+  });
+
+  // ------------------------------------------------------------------ gala replies, contact, swimmer insights
+  const gf = await mkParent('galafam', ['Gala', 'Hali']);
+  await db.query("update crm_swimmers set dob='2014-01-01' where account_id=$1", [gf.acc]);
+  const g1 = addDays(today, 20), g2 = addDays(today, 21), g3 = addDays(today, 22);
+  let galaId = 0;
+  await t('a gala over several days: choose days, leave a note, decline; the entry fee comes later, once', async () => {
+    const add = await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Three Day Gala', eventDate: g1, endDate: g3, minAge: 5, maxAge: 18, feeLater: true, feeKes: 999 });
+    assert.equal(add.status, 201, add.text);
+    galaId = add.json.event.id;
+    assert.deepEqual([add.json.event.feeLater, add.json.event.feeKes], [true, 0]);
+    assert.deepEqual((await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST)).json.events.find((e: any) => e.id === galaId).days, [g1, g2, g3]);
+    const [gala, hali] = gf.ids as [number, number];
+    const post = (who: Who, path: string, body: object) => call(who, 'POST', `/api/parent/events/${path}`, { eventId: galaId, ...body }, CLIENT_HOST);
+    const reg = (body: object) => post(gf.who, 'register', { consentSigned: true, swimmerId: gala, ...body });
+    assert.equal((await reg({})).status, 400, 'days are required');
+    assert.equal((await reg({ dates: [addDays(today, 5)] })).status, 400);
+    assert.equal((await post(p1.who, 'decline', { swimmerId: hali })).status, 404, 'own swimmers only');
+    assert.equal((await post(gf.who, 'decline', { swimmerId: gala })).status, 200);
+    const before = (await balance(gf.who)).balanceKes;
+    const ok = await reg({ dates: [g3, g1], note: 'Leaves at 3 PM on the last day' });
+    assert.equal(ok.status, 200, ok.text);
+    assert.deepEqual([ok.json.registration.datesJson, ok.json.registration.paymentStatus, ok.json.invoice], [[g1, g3], 'fee_later', null]);
+    assert.equal((await reg({ dates: [g2] })).status, 409, 'one entry each');
+    assert.equal((await post(gf.who, 'decline', { swimmerId: gala })).status, 409);
+    assert.equal((await post(gf.who, 'decline', { swimmerId: hali, note: 'Exams' })).status, 200);
+    const o = (await balance(gf.who)) as any;
+    assert.deepEqual([o.balanceKes, o.declines.length], [before, 1], 'saying yes clears an earlier no; nothing is owed yet');
+    const id = ok.json.registration.id;
+    const edit = (who: Who, body: object) => call(who, 'PATCH', `/api/parent/events/registrations/${id}`, body, CLIENT_HOST);
+    assert.equal((await edit(p1.who, { dates: [g1] })).status, 404);
+    assert.equal((await edit(gf.who, { dates: [] })).status, 400);
+    assert.equal((await edit(gf.who, { dates: [g1, g2], note: 'Peanut-free lunch please' })).status, 200);
+    const fee = (who: Who, fees: unknown) => call(who, 'POST', `/api/admin/events/${galaId}/entry-fees`, { fees });
+    assert.equal((await fee(coachK, [{ registrationId: id, amountKes: 1500 }])).status, 403);
+    assert.equal((await fee(adminK, [{ registrationId: id, amountKes: 1500 }])).status, 403, 'galas belong to every branch');
+    for (const bad of [[], [{ registrationId: id, amountKes: -1 }], [{ registrationId: id, amountKes: 1.5 }], [{ registrationId: id, amountKes: '5' }], [{ registrationId: 999999, amountKes: 5 }]]) assert.equal((await fee(owner1, bad)).status, 400);
+    const twice = await Promise.all([1, 2].map(() => fee(owner1, [{ registrationId: id, amountKes: 1500 }])));
+    assert.deepEqual(twice.map((r) => r.status).sort(), [200, 409], 'charged once');
+    const after = (await balance(gf.who)) as any;
+    assert.equal(after.balanceKes, before + 1500);
+    assert.ok(after.notices.some((n: any) => n.subject === 'Entry fees for Three Day Gala' && n.message.includes('KES 1,500')));
+    assert.equal((await edit(gf.who, { dates: [g1] })).status, 409, 'entries are done');
+  });
+  await t('contact details: shown to clients, changed only by those allowed, live at once', async () => {
+    const see = async () => (await call(gf.who, 'GET', '/api/parent/contact', undefined, CLIENT_HOST)).json.contact;
+    assert.equal((await see()).phone, '0745 199 279');
+    const put = (who: Who, body: object) => call(who, 'PUT', '/api/admin/config/contact', body);
+    assert.equal((await put(coachK, { phone: '0711222333' })).status, 403);
+    assert.equal((await put(adminK, { phone: '0711222333' })).status, 403);
+    assert.equal((await put(owner1, { phone: 'call me' })).status, 400);
+    assert.equal((await put(owner1, { phone: '0711 222 333', whatsapp: '', email: 'hi@orion.test', hours: 'Mon to Sat' })).status, 200);
+    assert.deepEqual(await see(), { phone: '0711 222 333', whatsapp: '', email: 'hi@orion.test', hours: 'Mon to Sat' });
+    assert.equal((await call(owner1, 'GET', '/api/admin/policies')).json.figures.phone, '0711 222 333', 'the policies follow');
+  });
+  await t('swimmer insights: signed up against attended, answers and money; admins of that venue only', async () => {
+    const f = await mkParent('seefam', ['Mwangaza']);
+    const id = f.ids[0]!;
+    await db.query('update crm_accounts set preferred_programme_id=$2 where id=$1', [f.acc, progs]);
+    const [w1, w2, w3] = [addDays(today, -7), addDays(today, -14), addDays(today, -21)] as [string, string, string];
+    const s1 = day[dayOfWeekOf(today)]!;
+    await db.query("insert into billing_subscriptions(account_id,swimmer_id,sessions_per_week,monthly_fee_kes,start_date,end_date) values ($1,$2,1,3600,$3,$4)", [f.acc, id, w3, addDays(today, 7)]);
+    const old = (await db.query('select effective_from from ops_slots where id=$1', [s1])).rows[0].effective_from;
+    await db.query('update ops_slots set effective_from=$2 where id=$1', [s1, '2026-01-01']);
+    await db.query("insert into ops_slot_bookings(slot_id,swimmer_id,account_id) values ($1,$2,$3)", [s1, id, f.acc]);
+    const m = (date: string, status: string, slot = s1) => db.query("insert into ops_attendance_log(slot_id,branch_id,session_date,swimmer_id,status,marked_by_uid,marked_by_email,marked_by_role) values ($1,$2,$3,$4,$5,'x','x','coach')", [slot, karen, date, id, status]);
+    await m(w3, 'present'); await m(w2, 'absent'); await m(addDays(w2, 1), 'late', day[dayOfWeekOf(addDays(w2, 1))]);
+    const get = (who: Who, q = '', host = STAFF_HOST) => call(who, 'GET', `/api/admin/swimmers${q}`, undefined, host);
+    for (const who of [coachK, f.who]) assert.equal((await get(who)).status, 403);
+    assert.equal((await get(owner1, '', CLIENT_HOST)).status, 404);
+    const all = await get(adminK);
+    assert.equal(all.status, 200, all.text);
+    const x = all.json.swimmers.find((s: any) => s.id === id);
+    assert.deepEqual([x.signedUp, x.attended, x.missed, x.unmarked, x.upcoming, x.extra, x.rate], [5, 1, 1, 1, 2, 1, 50]);
+    const lines = (await call(adminK, 'GET', `/api/admin/swimmers/${id}/sessions`)).json.sessions;
+    assert.equal(lines.length, 6, 'the list matches the totals');
+    assert.equal((await call(coachK, 'GET', `/api/admin/swimmers/${id}/sessions`)).status, 403);
+    // Giving up the day keeps what was already signed up for.
+    await db.query("update ops_slot_bookings set status='cancelled', cancelled_at=now() + ($2 || ' days')::interval where swimmer_id=$1", [id, process.env['TEST_DAYS'] ?? '0']);
+    const later = (await get(adminK)).json.swimmers.find((s: any) => s.id === id);
+    assert.deepEqual([later.signedUp, later.attended, later.upcoming], [3, 1, 0]);
+    const one = (await get(adminK, `?period=custom&from=${w3}&to=${w3}`)).json.swimmers.find((s: any) => s.id === id);
+    assert.deepEqual([one.signedUp, one.attended], [1, 1]);
+    assert.equal((await get(adminK, '?period=custom&from=2027-02-02&to=2027-01-01')).status, 400);
+    const ans = (sid: number) => all.json.swimmers.find((s: any) => s.id === sid).events.find((e: any) => e.id === galaId);
+    assert.deepEqual([ans(gf.ids[0]!).reply, ans(gf.ids[0]!).note, ans(gf.ids[1]!).reply, ans(id)?.reply ?? 'none'], ['going', 'Peanut-free lunch please', 'declined', 'none']);
+    assert.ok(all.json.swimmers.every((s: any) => s.venueId === karen), 'a venue admin sees only their venue');
+    assert.ok(!/allerg|medical/i.test(all.text), 'no health information');
+    await db.query('update ops_slots set effective_from=$2 where id=$1', [s1, old]);
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

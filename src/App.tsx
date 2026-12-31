@@ -16,6 +16,7 @@ const ParentPayments = lazy(() => import('./pages/parent/ParentPayments'));
 const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
+const ParentContact = lazy(() => import('./pages/parent/ParentContact'));
 const ParentPolicies = lazy(() => import('./pages/parent/ParentPolicies'));
 const ParentTraining = lazy(() => import('./pages/parent/ParentTraining'));
 const ParentHealth = lazy(() => import('./pages/parent/ParentHealth'));
@@ -46,6 +47,7 @@ const AdminPaymentSettings = lazy(() => import('./pages/admin/AdminPaymentSettin
 const AdminSettings = lazy(() => import('./pages/admin/AdminSettings'));
 const AdminWaivers = lazy(() => import('./pages/admin/AdminWaivers'));
 const SuperadminAuthority = lazy(() => import('./pages/admin/SuperadminAuthority'));
+const AdminSwimmers = lazy(() => import('./pages/admin/AdminSwimmers'));
 const AdminPoolFees = lazy(() => import('./pages/admin/AdminPoolFees'));
 const AdminPolicies = lazy(() => import('./pages/admin/AdminPolicies'));
 const AdminToday = lazy(() => import('./pages/admin/AdminToday'));
@@ -278,6 +280,7 @@ export default function App() {
               <Route path="/parent" element={parentPage(<ParentHome />)} />
               <Route path="/parent/onboarding" element={parentPage(<ParentOnboarding />)} />
               <Route path="/parent/training" element={parentPage(<ParentTraining />)} />
+              <Route path="/parent/contact" element={parentPage(<ParentContact />)} />
               <Route path="/parent/policies" element={parentPage(<ParentPolicies />)} />
               <Route path="/parent/health" element={parentPage(<ParentHealth />)} />
               <Route path="/parent/documents" element={parentPage(<ParentDocuments />)} />
@@ -315,6 +318,7 @@ export default function App() {
               <Route path="/admin/finance/runs" element={adminPage(<AdminBillingRuns />)} />
               <Route path="/admin/finance/verify" element={adminPage(<AdminPaymentVerify />)} />
               <Route path="/admin/finance/daraja" element={adminPage(<AdminDaraja />)} />
+              <Route path="/admin/swimmers" element={adminPage(<AdminSwimmers />)} />
               <Route path="/admin/pool-fees" element={adminPage(<AdminPoolFees />)} />
               <Route path="/admin/policies" element={adminPage(<AdminPolicies />)} />
               <Route path="/admin/shop" element={adminPage(<AdminShop />)} />

@@ -1,5 +1,7 @@
 import { validateFeeTiers, validateEvent, validateVenue, validatePoolCharge, validateProduct, validateSettings } from '../src/shared/config.ts';
 import { activeSessions, dateIsActive, monthCover, rolloverCount } from '../src/shared/standing';
+import { csvCell, sessionLines, tally } from '../src/shared/insights';
+import { validateContact, waNumber } from '../src/shared/contact';
 import { poolDays, poolLedger } from '../src/shared/poolFees';
 import { POLICY_DRAFT, cleanDraft, fillFigures, policyFigures, validatePolicy } from '../src/shared/policies';
 import { DEFAULT_BILLING_RULES, quoteCamp, quoteChange, quoteNewPlan, slotLevel, type QuoteContext, type QuoteResult } from '../src/shared/billing';
@@ -455,5 +457,25 @@ check('policies carry the payment and absence rules, never an exception to them'
   const text = cleanDraft().map((x) => fillFigures(x.body, policyFigures(DEFAULT_BILLING_RULES, TIERS))).join('\n');
   for (const must of ['deposit of 50%', 'within 14 days', 'does not give refunds', '40% or more', 'at least 4 must be', 'at least one day before']) assert.ok(text.includes(must), must);
   assert.ok(!/override|admin may|admins? can|without pay|exception/i.test(text));
+});
+
+check('swimmer numbers: signed up, attended, missed, extra; unmarked sessions do not hurt the rate', () => {
+  const s = (date: string, slotId = 1) => ({ slotId, date });
+  const lines = sessionLines([s('2027-01-04'), s('2027-01-06'), s('2027-01-08'), s('2027-01-11'), s('2027-01-13'), s('2027-01-20')],
+    [{ ...s('2027-01-04'), status: 'present' }, { ...s('2027-01-06'), status: 'late' }, { ...s('2027-01-08'), status: 'absent' }, { ...s('2027-01-09', 7), status: 'present' }, { ...s('2027-01-10', 7), status: 'absent' }], [s('2027-01-13'), s('2027-01-04')], '2027-01-12');
+  const t = tally(lines);
+  assert.deepEqual([t.signedUp, t.attended, t.late, t.missed, t.reported, t.unmarked, t.upcoming, t.extra, t.rate], [6, 2, 1, 1, 1, 1, 1, 1, 67]);
+  assert.equal(t.attended + t.missed + t.reported + t.unmarked + t.upcoming, t.signedUp, 'every signed-up session is in exactly one group');
+  assert.equal(tally([]).rate, null);
+});
+check('spreadsheet cells cannot run as formulas', () => {
+  assert.equal(csvCell('=HYPERLINK("x")'), `"'=HYPERLINK(""x"")"`);
+  assert.equal(csvCell('+254700'), '"\'+254700"');
+  assert.deepEqual([csvCell(-500), csvCell(null), csvCell('Ann')], ['"-500"', '""', '"Ann"']);
+});
+check('contact details: a phone is required, the rest is optional', () => {
+  assert.ok(!validateContact({}).ok && !validateContact({ phone: '0745199279', email: 'x' }).ok && !validateContact({ phone: '0745199279', whatsapp: 'abc' }).ok);
+  assert.ok(validateContact({ phone: '0745 199 279' }).ok);
+  assert.equal(waNumber('0745 199 279'), '254745199279');
 });
 console.log(`\n${passed} checks passed${process.exitCode ? ' (with failures)' : ''}`);

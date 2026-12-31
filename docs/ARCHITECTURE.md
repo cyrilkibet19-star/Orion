@@ -230,3 +230,16 @@ All figures are in Settings, Billing rules: deposit (50%), days to pay the rest 
 - **Rollover:** counted at the start of the next month. When absences reported in time reach the share, all of them can be booked in the swimmer's own squad during that month (`ops_rollover_bookings`), if last month is fully paid. Below the share none roll over. A swimmer who came after all does not count. Unused ones end with the month. There are no refunds.
 
 `TEST_DAYS=12 bash tests/e2e/run.sh` runs the API tests 12 days ahead.
+
+## Swimmers page (`src/server/insights.ts`, `src/shared/insights.ts`)
+
+Admins only (`admin:insights`), limited to the admin's venue. For each swimmer over a period (their subscription, a month, or chosen dates): sessions signed up for, attended, missed, reported away, not marked, to come and extra; plus payments, training times and gala answers. A session belongs to exactly one group. "Signed up" means scheduled on the swimmer's days inside a subscription; days given up later still count until the change. The attendance percentage uses only sessions that were marked. Filters run in the browser; `GET /api/admin/swimmers/:id/sessions` lists every session. Health information is never included.
+
+## Gala answers and entry fees (`src/server/eventRoutes.ts`)
+
+Galas longer than a day ask which days. Families can leave a note, change both until fees are set, or answer "not coming" (`events_declines`). With `fee_later`, confirming creates no charge; when entries are done, staff send each swimmer's fee once (`POST /api/admin/events/:id/entry-fees`), which adds it to the balance and tells the family.
+
+## Contact details (`src/server/contact.ts`)
+
+One phone, WhatsApp, email and hours, in Settings, Contact (`config:contact`). Every client screen reads them live. The policies fill in `{{phone}}` when published.
+

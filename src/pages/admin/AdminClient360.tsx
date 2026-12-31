@@ -104,6 +104,7 @@ export default function AdminClient360() {
         <Link to={`/admin/clients/${acc.id}/documents`} className="rounded-xl bg-[#0284C7] px-4 py-2.5 text-xs font-semibold text-white">
           Signed documents
         </Link>
+        {has('admin:insights') && <Link to={`/admin/swimmers?family=${acc.id}`} className="rounded-xl border border-[#0284C7] px-4 py-2.5 text-xs font-semibold text-[#0284C7]">Sessions and attendance</Link>}
       </div>
 
       <Money data={data} accountId={acc.id} reload={load} />

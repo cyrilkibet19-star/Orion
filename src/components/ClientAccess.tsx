@@ -1,11 +1,10 @@
 import React, { useState } from 'react';
 import { CheckCircle2, Clock, Copy, Mail, MessageCircle } from 'lucide-react';
 import { EMAIL_RE } from '../shared/email';
+import { waNumber } from '../shared/contact';
 import { Notice, card, inputCls, labelCls, primary, secondary, usePage } from './ui';
 
 interface Access { email: string; signedIn: boolean; disabled: boolean; canChange: boolean; link: string | null }
-/** Kenyan numbers to the form wa.me needs: 0712 345 678 -> 254712345678. */
-const waNumber = (p: string) => { const d = p.replace(/\D/g, ''); return /^0\d{9}$/.test(d) ? `254${d.slice(1)}` : d; };
 
 /** Which Google account opens this client's portal, and the message that tells them how. */
 export const ClientAccess: React.FC<{ accountId: number; name: string; phone: string; onChanged?: () => void }> = ({ accountId, name, phone, onChanged }) => {

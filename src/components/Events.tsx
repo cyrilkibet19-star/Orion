@@ -8,12 +8,14 @@ import { EVENT_TYPE_LABEL } from '../shared/config';
 /** An event as families and visitors see it. */
 export interface PublicEvent {
   id: number; branchId: number | null; title: string; eventType: string; eventDate: string; endDate: string | null; venue: string;
-  eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number; weeklyFeeKes: number | null; walkInFeeKes: number | null;
+  eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number; feeLater: boolean; weeklyFeeKes: number | null; walkInFeeKes: number | null;
   trainingDays: number[]; transportNotes: string; description: string; flyerUrl: string;
   sessionsJson: Array<{ name: string; startTime: string; endTime: string; fullDates?: string[] }>;
+  /** A gala over several days: the days still open to choose. */
+  days?: string[];
   weeks?: Array<{ monday: string; dates: string[] }>;
 }
-type Shape = Pick<PublicEvent, 'eventType' | 'eventDate' | 'endDate' | 'venue' | 'feeKes' | 'weeklyFeeKes' | 'walkInFeeKes' | 'trainingDays'>;
+type Shape = Pick<PublicEvent, 'eventType' | 'eventDate' | 'endDate' | 'venue' | 'feeKes' | 'feeLater' | 'weeklyFeeKes' | 'walkInFeeKes' | 'trainingDays'>;
 const kes = (n: number) => `KES ${n.toLocaleString()}`;
 export const eventWhen = (e: Shape) => (e.endDate && e.endDate !== e.eventDate ? `${dateLabel(e.eventDate)} to ${dateLabel(e.endDate)}` : dateLabel(e.eventDate));
 /** "Mon to Fri" for a run of days, else each day. */
@@ -22,7 +24,7 @@ export function daysText(days: number[]): string {
   const run = d.length > 2 && d.every((x, i) => i === 0 || DAY_ORDER.indexOf(x) === DAY_ORDER.indexOf(d[i - 1]!) + 1);
   return run ? `${DAY_SHORT[d[0]!]} to ${DAY_SHORT[d[d.length - 1]!]}` : d.map((x) => DAY_SHORT[x]).join(', ');
 }
-export const eventPrice = (e: Shape) => (e.eventType === 'camp' && e.weeklyFeeKes !== null ? `${kes(e.weeklyFeeKes)} a week, ${kes(e.walkInFeeKes ?? 0)} walk-in` : e.feeKes === 0 ? 'Free' : kes(e.feeKes));
+export const eventPrice = (e: Shape) => (e.eventType === 'camp' && e.weeklyFeeKes !== null ? `${kes(e.weeklyFeeKes)} a week, ${kes(e.walkInFeeKes ?? 0)} walk-in` : e.feeLater ? 'Entry fees come after entries are done' : e.feeKes === 0 ? 'Free' : kes(e.feeKes));
 export const typeLabel = (t: string) => EVENT_TYPE_LABEL[t] ?? t;
 export const sessionTime = (s: { name: string; startTime: string; endTime: string }) => `${s.name}, ${clock12(s.startTime)} to ${clock12(s.endTime)}`;
 

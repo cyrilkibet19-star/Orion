@@ -398,6 +398,8 @@ export const eventsGalas = pgTable('events_galas', {
   minAge: integer('min_age').notNull().default(5),
   maxAge: integer('max_age').notNull().default(18),
   feeKes: integer('fee_kes').notNull(),
+  /** Galas: families confirm first. Entry fees are set per swimmer once entries are done. */
+  feeLater: boolean('fee_later').notNull().default(false),
   transportNotes: text('transport_notes').notNull().default(''),
   capacity: integer('capacity'), // null = open
   // Camps and clinics: up to three sessions a day, each with its own time and places.
@@ -426,7 +428,9 @@ export const eventsRegistrations = pgTable('events_registrations', {
   swimmerName: text('swimmer_name').notNull(),
   consentSigned: boolean('consent_signed').notNull().default(true),
   sessionName: text('session_name').notNull().default(''),
-  datesJson: jsonb('dates_json').$type<string[]>().notNull().default([]), // the camp days bought
+  datesJson: jsonb('dates_json').$type<string[]>().notNull().default([]), // camp days bought, or gala days chosen
+  /** The family's message to Orion. */
+  note: text('note').notNull().default(''),
   invoiceId: integer('invoice_id').references(() => billingInvoices.id),
   paymentStatus: text('payment_status').notNull().default('unpaid'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -766,3 +770,12 @@ export const opsRolloverBookings = pgTable('ops_rollover_bookings', {
   createdByEmail: text('created_by_email').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
+
+/** A family answered that a swimmer is not coming to an event. */
+export const eventsDeclines = pgTable('events_declines', {
+  id: serial('id').primaryKey(),
+  eventId: integer('event_id').references(() => eventsGalas.id).notNull(),
+  swimmerId: integer('swimmer_id').references(() => crmSwimmers.id).notNull(),
+  note: text('note').notNull().default(''),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => [uniqueIndex('uq_event_decline').on(t.eventId, t.swimmerId)]);

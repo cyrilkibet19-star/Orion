@@ -35,8 +35,11 @@
 | POST | `/api/parent/forms/sign` | Parent (own account) |  | Both |
 | GET | `/api/parent/forms/:id` | Parent (own account) |  | Both |
 | GET | `/api/parent/payment-channel` | Parent (own account) |  | Both |
+| GET | `/api/parent/contact` | Signed-in user |  | Both |
 | POST | `/api/parent/events/quote` | Signed-in user |  | Both |
 | POST | `/api/parent/events/register` | Parent (own account) |  | Both |
+| PATCH | `/api/parent/events/registrations/:id` | Parent (own account) |  | Both |
+| POST | `/api/parent/events/decline` | Parent (own account) |  | Both |
 | GET | `/api/parent/plan/options` | Signed-in user |  | Both |
 | POST | `/api/parent/plan/estimate` | Signed-in user |  | Both |
 | GET | `/api/parent/plan` | Parent (own account) |  | Both |
@@ -139,9 +142,14 @@
 | DELETE | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
 | GET | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
 | PUT | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
+| GET | `/api/admin/config/contact` | Admin (MFA, venue-scoped) |  | Staff host only |
+| PUT | `/api/admin/config/contact` | Admin (MFA, venue-scoped) | `config:contact` | Staff host only |
 | GET | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | PATCH | `/api/admin/events/:id` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| POST | `/api/admin/events/:id/entry-fees` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| GET | `/api/admin/swimmers` | Signed-in user |  | Staff host only |
+| GET | `/api/admin/swimmers/:id/sessions` | Signed-in user |  | Staff host only |
 | POST | `/api/admin/accounts/:id/charges` | Admin (MFA, venue-scoped) | `finance:add_charge` | Staff host only |
 | POST | `/api/admin/invoices/:id/cancel` | Admin (MFA, venue-scoped) | `finance:add_charge` | Staff host only |
 | POST | `/api/admin/accounts/:id/waivers` | Admin (MFA, venue-scoped) | `finance:waiver_propose` | Staff host only |
@@ -200,6 +208,7 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `admin:conflicts` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:events` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:inbox` |  |  | ✓ | ✓ | ✓ | ✓ |
+| `admin:insights` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:medical_view` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `admin:placement_approve` |  |  |  | ✓ | ✓ | ✓ |
 | `admin:price_approve` |  |  |  | ✓ | ✓ | ✓ |
@@ -211,6 +220,7 @@ Org-wide roles (superadmin, owner, general_manager) act on every venue. All othe
 | `coach:assess` |  | ✓ | ✓ | ✓ | ✓ | ✓ |
 | `coach:attendance` |  | ✓ |  |  |  | ✓ |
 | `coach:read` |  | ✓ |  |  |  | ✓ |
+| `config:contact` |  |  |  | ✓ | ✓ | ✓ |
 | `config:pool_charges` |  |  | ✓ | ✓ | ✓ | ✓ |
 | `config:pricing` |  |  |  | ✓ | ✓ | ✓ |
 | `config:venues` |  |  |  |  | ✓ | ✓ |

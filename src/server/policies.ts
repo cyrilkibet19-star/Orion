@@ -6,6 +6,7 @@ import { WEEKS_PER_MONTH } from '../shared/fees.ts';
 import { cleanDraft, fillFigures, policyFigures, validatePolicy, type PolicySection } from '../shared/policies.ts';
 import { route, text, type Deps } from './deps.ts';
 import { HttpError } from './money.ts';
+import { loadContact } from './contact.ts';
 import { loadBillingRules } from './plans.ts';
 
 const DRAFT_KEY = 'policy_draft';
@@ -22,7 +23,7 @@ async function liveFigures() {
   const prices = new Map<number, number[]>();
   for (const p of packages) prices.set(p.sessionsIncluded / WEEKS_PER_MONTH, [...(prices.get(p.sessionsIncluded / WEEKS_PER_MONTH) ?? []), p.priceKes]);
   const same = [...prices.values()].every((v) => new Set(v).size === 1);
-  const f = policyFigures(await loadBillingRules(), [...prices].sort((a, b) => a[0] - b[0]).map(([sessionsPerWeek, v]) => ({ sessionsPerWeek, monthlyFeeKes: v[0]! })));
+  const f = policyFigures(await loadBillingRules(), [...prices].sort((a, b) => a[0] - b[0]).map(([sessionsPerWeek, v]) => ({ sessionsPerWeek, monthlyFeeKes: v[0]! })), (await loadContact()).phone);
   // Squads can be priced differently. Then the document points to the app instead of quoting one squad's price.
   return same && prices.size > 0 ? f : { ...f, tiers: 'the price for your squad is shown in the app' };
 }

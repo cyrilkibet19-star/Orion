@@ -1,4 +1,6 @@
 import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { dateLabel } from '../../shared/billing';
 import { DAY_ORDER, DAY_SHORT } from '../../lib/catalog';
 import { EVENT_TYPES, EVENT_TYPE_LABEL, MAX_EVENT_SESSIONS, isVenueEvent } from '../../shared/config';
 import { PATHWAY_SQUADS } from '../../shared/pathway';
@@ -10,13 +12,14 @@ import { Notice, Title, card, chip, digits, inputCls, labelCls, primary, seconda
 interface EventRow extends Omit<PublicEvent, 'sessionsJson'> { sessionsJson: Array<{ name: string; startTime: string; endTime: string; capacity: number }>; registeredCount: number; active: boolean; canEdit: boolean }
 interface Data {
   events: EventRow[];
-  registrations: Array<{ id: number; eventId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string }>;
+  registrations: Array<{ id: number; eventId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string }>;
+  declines: Array<{ id: number; eventId: number; swimmerName: string; note: string }>;
   campDefaults: { weeklyFeeKes: number; walkInFeeKes: number; trainingDays: number[] };
   orgWide: boolean; scopeBranchId: number | null;
 }
 interface Draft {
   id: number | null; eventType: string; title: string; eventDate: string; endDate: string; branchId: number; venue: string; squads: string[]; minAge: string; maxAge: string;
-  billable: boolean; feeKes: string; weeklyFeeKes: string; walkInFeeKes: string; trainingDays: number[]; sessions: Array<{ startTime: string; endTime: string; capacity: string }>;
+  billing: 'later' | 'yes' | 'no'; feeKes: string; weeklyFeeKes: string; walkInFeeKes: string; trainingDays: number[]; sessions: Array<{ startTime: string; endTime: string; capacity: string }>;
   transportNotes: string; description: string; flyerUrl: string; registered: boolean;
 }
 const ALL_SQUADS = 'All squads';
@@ -24,7 +27,7 @@ const SESSION_START = [{ startTime: '09:00', endTime: '11:00' }, { startTime: '1
 
 function blank(d: Data, branchId: number): Draft {
   return {
-    id: null, eventType: d.orgWide ? 'gala' : 'camp', title: '', eventDate: '', endDate: '', branchId: d.scopeBranchId ?? branchId, venue: '', squads: [], minAge: '5', maxAge: '18', billable: true, feeKes: '',
+    id: null, eventType: d.orgWide ? 'gala' : 'camp', title: '', eventDate: '', endDate: '', branchId: d.scopeBranchId ?? branchId, venue: '', squads: [], minAge: '5', maxAge: '18', billing: d.orgWide ? 'later' : 'yes', feeKes: '',
     weeklyFeeKes: String(d.campDefaults.weeklyFeeKes), walkInFeeKes: String(d.campDefaults.walkInFeeKes), trainingDays: d.campDefaults.trainingDays, sessions: [{ ...SESSION_START[0]!, capacity: '20' }],
     transportNotes: '', description: '', flyerUrl: '', registered: false,
   };
@@ -34,7 +37,7 @@ function fromRow(e: EventRow, d: Data, branchId: number): Draft {
   return {
     ...b, id: e.id, eventType: e.eventType, title: e.title, eventDate: e.eventDate, endDate: e.endDate ?? '', branchId: e.branchId ?? b.branchId, venue: e.venue,
     squads: /^all/i.test(e.eligibleProgrammes) ? [] : PATHWAY_SQUADS.filter((s) => e.eligibleProgrammes.includes(s.programmeName)).map((s) => s.programmeName),
-    minAge: String(e.minAge), maxAge: String(e.maxAge), billable: e.feeKes > 0, feeKes: e.feeKes ? String(e.feeKes) : '', weeklyFeeKes: String(e.weeklyFeeKes ?? b.weeklyFeeKes), walkInFeeKes: String(e.walkInFeeKes ?? b.walkInFeeKes),
+    minAge: String(e.minAge), maxAge: String(e.maxAge), billing: e.feeLater ? 'later' : e.feeKes > 0 ? 'yes' : 'no', feeKes: e.feeKes ? String(e.feeKes) : '', weeklyFeeKes: String(e.weeklyFeeKes ?? b.weeklyFeeKes), walkInFeeKes: String(e.walkInFeeKes ?? b.walkInFeeKes),
     trainingDays: e.trainingDays.length ? e.trainingDays : b.trainingDays, sessions: e.sessionsJson.length ? e.sessionsJson.map((s) => ({ startTime: s.startTime, endTime: s.endTime, capacity: String(s.capacity) })) : b.sessions,
     transportNotes: e.transportNotes, description: e.description, flyerUrl: e.flyerUrl, registered: e.registeredCount > 0,
   };
@@ -43,7 +46,7 @@ function toBody(d: Draft) {
   return {
     eventType: d.eventType, title: d.title, eventDate: d.eventDate, endDate: d.endDate || null, branchId: isVenueEvent(d.eventType) ? d.branchId : null, venue: d.venue,
     eligibleProgrammes: d.squads.length === 0 || d.squads.length === PATHWAY_SQUADS.length ? ALL_SQUADS : d.squads.join(', '), minAge: Number(d.minAge), maxAge: Number(d.maxAge),
-    feeKes: d.billable ? Number(d.feeKes) : 0, weeklyFeeKes: Number(d.weeklyFeeKes), walkInFeeKes: Number(d.walkInFeeKes), trainingDays: d.trainingDays,
+    feeLater: d.eventType === 'gala' && d.billing === 'later', feeKes: d.billing === 'yes' || (d.billing === 'later' && d.eventType !== 'gala') ? Number(d.feeKes) : 0, weeklyFeeKes: Number(d.weeklyFeeKes), walkInFeeKes: Number(d.walkInFeeKes), trainingDays: d.trainingDays,
     sessionsJson: d.sessions.map((s) => ({ ...s, capacity: Number(s.capacity) })), transportNotes: d.transportNotes, description: d.description, flyerUrl: d.flyerUrl,
   };
 }
@@ -85,8 +88,8 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
           <><label className={labelCls}>Price per week (KES)<input inputMode="numeric" required className={inputCls} value={d.weeklyFeeKes} onChange={(e) => set({ weeklyFeeKes: digits(e.target.value) })} /></label>
             <label className={labelCls}>Walk-in price per session (KES)<input inputMode="numeric" required className={inputCls} value={d.walkInFeeKes} onChange={(e) => set({ walkInFeeKes: digits(e.target.value) })} /></label></>
         ) : (
-          <><label className={labelCls}>Billable<select className={inputCls} value={d.billable ? 'yes' : 'no'} onChange={(e) => set({ billable: e.target.value === 'yes' })}><option value="yes">Yes, charge a fee</option><option value="no">No, it is free</option></select></label>
-            {d.billable && <label className={labelCls}>Fee per swimmer (KES)<input inputMode="numeric" required className={inputCls} value={d.feeKes} onChange={(e) => set({ feeKes: digits(e.target.value) })} /></label>}</>
+          <><label className={labelCls}>Fee<select className={inputCls} value={d.billing === 'later' && d.eventType !== 'gala' ? 'yes' : d.billing} onChange={(e) => set({ billing: e.target.value as Draft['billing'] })}>{d.eventType === 'gala' && <option value="later">Set after entries are done</option>}<option value="yes">Charge when they register</option><option value="no">Free</option></select></label>
+            {(d.billing === 'yes' || (d.billing === 'later' && d.eventType !== 'gala')) && <label className={labelCls}>Fee per swimmer (KES)<input inputMode="numeric" required className={inputCls} value={d.feeKes} onChange={(e) => set({ feeKes: digits(e.target.value) })} /></label>}</>
         )}
         <div className="grid grid-cols-2 gap-2"><label className={labelCls}>Youngest age<input inputMode="numeric" className={inputCls} value={d.minAge} onChange={(e) => set({ minAge: digits(e.target.value) })} /></label><label className={labelCls}>Oldest age<input inputMode="numeric" className={inputCls} value={d.maxAge} onChange={(e) => set({ maxAge: digits(e.target.value) })} /></label></div>
       </div>
@@ -96,6 +99,43 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
       <label className={labelCls}>Transport notes (optional)<input className={inputCls} value={d.transportNotes} onChange={(e) => set({ transportNotes: e.target.value })} /></label>
       <div className="flex gap-2"><button type="button" className={secondary} onClick={onCancel}>Cancel</button><button type="submit" disabled={busy} className={`${primary} flex-1 sm:flex-none`}>{busy ? 'Saving…' : d.id ? 'Save changes' : 'Publish'}</button></div>
     </form>
+  );
+};
+
+const FEE_STATE: Record<string, string> = { paid: 'Paid', unpaid: 'To be paid', free: 'No fee', fee_later: 'Fee not set' };
+/** Who is coming, their days and notes, and the entry fees once entries are done. */
+const Entries: React.FC<{ e: EventRow; regs: Data['registrations']; declines: Data['declines']; busy: boolean; send: ReturnType<typeof usePage>['send'] }> = ({ e, regs, declines, busy, send }) => {
+  const [fees, setFees] = useState<Record<number, string>>({});
+  const [all, setAll] = useState('');
+  const waiting = regs.filter((r) => r.paymentStatus === 'fee_later');
+  const ready = waiting.filter((r) => (fees[r.id] ?? '') !== '');
+  const total = ready.reduce((n, r) => n + Number(fees[r.id]), 0);
+  const submit = async () => {
+    if (!window.confirm(`Send entry fees for ${ready.length} swimmer${ready.length === 1 ? '' : 's'}, KES ${total.toLocaleString()} in total? They go on each family's balance and the families are told.`)) return;
+    if (await send('POST', `/api/admin/events/${e.id}/entry-fees`, { fees: ready.map((r) => ({ registrationId: r.id, amountKes: Number(fees[r.id]) })) }, 'Entry fees sent. Families have been told.')) { setFees({}); setAll(''); }
+  };
+  return (
+    <details className="text-sm">
+      <summary className="min-h-11 cursor-pointer py-2.5 font-semibold text-slate-700">{regs.length} coming{declines.length > 0 && `, ${declines.length} not coming`}</summary>
+      {e.canEdit && waiting.length > 0 && (
+        <div className="space-y-2 rounded-xl bg-slate-50 p-3">
+          <p className="font-semibold text-[#0B1F3A]">Entry fees to set: {waiting.length}</p>
+          <p className="text-xs text-slate-600">When entries are done, type each swimmer's fee below. Use 0 for no fee.</p>
+          <div className="flex items-end gap-2"><label className={`${labelCls} min-w-0 flex-1`}>Same fee for everyone (KES)<input inputMode="numeric" className={inputCls} value={all} onChange={(x) => setAll(digits(x.target.value))} /></label><button type="button" disabled={all === ''} className={secondary} onClick={() => setFees(Object.fromEntries(waiting.map((r) => [r.id, all])))}>Fill in</button></div>
+        </div>
+      )}
+      <ul className="divide-y divide-slate-100">
+        {regs.map((r) => (
+          <li key={r.id} className="flex items-center justify-between gap-3 py-2">
+            <span className="min-w-0">{r.swimmerName}<span className="block text-xs text-slate-600">{[r.sessionName, r.datesJson.length ? (e.eventType === 'gala' ? r.datesJson.map(dateLabel).join(', ') : `${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}`) : ''].filter(Boolean).join(', ')}</span>{r.note && <span className="block text-xs font-semibold text-amber-900">Note: {r.note}</span>}</span>
+            {e.canEdit && r.paymentStatus === 'fee_later' ? <input inputMode="numeric" aria-label={`Entry fee for ${r.swimmerName}`} placeholder="KES" className="min-h-11 w-24 shrink-0 rounded-lg border border-slate-300 px-2 text-right" value={fees[r.id] ?? ''} onChange={(x) => setFees({ ...fees, [r.id]: digits(x.target.value) })} /> : <span className="shrink-0 text-xs font-semibold text-slate-600">{FEE_STATE[r.paymentStatus] ?? r.paymentStatus}</span>}
+          </li>
+        ))}
+        {declines.map((x) => <li key={`d${x.id}`} className="py-2 text-slate-600">{x.swimmerName}: not coming{x.note && <span className="block text-xs">Note: {x.note}</span>}</li>)}
+      </ul>
+      {ready.length > 0 && <button type="button" disabled={busy} className={`${primary} mt-2 w-full`} onClick={() => void submit()}>Send {ready.length} entry fee{ready.length === 1 ? '' : 's'}, KES {total.toLocaleString()}</button>}
+      <Link to={`/admin/swimmers?event=${e.id}&reply=none`} className="inline-flex min-h-11 items-center font-semibold text-[#0284C7]">See who has not answered</Link>
+    </details>
   );
 };
 
@@ -125,8 +165,7 @@ export default function AdminEvents() {
         <p className="text-sm font-bold text-[#0B1F3A]">{eventPrice(e)}</p>
         {e.sessionsJson.map((s) => <p key={s.name} className="text-xs text-slate-600">{s.name}, {s.startTime} to {s.endTime}, {s.capacity} places a day, {regs.filter((r) => r.sessionName === s.name).length} registered</p>)}
         <Flyer url={e.flyerUrl} title={e.title} />
-        <details className="text-sm"><summary className="min-h-11 cursor-pointer py-2.5 font-semibold text-slate-700">{e.registeredCount} registered</summary>
-          <ul className="divide-y divide-slate-100">{regs.map((r) => <li key={r.id} className="flex justify-between gap-3 py-2 text-sm"><span>{r.swimmerName}<span className="block text-xs text-slate-500">{[r.sessionName, r.datesJson.length ? `${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''].filter(Boolean).join(', ')}</span></span><span className="text-xs font-semibold text-slate-600">{r.paymentStatus}</span></li>)}</ul></details>
+<Entries e={e} regs={regs} declines={data.declines.filter((x) => x.eventId === e.id)} busy={busy} send={send} />
         {e.canEdit && (
           <div className="flex gap-5 text-sm font-semibold [&>button]:min-h-11">
             {e.active && <button type="button" className="text-[#0284C7]" onClick={() => open(fromRow(e, data, home))}>Edit</button>}

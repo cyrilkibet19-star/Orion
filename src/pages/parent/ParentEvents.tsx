@@ -10,14 +10,19 @@ import { dateLabel } from '../../shared/billing';
 import { dayOfWeekOf } from '../../shared/slots';
 
 interface Swimmer { id: number; firstName: string; lastName: string }
-interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string }
-const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free' };
+interface Registration { id: number; eventId: number; swimmerId: number; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string }
+interface Decline { id: number; eventId: number; swimmerId: number }
+const PAID: Record<string, string> = { paid: 'paid', unpaid: 'to be paid', free: 'free', fee_later: 'entry fee to follow' };
+/** Families answer yes or no to these. Camps and clinics are simply registered for. */
+const asksReply = (e: PublicEvent) => ['gala', 'trip', 'other'].includes(e.eventType);
 
 export default function ParentEvents() {
   const [events, setEvents] = useState<PublicEvent[] | null>(null);
   const [swimmers, setSwimmers] = useState<Swimmer[]>([]);
   const [regs, setRegs] = useState<Registration[]>([]);
+  const [declines, setDeclines] = useState<Decline[]>([]);
   const [open, setOpen] = useState<number | null>(null);
+  const [editing, setEditing] = useState<Registration | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
@@ -25,6 +30,7 @@ export default function ParentEvents() {
     setEvents(cat.events ?? []);
     setSwimmers(ov.swimmers ?? []);
     setRegs(ov.registrations ?? []);
+    setDeclines(ov.declines ?? []);
   }, []);
   useEffect(() => { load().catch(() => setEvents([])); }, [load]);
   useLiveRefresh(() => load().catch(() => {}));
@@ -54,10 +60,17 @@ export default function ParentEvents() {
               {ev.description && <p className="whitespace-pre-wrap text-sm text-slate-600">{ev.description}</p>}
               {ev.transportNotes && <p className="rounded-lg bg-slate-50 p-3 text-sm text-slate-700">Transport: {ev.transportNotes}</p>}
               <p className="text-xs text-slate-500">Ages {ev.minAge} to {ev.maxAge}. {ev.eligibleProgrammes}.</p>
-              {mine.map((r) => <p key={r.id} className="text-sm font-semibold text-emerald-700">{r.swimmerName} is in{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({PAID[r.paymentStatus] ?? r.paymentStatus})</p>)}
+              {mine.map((r) => (
+                <div key={r.id} className="flex items-start justify-between gap-2 text-sm">
+                  <p className="font-semibold text-emerald-700">{r.swimmerName} is {asksReply(ev) ? 'confirmed' : 'in'}{r.sessionName && ev.sessionsJson.length > 1 ? `, ${r.sessionName}` : ''}{r.datesJson.length > 0 && ev.eventType === 'camp' ? `, ${r.datesJson.length} day${r.datesJson.length === 1 ? '' : 's'}` : ''} ({PAID[r.paymentStatus] ?? r.paymentStatus})
+                    {ev.eventType === 'gala' && r.datesJson.length > 0 && <span className="block font-normal text-slate-700">Swimming on {r.datesJson.map(dateLabel).join(', ')}</span>}{r.note && <span className="block font-normal text-slate-700">Your note: {r.note}</span>}</p>
+                  {r.paymentStatus === 'fee_later' && <button type="button" className="min-h-11 shrink-0 px-2 font-semibold text-[#0284C7]" onClick={() => { setNotice(null); setEditing(r); setOpen(ev.id); }}>Change</button>}
+                </div>
+              ))}
+              {declines.filter((x) => x.eventId === ev.id).map((x) => <p key={x.id} className="text-sm text-slate-700">{swimmers.find((w) => w.id === x.swimmerId)?.firstName} is not coming</p>)}
               {open === ev.id
-                ? <Register ev={ev} swimmers={swimmers} regs={mine} onCancel={() => setOpen(null)} onDone={async (m) => { setOpen(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
-                : <button type="button" onClick={() => { setNotice(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : mine.length ? 'Register another' : 'Register'}</button>}
+                ? <Register key={editing?.id ?? 'new'} ev={ev} swimmers={swimmers} regs={mine} editing={editing} onCancel={() => { setOpen(null); setEditing(null); }} onDone={async (m) => { setOpen(null); setEditing(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
+                : (swimmers.length === 0 || ev.eventType === 'camp' || mine.length < swimmers.length) && <button type="button" onClick={() => { setNotice(null); setEditing(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : asksReply(ev) ? (swimmers.every((w) => mine.some((r) => r.swimmerId === w.id) || declines.some((x) => x.eventId === ev.id && x.swimmerId === w.id)) ? 'Change an answer' : mine.length ? 'Answer for another swimmer' : 'Confirm or decline') : mine.length ? 'Register another' : 'Register'}</button>}
             </article>
           );
         })}
@@ -66,18 +79,24 @@ export default function ParentEvents() {
   );
 }
 
-const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registration[]; onCancel: () => void; onDone: (msg: string) => Promise<void> }> = ({ ev, swimmers, regs, onCancel, onDone }) => {
+const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registration[]; editing: Registration | null; onCancel: () => void; onDone: (msg: string) => Promise<void> }> = ({ ev, swimmers: everyone, regs, editing, onCancel, onDone }) => {
   const isCamp = ev.eventType === 'camp' && (ev.weeks?.length ?? 0) > 0;
-  const [swimmerId, setSwimmer] = useState(swimmers.find((s) => !regs.some((r) => r.swimmerId === s.id))?.id ?? swimmers[0]!.id);
+  const reply = asksReply(ev);
+  // One answer each. Only camps can be joined again, for more days.
+  const swimmers = editing ? everyone.filter((s) => s.id === editing.swimmerId) : ev.eventType === 'camp' ? everyone : everyone.filter((s) => !regs.some((r) => r.swimmerId === s.id));
+  const days = ev.days ?? [];
+  const [note, setNote] = useState(editing?.note ?? '');
+  const [swimmerId, setSwimmer] = useState(swimmers[0]?.id ?? 0);
   const [sessionName, setSession] = useState(ev.sessionsJson[0]?.name ?? '');
   const [weeks, setWeeks] = useState<string[]>([]);
-  const [dates, setDates] = useState<string[]>([]);
-  const [consent, setConsent] = useState(false);
+  const [dates, setDates] = useState<string[]>(editing?.datesJson.filter((x) => days.includes(x)) ?? []);
+  const [consent, setConsent] = useState(!!editing);
   const [price, setPrice] = useState<{ total: number | null; error: string | null }>({ total: isCamp ? null : ev.feeKes, error: null });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const full = ev.sessionsJson.find((s) => s.name === sessionName)?.fullDates ?? [];
   const body = { eventId: ev.id, swimmerId, sessionName, weeks, dates };
+  const needDays = days.length > 0 && dates.length === 0;
   const key = JSON.stringify(body);
   const latest = useRef('');
   useEffect(() => {
@@ -91,13 +110,27 @@ const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registrat
   }, [key, isCamp, weeks.length, dates.length]);
   const flip = (list: string[], v: string) => (list.includes(v) ? list.filter((x) => x !== v) : [...list, v]);
 
+  const name = swimmers.find((s) => s.id === swimmerId)?.firstName ?? '';
+  const decline = async () => {
+    setBusy(true); setError(null);
+    try {
+      const res = await authFetch('/api/parent/events/decline', { method: 'POST', body: JSON.stringify({ eventId: ev.id, swimmerId, note }) });
+      if (!res.ok) throw new Error((await res.json()).error || 'Could not save your answer.');
+      await onDone(`Thank you. We know ${name} is not coming to ${ev.title}. You can still confirm later.`);
+    } catch (e) { setError(e instanceof Error ? e.message : 'Could not save your answer.'); setBusy(false); }
+  };
   const submit = async () => {
     setBusy(true); setError(null);
     try {
-      const res = await authFetch('/api/parent/events/register', { method: 'POST', body: JSON.stringify({ ...body, consentSigned: consent, expectedTotalKes: price.total }) });
+      if (editing) {
+        const res = await authFetch(`/api/parent/events/registrations/${editing.id}`, { method: 'PATCH', body: JSON.stringify({ dates, note }) });
+        if (!res.ok) throw new Error((await res.json()).error || 'Could not save the change.');
+        return await onDone(`Saved for ${name}.`);
+      }
+      const res = await authFetch('/api/parent/events/register', { method: 'POST', body: JSON.stringify({ ...body, note, consentSigned: consent, expectedTotalKes: price.total }) });
       const d = await res.json();
       if (!res.ok) throw new Error(d.error || 'Could not register.');
-      await onDone(`${d.registration.swimmerName} is registered for ${ev.title}.${d.invoice ? ` KES ${d.invoice.amountKes.toLocaleString()} is on your balance.` : ''}`);
+      await onDone(`${d.registration.swimmerName} is ${reply ? 'confirmed' : 'registered'} for ${ev.title}.${ev.feeLater ? ' We will tell you the entry fee once entries are done.' : ''}${d.invoice ? ` KES ${d.invoice.amountKes.toLocaleString()} is on your balance.` : ''}`);
     } catch (e) { setError(e instanceof Error ? e.message : 'Could not register.'); setBusy(false); }
   };
   const chip = (on: boolean) => `min-h-11 rounded-lg border px-3 text-sm font-semibold disabled:opacity-40 ${on ? 'border-[#0284C7] bg-sky-50 text-[#0369A1]' : 'border-slate-300 bg-white text-slate-700'}`;
@@ -121,6 +154,15 @@ const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registrat
           )}
         </fieldset>
       ))}
+      {days.length > 0 && (
+        <fieldset className="space-y-2"><legend className={labelCls}>Which days will {name} swim?</legend>
+          <button type="button" aria-pressed={dates.length === days.length} onClick={() => setDates(dates.length === days.length ? [] : days)} className={`${chip(dates.length === days.length)} w-full`}>All {days.length} days</button>
+          <div className="flex flex-wrap gap-2">{days.map((d) => <button key={d} type="button" aria-pressed={dates.includes(d)} onClick={() => setDates(flip(dates, d))} className={chip(dates.includes(d))}>{DAY_SHORT[dayOfWeekOf(d)]} {dateLabel(d)}</button>)}</div>
+        </fieldset>
+      )}
+      <label className={labelCls}>Important note for Orion (optional)
+        <textarea rows={2} maxLength={500} className={fieldCls} value={note} onChange={(e) => setNote(e.target.value)} />
+      </label>
       <label className="flex min-h-11 items-start gap-3 text-sm text-slate-700">
         <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#0284C7]" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
         I agree to my swimmer taking part, including travel and first aid if needed.
@@ -129,8 +171,9 @@ const Register: React.FC<{ ev: PublicEvent; swimmers: Swimmer[]; regs: Registrat
       {error && <p role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 text-sm text-red-700">{error}</p>}
       <div className="flex gap-2">
         <button type="button" onClick={onCancel} className="min-h-12 rounded-xl border border-slate-300 bg-white px-5 text-sm font-semibold text-slate-700">Cancel</button>
-        <button type="button" disabled={busy || !consent || price.total === null} onClick={submit} className="min-h-12 flex-1 rounded-xl bg-[#0284C7] px-3 text-sm font-semibold text-white disabled:opacity-40">{busy ? 'Registering…' : price.total === null ? 'Choose days' : price.total === 0 ? 'Register, free' : `Register, KES ${price.total.toLocaleString()}`}</button>
+        <button type="button" disabled={busy || !consent || price.total === null || needDays} onClick={submit} className="min-h-12 flex-1 rounded-xl bg-[#0284C7] px-3 text-sm font-semibold text-white disabled:opacity-40">{busy ? 'Saving…' : editing ? 'Save changes' : price.total === null || needDays ? 'Choose days' : ev.feeLater ? `Confirm ${name}` : price.total === 0 ? `${reply ? 'Confirm' : 'Register'}, free` : `${reply ? 'Confirm' : 'Register'}, KES ${price.total.toLocaleString()}`}</button>
       </div>
+      {reply && !editing && <button type="button" disabled={busy} onClick={() => void decline()} className="min-h-12 w-full rounded-xl border border-slate-300 bg-white text-sm font-semibold text-slate-700">{name} is not coming</button>}
     </div>
   );
 };

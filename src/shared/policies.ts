@@ -4,15 +4,16 @@
  * before anything is saved or shown to families.
  */
 import type { BillingRules } from './billing.ts';
+import { DEFAULT_CONTACT } from './contact.ts';
 
 export interface PolicySection { id: string; title: string; body: string }
 export type PolicyFigures = Record<string, string>;
 export const MAX_POLICY_SECTIONS = 30;
 
-export function policyFigures(r: BillingRules, tiers: Array<{ sessionsPerWeek: number; monthlyFeeKes: number }>): PolicyFigures {
+export function policyFigures(r: BillingRules, tiers: Array<{ sessionsPerWeek: number; monthlyFeeKes: number }>, phone = DEFAULT_CONTACT.phone): PolicyFigures {
   const n = (x: number) => `KES ${x.toLocaleString('en-US')}`;
   return {
-    session: n(r.sessionRateKes), upgradeDay: String(r.upgradeHalfFromDay), maxMonths: String(r.maxMonths), renewalDays: String(r.renewalNoticeDays),
+    phone, session: n(r.sessionRateKes), upgradeDay: String(r.upgradeHalfFromDay), maxMonths: String(r.maxMonths), renewalDays: String(r.renewalNoticeDays),
     deposit: `${r.depositPercent}%`, rest: `${100 - r.depositPercent}%`, balanceDays: String(r.balanceDueDays), rollover: `${r.rolloverMinPercent}%`, rolloverOf8: String(Math.ceil((8 * r.rolloverMinPercent) / 100)),
     campWeek: n(r.campWeeklyKes), campWalkIn: n(r.campWalkInKes),
     tiers: tiers.map((t) => `${t.sessionsPerWeek} session${t.sessionsPerWeek === 1 ? '' : 's'} a week: ${n(t.monthlyFeeKes)} a month`).join('; '),
@@ -115,7 +116,9 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 - Fees are not refunded when a swimmer is suspended or removed.`),
   S('events', 'Galas, camps and trips', `
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
-- Register and pay by the date given. A place is confirmed when Orion confirms it.
+- Confirm or decline in the app by the date given. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
+- Gala entry fees are communicated after entries are done.
+~ Entry fees must be paid before the gala starts.
 - Camps train from Monday to Friday unless the camp notice says otherwise.
 ~ On trips, swimmers stay with the team and follow the team leader. Parents give written consent and emergency details before we travel.
 ~ Wear Orion team kit at galas and team events.`),
@@ -135,7 +138,7 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 ~ Lost property is kept for 30 days.
 ~ Families pay for damage their swimmer causes on purpose.`),
   S('complaints', 'Questions and complaints', `
-- Speak to your coach first. If it is not solved, call or WhatsApp Orion on 0745 199 279 and ask for a manager.
+- Speak to your coach first. If it is not solved, call or WhatsApp Orion on {{phone}} and ask for a manager.
 ~ We reply to a complaint within 2 working days and aim to settle it within 14 days.
 - Nobody is treated badly for raising a concern in good faith.
 - Report a child safety concern straight to a manager, not only to the coach.`),

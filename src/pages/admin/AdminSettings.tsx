@@ -3,7 +3,8 @@ import { Link } from 'react-router-dom';
 import { authFetch } from '../../lib/firebase';
 import type { BillingRules } from '../../shared/billing';
 import { DAY_ORDER, DAY_SHORT } from '../../lib/catalog';
-import { chip } from '../../components/ui';
+import { Notice, chip, usePage } from '../../components/ui';
+import type { Contact } from '../../shared/contact';
 import { MAX_TIER_SESSIONS, POOL_BASIS_LABEL, POOL_CHARGE_BASES, type PoolChargeBasis } from '../../shared/config';
 
 interface Branch { id: number; code: string; name: string; location: string; poolSpec: string; active: boolean }
@@ -22,7 +23,7 @@ const inputBase = 'mt-1 rounded-lg border border-slate-300 px-3 py-2 text-sm foc
 const input = `${inputBase} w-full`;
 const btn = 'rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-semibold text-white hover:bg-[#0B1F3A] disabled:opacity-50';
 const ghost = 'rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50';
-const TABS = ['Fees', 'Billing rules', 'Camps', 'Venues', 'Pool charges', 'Training times'] as const;
+const TABS = ['Fees', 'Billing rules', 'Camps', 'Venues', 'Pool charges', 'Training times', 'Contact'] as const;
 
 export default function AdminSettings() {
   const [cfg, setCfg] = useState<Config | null>(null);
@@ -51,7 +52,7 @@ export default function AdminSettings() {
     <div className="space-y-6">
       <div>
         <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">Settings</h1>
-        <p className="mt-1 text-sm text-slate-600">Fees, billing rules, camps, venues, pool charges and training times. Every change is recorded in the audit log.</p>
+        <p className="mt-1 text-sm text-slate-600">Fees, billing rules, camps, venues, pool charges, training times and contact numbers. Every change is recorded in the audit log.</p>
       </div>
 
       <div className="flex gap-1 overflow-x-auto border-b border-slate-200">
@@ -69,6 +70,7 @@ export default function AdminSettings() {
       {tab === 'Billing rules' && <RulesTab key="rules" cfg={cfg} send={send} />}
       {tab === 'Camps' && <CampsTab key="camps" cfg={cfg} send={send} />}
       {tab === 'Venues' && <VenuesTab cfg={cfg} send={send} />}
+      {tab === 'Contact' && <ContactTab />}
       {tab === 'Pool charges' && <PoolTab cfg={cfg} send={send} />}
       {tab === 'Training times' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 text-sm text-slate-700 space-y-3">
@@ -307,3 +309,22 @@ function ChargeRow({ c, venue, send }: { c: Charge; venue: string; send: Send })
     </div>
   );
 }
+
+/** The numbers on every client dashboard. */
+const ContactTab: React.FC = () => {
+  const { data, msg, busy, send } = usePage<{ contact: Contact; canEdit: boolean }>('/api/admin/config/contact');
+  const [edit, setEdit] = useState<Contact | null>(null);
+  if (!data) return <Notice msg={msg} />;
+  const c = edit ?? data.contact;
+  const f = (k: keyof Contact, label: string, hint: string, type = 'text') => <label className="block text-sm font-semibold text-slate-700">{label}<input type={type} className={`${input} min-h-11`} disabled={!data.canEdit} maxLength={120} value={c[k]} onChange={(e) => setEdit({ ...c, [k]: e.target.value })} /><span className="mt-1 block text-xs font-normal text-slate-500">{hint}</span></label>;
+  return (
+    <form className="max-w-lg space-y-4 rounded-2xl border border-slate-200 bg-white p-5" onSubmit={async (e) => { e.preventDefault(); if (await send('PUT', '/api/admin/config/contact', c, 'Saved. Clients see the new details now.')) setEdit(null); }}>
+      <Notice msg={msg} />
+      {f('phone', 'Phone number', 'Shown on every client dashboard.', 'tel')}
+      {f('whatsapp', 'WhatsApp number', 'Leave empty to hide the WhatsApp button.', 'tel')}
+      {f('email', 'Email', 'Leave empty to hide it.', 'email')}
+      {f('hours', 'When to call', 'For example: Monday to Saturday, 8 AM to 6 PM.')}
+      <button type="submit" disabled={busy || !data.canEdit || !edit} className={`${btn} min-h-11`}>Save contact details</button>
+    </form>
+  );
+};
