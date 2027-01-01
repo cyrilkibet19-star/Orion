@@ -211,7 +211,7 @@ export default function AdminEvents() {
   const open = (d: Draft) => { setMsg(null); setDraft(d); };
   const save = async () => {
     if (!draft) return;
-    const ok = await send(draft.id ? 'PATCH' : 'POST', draft.id ? `/api/admin/events/${draft.id}` : '/api/admin/events', toBody(draft), draft.id ? 'Saved. Families see the change.' : 'Published. Families can see it and register.');
+    const ok = await send(draft.id ? 'PATCH' : 'POST', draft.id ? `/api/admin/events/${draft.id}` : '/api/admin/events', toBody(draft), draft.id ? 'Saved. Families see the change.' : draft.eventType === 'gala' && draft.pick ? 'Published. Now select the swimmers, so their families can answer.' : 'Published. Families can see it and register.');
     if (ok) setDraft(null);
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
