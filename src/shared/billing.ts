@@ -28,6 +28,8 @@ export interface BillingRules {
   balanceDueDays: number;
   /** Sessions roll over only when absences reported in time reach this share of the month's sessions. */
   rolloverMinPercent: number;
+  /** Accounts with no activity for this many months become inactive. 0 = never. */
+  inactiveMonths: number;
   /** true: only sessions that are paid for can be marked as attended. */
   requirePayment: boolean;
   /** Days camps train (0 = Sunday). */
@@ -36,7 +38,7 @@ export interface BillingRules {
 export const DEFAULT_BILLING_RULES: BillingRules = {
   sessionRateKes: 900, upgradeHalfFromDay: 15, maxMonths: 3, renewalNoticeDays: 7, recommendBelowPercent: 90, requireSlotApproval: true,
   specialRateKes: 900, privateRateKes: 0, campWeeklyKes: 5000, campWalkInKes: 1500, campDays: [1, 2, 3, 4, 5],
-  depositPercent: 50, balanceDueDays: 14, rolloverMinPercent: 40, requirePayment: true,
+  depositPercent: 50, balanceDueDays: 14, rolloverMinPercent: 40, inactiveMonths: 3, requirePayment: true,
 };
 
 const RANGES: Record<Exclude<keyof BillingRules, 'requireSlotApproval' | 'requirePayment' | 'campDays'>, [number, number, string]> = {
@@ -52,6 +54,7 @@ const RANGES: Record<Exclude<keyof BillingRules, 'requireSlotApproval' | 'requir
   depositPercent: [0, 100, 'Deposit'],
   balanceDueDays: [1, 60, 'Days to pay the rest'],
   rolloverMinPercent: [1, 100, 'Rollover share'],
+  inactiveMonths: [0, 36, 'Months before an account is inactive'],
 };
 export function validateBillingRules(input: unknown): { ok: true; value: BillingRules } | { ok: false; error: string } {
   const b = { ...DEFAULT_BILLING_RULES, ...((input ?? {}) as Record<string, unknown>) } as Record<string, unknown>;

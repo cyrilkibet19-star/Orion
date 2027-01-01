@@ -4,7 +4,7 @@
  * status, so an admin action (schedule, waive, place) can never be saved without the client
  * dashboard showing it.
  */
-export type OnboardingStage = 'draft' | 'info_requested' | 'submitted' | 'approved' | 'assessment' | 'placed' | 'rejected' | 'closed';
+export type OnboardingStage = 'draft' | 'info_requested' | 'submitted' | 'approved' | 'assessment' | 'placed' | 'rejected' | 'closed' | 'inactive';
 
 export const STAGE_STEPS: Array<{ key: OnboardingStage; label: string }> = [
   { key: 'submitted', label: 'Submitted' },
@@ -20,7 +20,7 @@ export const isApprovedAccount = (status: string) => APPROVED_ACCOUNT_STATUSES.i
 
 export function onboardingStage(accountStatus: string | null | undefined, swimmers: Array<{ enrolmentStatus: string }>): OnboardingStage {
   const st = accountStatus ?? 'draft';
-  if (st === 'draft' || st === 'info_requested' || st === 'rejected' || st === 'closed') return st;
+  if (st === 'draft' || st === 'info_requested' || st === 'rejected' || st === 'closed' || st === 'inactive') return st;
   if (st === 'suspended') return 'closed';
   if (!isApprovedAccount(st)) return 'submitted';
   if (swimmers.length > 0 && swimmers.every((s) => isPlaced(s.enrolmentStatus))) return 'placed';
@@ -37,6 +37,7 @@ export const STAGE_LABEL: Record<OnboardingStage, string> = {
   placed: 'Placed in a squad',
   rejected: 'Not approved',
   closed: 'Closed',
+  inactive: 'Inactive',
 };
 
 export const SWIMMER_STATUS_LABEL: Record<string, string> = {

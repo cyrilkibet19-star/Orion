@@ -41,6 +41,7 @@
 | PATCH | `/api/parent/events/registrations/:id` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/decline` | Parent (own account) |  | Both |
 | POST | `/api/parent/events/:id/payment` | Parent (own account) |  | Both |
+| POST | `/api/parent/activation` | Parent (own account) |  | Both |
 | GET | `/api/parent/notifications` | Parent (own account) |  | Both |
 | POST | `/api/parent/notifications/seen` | Parent (own account) |  | Both |
 | POST | `/api/parent/push` | Parent (own account) |  | Both |
@@ -146,16 +147,22 @@
 | PATCH | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
 | DELETE | `/api/admin/shop/products/:id` | Coach or admin (venue-scoped) | `shop:manage_catalog` | Staff host only |
 | GET | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
+| POST | `/api/admin/accounts/:id/second-sign-in` | Signed-in user |  | Staff host only |
+| DELETE | `/api/admin/accounts/:id/second-sign-in` | Signed-in user |  | Staff host only |
 | PUT | `/api/admin/accounts/:id/access` | Signed-in user |  | Staff host only |
 | GET | `/api/admin/config/contact` | Admin (MFA, venue-scoped) |  | Staff host only |
 | PUT | `/api/admin/config/contact` | Admin (MFA, venue-scoped) | `config:contact` | Staff host only |
 | GET | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | PATCH | `/api/admin/events/:id` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| GET | `/api/admin/events/:id/swimmers` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
+| PUT | `/api/admin/events/:id/swimmers` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events/:id/entry-fees` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | POST | `/api/admin/events/:id/entry-payment` | Admin (MFA, venue-scoped) | `admin:events` | Staff host only |
 | GET | `/api/admin/swimmers` | Signed-in user |  | Staff host only |
 | GET | `/api/admin/swimmers/:id/sessions` | Signed-in user |  | Staff host only |
+| GET | `/api/admin/activation-requests` | Admin (MFA, venue-scoped) | `admin:account_approve` | Staff host only |
+| POST | `/api/admin/accounts/:id/active` | Admin (MFA, venue-scoped) | `admin:account_approve` | Staff host only |
 | POST | `/api/admin/accounts/:id/charges` | Admin (MFA, venue-scoped) | `finance:add_charge` | Staff host only |
 | POST | `/api/admin/invoices/:id/cancel` | Admin (MFA, venue-scoped) | `finance:add_charge` | Staff host only |
 | POST | `/api/admin/accounts/:id/waivers` | Admin (MFA, venue-scoped) | `finance:waiver_propose` | Staff host only |

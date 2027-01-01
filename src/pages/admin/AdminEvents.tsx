@@ -5,11 +5,12 @@ import { DAY_ORDER, DAY_SHORT } from '../../lib/catalog';
 import { EVENT_TYPES, EVENT_TYPE_LABEL, MAX_EVENT_SESSIONS, isVenueEvent } from '../../shared/config';
 import { PATHWAY_SQUADS } from '../../shared/pathway';
 import { useAuth } from '../../lib/authContext';
+import { authFetch } from '../../lib/firebase';
 import { Flyer, daysText, eventPrice, eventWhen, typeLabel, type PublicEvent } from '../../components/Events';
 import { UploadField } from '../../components/UploadField';
 import { Notice, Title, card, chip, digits, inputCls, labelCls, primary, secondary, usePage } from '../../components/ui';
 
-interface EventRow extends Omit<PublicEvent, 'sessionsJson'> { sessionsJson: Array<{ name: string; startTime: string; endTime: string; capacity: number }>; payPhone: string; registeredCount: number; active: boolean; canEdit: boolean }
+interface EventRow extends Omit<PublicEvent, 'sessionsJson'> { sessionsJson: Array<{ name: string; startTime: string; endTime: string; capacity: number }>; payPhone: string; eligibleSwimmerIds: number[] | null; registeredCount: number; active: boolean; canEdit: boolean }
 interface Data {
   events: EventRow[];
   registrations: Array<{ id: number; eventId: number; accountId: number; feeKes: number | null; invoiceId: number | null; paymentMessage: string; codeReused: boolean; swimmerName: string; sessionName: string; datesJson: string[]; paymentStatus: string; note: string }>;
@@ -19,7 +20,7 @@ interface Data {
 }
 interface Draft {
   id: number | null; eventType: string; title: string; eventDate: string; endDate: string; branchId: number; venue: string; squads: string[]; minAge: string; maxAge: string;
-  billable: boolean; feeKes: string; importantInfo: string; entriesClose: string; payPhone: string; weeklyFeeKes: string; walkInFeeKes: string; trainingDays: number[]; sessions: Array<{ startTime: string; endTime: string; capacity: string }>;
+  pick: boolean; billable: boolean; feeKes: string; importantInfo: string; entriesClose: string; payPhone: string; weeklyFeeKes: string; walkInFeeKes: string; trainingDays: number[]; sessions: Array<{ startTime: string; endTime: string; capacity: string }>;
   transportNotes: string; description: string; flyerUrl: string; registered: boolean;
 }
 const ALL_SQUADS = 'All squads';
@@ -27,7 +28,7 @@ const SESSION_START = [{ startTime: '09:00', endTime: '11:00' }, { startTime: '1
 
 function blank(d: Data, branchId: number): Draft {
   return {
-    id: null, eventType: d.orgWide ? 'gala' : 'camp', title: '', eventDate: '', endDate: '', branchId: d.scopeBranchId ?? branchId, venue: '', squads: [], minAge: '5', maxAge: '18', billable: true, feeKes: '', importantInfo: '', entriesClose: '',
+    id: null, eventType: d.orgWide ? 'gala' : 'camp', title: '', eventDate: '', endDate: '', branchId: d.scopeBranchId ?? branchId, venue: '', squads: [], minAge: '5', maxAge: '18', pick: true, billable: true, feeKes: '', importantInfo: '', entriesClose: '',
     payPhone: [...d.events].sort((a, b) => b.id - a.id).find((e) => e.payPhone)?.payPhone ?? '', // the number used last time
     weeklyFeeKes: String(d.campDefaults.weeklyFeeKes), walkInFeeKes: String(d.campDefaults.walkInFeeKes), trainingDays: d.campDefaults.trainingDays, sessions: [{ ...SESSION_START[0]!, capacity: '20' }],
     transportNotes: '', description: '', flyerUrl: '', registered: false,
@@ -38,7 +39,7 @@ function fromRow(e: EventRow, d: Data, branchId: number): Draft {
   return {
     ...b, id: e.id, eventType: e.eventType, title: e.title, eventDate: e.eventDate, endDate: e.endDate ?? '', branchId: e.branchId ?? b.branchId, venue: e.venue,
     squads: /^all/i.test(e.eligibleProgrammes) ? [] : PATHWAY_SQUADS.filter((s) => e.eligibleProgrammes.includes(s.programmeName)).map((s) => s.programmeName),
-    minAge: String(e.minAge), maxAge: String(e.maxAge), billable: e.feeKes > 0, importantInfo: e.importantInfo, entriesClose: e.entriesClose ?? '', payPhone: e.payPhone, feeKes: e.feeKes ? String(e.feeKes) : '', weeklyFeeKes: String(e.weeklyFeeKes ?? b.weeklyFeeKes), walkInFeeKes: String(e.walkInFeeKes ?? b.walkInFeeKes),
+    minAge: String(e.minAge), maxAge: String(e.maxAge), pick: e.eligibleSwimmerIds !== null, billable: e.feeKes > 0, importantInfo: e.importantInfo, entriesClose: e.entriesClose ?? '', payPhone: e.payPhone, feeKes: e.feeKes ? String(e.feeKes) : '', weeklyFeeKes: String(e.weeklyFeeKes ?? b.weeklyFeeKes), walkInFeeKes: String(e.walkInFeeKes ?? b.walkInFeeKes),
     trainingDays: e.trainingDays.length ? e.trainingDays : b.trainingDays, sessions: e.sessionsJson.length ? e.sessionsJson.map((s) => ({ startTime: s.startTime, endTime: s.endTime, capacity: String(s.capacity) })) : b.sessions,
     transportNotes: e.transportNotes, description: e.description, flyerUrl: e.flyerUrl, registered: e.registeredCount > 0,
   };
@@ -47,7 +48,7 @@ function toBody(d: Draft) {
   return {
     eventType: d.eventType, title: d.title, eventDate: d.eventDate, endDate: d.endDate || null, branchId: isVenueEvent(d.eventType) ? d.branchId : null, venue: d.venue,
     eligibleProgrammes: d.squads.length === 0 || d.squads.length === PATHWAY_SQUADS.length ? ALL_SQUADS : d.squads.join(', '), minAge: Number(d.minAge), maxAge: Number(d.maxAge),
-    feeLater: d.eventType === 'gala', feeKes: d.eventType !== 'gala' && d.billable ? Number(d.feeKes) : 0, importantInfo: d.importantInfo, entriesClose: d.entriesClose || null, payPhone: d.payPhone, weeklyFeeKes: Number(d.weeklyFeeKes), walkInFeeKes: Number(d.walkInFeeKes), trainingDays: d.trainingDays,
+    feeLater: d.eventType === 'gala', selectSwimmers: d.pick, feeKes: d.eventType !== 'gala' && d.billable ? Number(d.feeKes) : 0, importantInfo: d.importantInfo, entriesClose: d.entriesClose || null, payPhone: d.payPhone, weeklyFeeKes: Number(d.weeklyFeeKes), walkInFeeKes: Number(d.walkInFeeKes), trainingDays: d.trainingDays,
     sessionsJson: d.sessions.map((s) => ({ ...s, capacity: Number(s.capacity) })), transportNotes: d.transportNotes, description: d.description, flyerUrl: d.flyerUrl,
   };
 }
@@ -90,7 +91,8 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
           <><label className={labelCls}>Price per week (KES)<input inputMode="numeric" required className={inputCls} value={d.weeklyFeeKes} onChange={(e) => set({ weeklyFeeKes: digits(e.target.value) })} /></label>
             <label className={labelCls}>Walk-in price per session (KES)<input inputMode="numeric" required className={inputCls} value={d.walkInFeeKes} onChange={(e) => set({ walkInFeeKes: digits(e.target.value) })} /></label></>
         ) : gala ? (
-          <><label className={labelCls}>Entries close on (optional)<input type="date" max={d.eventDate} className={inputCls} value={d.entriesClose} onChange={(e) => set({ entriesClose: e.target.value })} /><span className="font-normal text-slate-500">Last day clients can answer</span></label>
+          <><label className={labelCls}>Who can enter<select className={inputCls} value={d.pick ? 'pick' : 'all'} onChange={(e) => set({ pick: e.target.value === 'pick' })}><option value="pick">Only swimmers I select</option><option value="all">Every swimmer in the age range</option></select></label>
+            <label className={labelCls}>Entries close on (optional)<input type="date" max={d.eventDate} className={inputCls} value={d.entriesClose} onChange={(e) => set({ entriesClose: e.target.value })} /><span className="font-normal text-slate-500">Last day clients can answer</span></label>
             <label className={labelCls}>Phone number clients pay to<input type="tel" className={inputCls} value={d.payPhone} onChange={(e) => set({ payPhone: e.target.value })} /><span className="font-normal text-slate-500">Shown in the gala card with the fees you post</span></label></>
         ) : (
           <><label className={labelCls}>Billable<select className={inputCls} value={d.billable ? 'yes' : 'no'} onChange={(e) => set({ billable: e.target.value === 'yes' })}><option value="yes">Yes, charge a fee</option><option value="no">No, it is free</option></select></label>
@@ -105,6 +107,40 @@ const EventForm: React.FC<{ d: Draft; set: (p: Partial<Draft>) => void; orgWide:
       <label className={labelCls}>Transport notes (optional)<input className={inputCls} value={d.transportNotes} onChange={(e) => set({ transportNotes: e.target.value })} /></label>
       <div className="flex gap-2"><button type="button" className={secondary} onClick={onCancel}>Cancel</button><button type="submit" disabled={busy} className={`${primary} flex-1 sm:flex-none`}>{busy ? 'Saving…' : d.id ? 'Save changes' : 'Publish'}</button></div>
     </form>
+  );
+};
+
+interface Candidate { id: number; name: string; age: number; squad: string; venue: string; selected: boolean }
+/** Staff tick who may enter. Only those families can answer, and they are told. */
+const PickSwimmers: React.FC<{ e: EventRow; busy: boolean; send: ReturnType<typeof usePage>['send'] }> = ({ e, busy, send }) => {
+  const [list, setList] = useState<Candidate[] | null>(null);
+  const [ids, setIds] = useState<Set<number>>(new Set());
+  const [q, setQ] = useState('');
+  const [squad, setSquad] = useState('');
+  const [error, setError] = useState(false);
+  const start = async () => {
+    setError(false);
+    const res = await authFetch(`/api/admin/events/${e.id}/swimmers`).catch(() => null);
+    if (!res?.ok) return setError(true);
+    const d = (await res.json()) as { swimmers: Candidate[] };
+    setIds(new Set(d.swimmers.filter((s) => s.selected).map((s) => s.id))); setQ(''); setSquad(''); setList(d.swimmers);
+  };
+  const n = e.eligibleSwimmerIds!.length;
+  if (!list) return (
+    <div className="space-y-1">{n === 0 && <p className="text-xs font-semibold text-amber-800">No swimmers selected yet, so no family can answer.</p>}
+      <button type="button" className={n === 0 ? primary : secondary} onClick={() => void start()}>{n === 0 ? 'Select swimmers' : `Selected swimmers (${n})`}</button>{error && <p role="alert" className="text-sm text-red-700">Could not load the swimmers. Try again.</p>}</div>
+  );
+  const shown = list.filter((s) => (!squad || s.squad === squad) && s.name.toLowerCase().includes(q.trim().toLowerCase()));
+  const every = shown.length > 0 && shown.every((s) => ids.has(s.id));
+  const set = (on: boolean, who: Candidate[]) => { const next = new Set(ids); for (const s of who) if (on) next.add(s.id); else next.delete(s.id); setIds(next); };
+  return (
+    <section aria-label="Select swimmers" className="space-y-3 rounded-xl border border-[#0284C7] p-3">
+      <div className="grid grid-cols-2 gap-2"><input type="search" aria-label="Search swimmers" placeholder="Search" className={inputCls} value={q} onChange={(x) => setQ(x.target.value)} />
+        <select aria-label="Squad" className={inputCls} value={squad} onChange={(x) => setSquad(x.target.value)}><option value="">All squads</option>{[...new Set(list.map((s) => s.squad))].filter(Boolean).sort().map((s) => <option key={s}>{s}</option>)}</select></div>
+      {shown.length === 0 ? <p className="text-sm text-slate-600">No swimmers aged {e.minAge} to {e.maxAge} match.</p> : <label className="flex min-h-11 items-center gap-3 border-b border-slate-200 text-sm font-semibold"><input type="checkbox" className="h-5 w-5 accent-[#0284C7]" checked={every} onChange={() => set(!every, shown)} />All shown ({shown.length})</label>}
+      <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto">{shown.map((s) => <li key={s.id}><label className="flex min-h-12 items-center gap-3 py-1 text-sm"><input type="checkbox" className="h-5 w-5 shrink-0 accent-[#0284C7]" checked={ids.has(s.id)} onChange={(x) => set(x.target.checked, [s])} /><span><span className="block font-semibold text-[#0B1F3A]">{s.name}, {s.age}</span><span className="text-xs text-slate-600">{[s.squad, s.venue].filter(Boolean).join(', ')}</span></span></label></li>)}</ul>
+      <div className="flex gap-2"><button type="button" className={secondary} onClick={() => setList(null)}>Cancel</button><button type="button" disabled={busy} className={`${primary} flex-1`} onClick={async () => { if (await send('PUT', `/api/admin/events/${e.id}/swimmers`, { swimmerIds: [...ids] }, 'Saved. Families have been told.')) setList(null); }}>Save {ids.size} selected</button></div>
+    </section>
   );
 };
 
@@ -195,7 +231,8 @@ export default function AdminEvents() {
         {e.eventType === 'gala' && !e.payPhone && e.active && <p className="text-xs font-semibold text-amber-800">Add the phone number clients pay to.</p>}
         {e.sessionsJson.map((s) => <p key={s.name} className="text-xs text-slate-600">{s.name}, {s.startTime} to {s.endTime}, {s.capacity} places a day, {regs.filter((r) => r.sessionName === s.name).length} registered</p>)}
         <Flyer url={e.flyerUrl} title={e.title} />
-<Entries e={e} regs={regs} declines={data.declines.filter((x) => x.eventId === e.id)} busy={busy} send={send} />
+        {e.eligibleSwimmerIds && e.active && e.canEdit && <PickSwimmers e={e} busy={busy} send={send} />}
+        <Entries e={e} regs={regs} declines={data.declines.filter((x) => x.eventId === e.id)} busy={busy} send={send} />
         {e.canEdit && (
           <div className="flex gap-5 text-sm font-semibold [&>button]:min-h-11">
             {e.active && <button type="button" className="text-[#0284C7]" onClick={() => open(fromRow(e, data, home))}>Edit</button>}

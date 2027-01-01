@@ -100,6 +100,7 @@ export function registerInsightRoutes(app: Express, d: Deps) {
           events: shown.flatMap((e) => {
             const r = regs.filter((y) => y.eventId === e.id && y.swimmerId === s.id), no = declines.find((y) => y.eventId === e.id && y.swimmerId === s.id);
             const age = ageOn(s.dob, e.eventDate);
+            if (r.length === 0 && !no && e.eligibleSwimmerIds && !e.eligibleSwimmerIds.includes(s.id)) return []; // not selected
             if (r.length === 0 && !no && (age < e.minAge || age > e.maxAge || (e.branchId !== null && e.branchId !== a.branchId))) return []; // not for them
             return [{ id: e.id, reply: r.length ? 'going' : no ? 'declined' : 'none', dates: r.flatMap((y) => y.datesJson).sort(), note: r.map((y) => y.note).filter(Boolean).join(' / ') || no?.note || '', payment: r[0]?.paymentStatus ?? '' }];
           }),

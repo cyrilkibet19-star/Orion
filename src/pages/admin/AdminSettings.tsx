@@ -172,7 +172,7 @@ function useRules(cfg: Config, keys: NumKey[]) {
 }
 
 function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
-  const { v, set, body } = useRules(cfg, ['upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes', 'depositPercent', 'balanceDueDays', 'rolloverMinPercent']);
+  const { v, set, body } = useRules(cfg, ['upgradeHalfFromDay', 'maxMonths', 'renewalNoticeDays', 'recommendBelowPercent', 'specialRateKes', 'privateRateKes', 'depositPercent', 'balanceDueDays', 'rolloverMinPercent', 'inactiveMonths']);
   const [payFirst, setPayFirst] = useState(cfg.billing.requirePayment);
   const [approve, setApprove] = useState(cfg.billing.requireSlotApproval);
   const off = !cfg.can.pricing;
@@ -187,6 +187,7 @@ function RulesTab({ cfg, send }: { cfg: Config; send: Send }) {
         {f('balanceDueDays', 'Days to pay the rest')}
         {f('rolloverMinPercent', 'Rollover needs at least (%)', 'Absences reported a day before, out of the month\'s sessions.')}
         {f('renewalNoticeDays', 'Ask to renew this many days before the end')}
+        {f('inactiveMonths', 'Make an account inactive after (months)', 'With no training, payment or use of the app. 0 = never.')}
         {f('recommendBelowPercent', 'Recommend sessions filled below (%)')}
         {f('specialRateKes', 'Special session price (KES)', 'Per swimmer, per session.')}
         {f('privateRateKes', 'Private coaching price (KES)', 'Per swimmer, per session. 0 = not set, so coaches cannot schedule it.')}

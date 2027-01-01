@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import pg from 'pg';
+import { deactivateInactive } from '../../src/server/lifecycle.ts';
 import { pushNotices, runReminders } from '../../src/server/notifications.ts';
 import { addMonths } from '../../src/shared/billing.ts';
 import { addDays, dayOfWeekOf, todayInNairobi } from '../../src/shared/slots.ts';
@@ -9,16 +10,16 @@ const CLIENT_HOST = 'client.test';
 const STAFF_HOST = 'staff.test';
 const db = new pg.Client({ host: process.env['SQL_HOST'], port: Number(process.env['SQL_PORT'] ?? 5432), user: process.env['SQL_USER'], password: process.env['SQL_PASSWORD'] ?? 'x', database: process.env['SQL_DB_NAME'] });
 
-function token(uid: string, email: string, mfa = true) {
-  const payload = { uid, email, email_verified: true, name: uid, ...(mfa ? { firebase: { sign_in_second_factor: 'totp' } } : {}) };
+function token(uid: string, email: string, mfa = true, verified = true) {
+  const payload = { uid, email, email_verified: verified, name: uid, ...(mfa ? { firebase: { sign_in_second_factor: 'totp' } } : {}) };
   return `test:${Buffer.from(JSON.stringify(payload)).toString('base64')}`;
 }
-type Who = { uid: string; email: string; mfa?: boolean } | null;
+type Who = { uid: string; email: string; mfa?: boolean; verified?: boolean } | null;
 // node:http (not fetch) because fetch will not let a client override the Host header.
 const map0 = (r: { headers: { get(n: string): string | null } }) => r.headers.get('x-robots-tag') ?? '';
 async function call(who: Who, method: string, path: string, body?: unknown, host = STAFF_HOST) {
   const headers: Record<string, string> = { Host: host };
-  if (who) headers['Authorization'] = `Bearer ${token(who.uid, who.email, who.mfa ?? true)}`;
+  if (who) headers['Authorization'] = `Bearer ${token(who.uid, who.email, who.mfa ?? true, who.verified ?? true)}`;
   const payload = body === undefined ? undefined : JSON.stringify(body);
   if (payload !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -1565,7 +1566,7 @@ async function main() {
     assert.equal(lines.length, 6, 'the list matches the totals');
     assert.equal((await call(coachK, 'GET', `/api/admin/swimmers/${id}/sessions`)).status, 403);
     // Giving up the day keeps what was already signed up for.
-    await db.query("update ops_slot_bookings set status='cancelled', cancelled_at=now() + ($2 || ' days')::interval where swimmer_id=$1", [id, process.env['TEST_DAYS'] ?? '0']);
+    await db.query("update ops_slot_bookings set status='cancelled', cancelled_at=$2 where swimmer_id=$1", [id, new Date().toISOString().slice(0, 19)]); // as the app saves it
     const later = (await get(adminK)).json.swimmers.find((s: any) => s.id === id);
     assert.deepEqual([later.signedUp, later.attended, later.upcoming], [3, 1, 0]);
     const one = (await get(adminK, `?period=custom&from=${w3}&to=${w3}`)).json.swimmers.find((s: any) => s.id === id);
@@ -1707,6 +1708,134 @@ async function main() {
     assert.equal((await notes()).unread, 0);
     assert.ok((await notes()).items.length > 0);
     assert.equal((await call(null, 'GET', '/api/parent/notifications', undefined, CLIENT_HOST)).status, 401);
+  });
+
+  // ------------------------------------------------------------------ client accounts
+  const C = CLIENT_HOST;
+  const join = (who: Who) => call(who, 'POST', '/api/auth/bootstrap', {}, C);
+  const ov = async (who: Who) => (await call(who, 'GET', '/api/parent/overview', undefined, C));
+  const lc = await mkParent('lifefam', ['Wema', 'Jabali']);
+  const [wema, jabali] = lc.ids as [number, number];
+  const second = `/api/admin/accounts/${lc.acc}/second-sign-in`;
+  await t('sign-up with any email: starts at once, but an unconfirmed email never opens an existing account', async () => {
+    const raw: Who = { uid: 'yahoo1', email: 'new.parent@yahoo.test', verified: false };
+    const a = await join(raw);
+    assert.deepEqual([a.status, a.json.emailVerified, a.json.activeRole, a.json.inactive], [200, false, 'parent', null]);
+    assert.equal((await ov(raw)).json.stage, 'draft', 'can begin onboarding');
+    // Someone types the email of a client Orion is signing up.
+    assert.equal((await call(owner1, 'POST', '/api/admin/assisted/accounts', { guardianName: 'Real Client', guardianPhone: '0712000999', guardianEmail: 'real.client@yahoo.test', branchId: karen })).status, 200);
+    const thief: Who = { uid: 'thief1', email: 'real.client@yahoo.test', verified: false };
+    const no = await join(thief);
+    assert.deepEqual([no.status, no.json.code], [403, 'EMAIL_NOT_VERIFIED']);
+    assert.equal((await ov(thief)).status, 404, 'sees nothing');
+    const yes = { uid: 'realone', email: 'real.client@yahoo.test' };
+    assert.equal((await join(yes)).status, 200);
+    assert.equal((await ov(yes)).json.account.guardianName, 'Real Client');
+    // Joined first and unconfirmed: nothing may be linked to it, and no staff role given.
+    assert.equal((await call(owner1, 'POST', second, { email: 'new.parent@yahoo.test' })).status, 409);
+    assert.equal((await call(owner1, 'PUT', `/api/admin/accounts/${lc.acc}/access`, { email: 'new.parent@yahoo.test', reason: 'asked by phone' })).status, 409);
+    assert.equal((await call(owner1, 'POST', '/api/admin/assisted/accounts', { guardianName: 'New Parent', guardianPhone: '0712000998', guardianEmail: 'new.parent@yahoo.test', branchId: karen })).status, 409);
+    assert.equal((await call(sup, 'POST', '/api/superadmin/delegations', { email: 'new.parent@yahoo.test', role: 'owner', displayName: 'x', branchId: null })).status, 409);
+    assert.equal((await join({ ...raw, verified: true })).json.emailVerified, true);
+  });
+  await t('second parent: same account, own email, one at a time, removed at once', async () => {
+    assert.equal((await call(coachK, 'POST', second, { email: 'dad@yahoo.test' })).status, 403);
+    assert.equal((await call(owner1, 'POST', second, { email: lc.who.email })).status, 409, 'already the main sign-in');
+    assert.equal((await call(owner1, 'POST', second, { email: p2.who.email })).status, 409, 'has an account of their own');
+    assert.equal((await call(owner1, 'POST', second, { email: adminK!.email })).status, 409, 'admins never share a client account');
+    assert.equal((await call(owner1, 'POST', second, { email: 'dad@yahoo.test' })).status, 200);
+    assert.equal((await call(owner1, 'POST', second, { email: 'gran@yahoo.test' })).status, 409, 'one second sign-in');
+    assert.equal((await join({ uid: 'dadfake', email: 'dad@yahoo.test', verified: false })).status, 403);
+    const dad = { uid: 'dad1', email: 'dad@yahoo.test' };
+    assert.equal((await join(dad)).status, 200);
+    const o = (await ov(dad)).json;
+    assert.equal(o.account.id, lc.acc);
+    assert.deepEqual(o.swimmers.map((x: any) => x.firstName).sort(), ['Jabali', 'Wema']);
+    assert.equal((await db.query("select count(*)::int n from crm_accounts a join users u on u.id=a.owner_user_id where u.uid='dad1'")).rows[0].n, 0, 'no empty account of his own');
+    assert.equal((await call(dad, 'GET', '/api/calendar', undefined, C)).status, 200);
+    assert.equal((await ov(lc.who)).json.account.id, lc.acc, 'the first parent keeps access');
+    assert.ok((await ov(lc.who)).json.notices.some((n: any) => n.subject === 'Second parent or guardian added'));
+    assert.equal((await call(owner1, 'GET', `/api/admin/accounts/${lc.acc}/access`)).json.second.signedIn, true);
+    assert.equal((await call(owner1, 'DELETE', second)).status, 200);
+    assert.equal((await ov(dad)).json.account, null, 'access ends at once');
+    assert.equal((await call(owner1, 'DELETE', second)).status, 404);
+    assert.equal((await call(owner1, 'POST', second, { email: 'gran@yahoo.test' })).status, 200);
+    assert.equal((await call(owner1, 'DELETE', second)).status, 200);
+    assert.equal((await db.query("select count(*)::int n from users where email='gran@yahoo.test'")).rows[0].n, 0, 'an unused invitation is forgotten');
+    assert.equal((await call(owner1, 'POST', second, { email: dad.email })).status, 200);
+  });
+  await t('inactive for 3 months: account turned off, places freed, family asks to come back', async () => {
+    const state = async () => (await db.query('select onboarding_status s, activation_requested_at r from crm_accounts where id=$1', [lc.acc])).rows[0];
+    const old = `${addDays(today, -200)} 09:00`;
+    const sleep = () => db.query('update crm_accounts set last_seen_at=$2, submitted_at=$2, created_at=$2 where id=$1', [lc.acc, old]);
+    await sleep();
+    await db.query('insert into ops_slot_bookings(slot_id,swimmer_id,account_id,created_at) values ($1,$2,$3,$4)', [day[1], wema, lc.acc, old]);
+    const plan = (await db.query('insert into billing_subscriptions(account_id,swimmer_id,sessions_per_week,monthly_fee_kes,start_date,end_date) values ($1,$2,1,3600,$3,$4) returning id', [lc.acc, wema, addDays(today, -60), addDays(today, -30)])).rows[0].id;
+    await deactivateInactive();
+    assert.equal((await state()).s, 'approved', 'a plan ended only a month ago');
+    await db.query('update billing_subscriptions set start_date=$2, end_date=$3 where id=$1', [plan, addDays(today, -190), addDays(today, -160)]);
+    await ov(lc.who);
+    await deactivateInactive();
+    assert.equal((await state()).s, 'approved', 'opening the app counts');
+    await sleep();
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { inactiveMonths: 0 });
+    await deactivateInactive();
+    assert.equal((await state()).s, 'approved', '0 means never');
+    await call(owner1, 'PUT', '/api/admin/config/billing-rules', { inactiveMonths: 3 });
+    await Promise.all([deactivateInactive(), deactivateInactive()]);
+    assert.equal((await state()).s, 'inactive');
+    assert.equal((await db.query("select count(*)::int n from ops_audit_logs where action='ACCOUNT_INACTIVE' and target_id=$1", [String(lc.acc)])).rows[0].n, 1);
+    assert.equal((await db.query("select count(*)::int n from ops_slot_bookings where account_id=$1 and status='booked'", [lc.acc])).rows[0].n, 0);
+    assert.equal((await db.query('select onboarding_status s from crm_accounts where id=$1', [p1.acc])).rows[0].s, 'approved', 'other families are untouched');
+    for (const w of [lc.who, { uid: 'dad1', email: 'dad@yahoo.test' }]) {
+      assert.deepEqual((await join(w)).json.inactive, { requestedOn: null }, 'both parents see it');
+      assert.equal((await ov(w)).json.code, 'ACCOUNT_INACTIVE');
+      assert.equal((await call(w, 'GET', '/api/parent/plan', undefined, C)).status, 403);
+    }
+    assert.equal((await call(lc.who, 'GET', '/api/parent/contact', undefined, C)).status, 200);
+    assert.equal((await call(lc.who, 'POST', '/api/parent/activation', {}, C)).status, 200);
+    assert.ok((await join(lc.who)).json.inactive.requestedOn);
+    assert.equal((await call(p1.who, 'POST', '/api/parent/activation', {}, C)).status, 409);
+    assert.ok((await call(owner1, 'GET', '/api/admin/activation-requests')).json.requests.some((x: any) => x.id === lc.acc));
+    assert.equal((await call(coachK, 'POST', `/api/admin/accounts/${lc.acc}/active`, { active: true })).status, 403);
+    assert.equal((await call(owner1, 'POST', `/api/admin/accounts/${lc.acc}/active`, { active: true })).status, 200);
+    assert.deepEqual(await state(), { s: 'approved', r: null });
+    await deactivateInactive();
+    assert.equal((await state()).s, 'approved', 'three more months from now');
+    assert.equal((await ov(lc.who)).status, 200);
+    assert.equal((await call(owner1, 'POST', `/api/admin/accounts/${lc.acc}/active`, { active: false, reason: 'moved away' })).status, 200);
+    assert.equal((await ov(lc.who)).status, 403);
+    assert.equal((await call(owner1, 'POST', `/api/admin/accounts/${lc.acc}/active`, { active: true })).status, 200);
+  });
+  await t('gala: only selected swimmers can answer, and their families are told', async () => {
+    const e = (await call(owner1, 'POST', '/api/admin/events', { eventType: 'gala', title: 'Selected Gala', venue: 'Kasarani', eventDate: addDays(today, 20), minAge: 3, maxAge: 30, feeLater: true, selectSwimmers: true })).json.event;
+    const pub = async () => (await call(null, 'GET', '/api/public/catalog', undefined, C)).json.events.find((x: any) => x.id === e.id);
+    assert.equal((await pub()).entry, 'choosing');
+    const reg = (swimmerId: number) => call(lc.who, 'POST', '/api/parent/events/register', { eventId: e.id, swimmerId, consentSigned: true }, C);
+    const set = (who: Who, swimmerIds: unknown) => call(who, 'PUT', `/api/admin/events/${e.id}/swimmers`, { swimmerIds });
+    assert.equal((await reg(wema)).status, 409, 'nobody selected yet');
+    assert.equal((await set(adminK, [wema])).status, 404, 'galas are run for all branches');
+    assert.equal((await set(owner1, [999999])).status, 400);
+    const list = (await call(owner1, 'GET', `/api/admin/events/${e.id}/swimmers`)).json.swimmers;
+    assert.ok(list.some((x: any) => x.id === jabali) && !list.some((x: any) => x.selected));
+    assert.equal((await set(owner1, [wema, p1.ids[0]])).status, 200);
+    assert.equal((await pub()).entry, 'selected');
+    assert.ok(!('eligibleSwimmerIds' in (await pub())), 'the list of names is not public');
+    const o = (await ov(lc.who)).json;
+    assert.deepEqual(o.selected.find((x: any) => x.eventId === e.id).swimmerIds, [wema], 'a family sees only its own');
+    assert.equal(o.notices.filter((n: any) => n.subject === 'Wema selected: Selected Gala').length, 1);
+    assert.equal((await reg(jabali)).status, 409);
+    assert.equal((await call(lc.who, 'POST', '/api/parent/events/decline', { eventId: e.id, swimmerId: jabali }, C)).status, 409);
+    assert.equal((await reg(wema)).status, 200);
+    assert.equal((await set(owner1, [p1.ids[0]])).status, 409, 'Wema has confirmed');
+    assert.equal((await set(owner1, [wema])).status, 200);
+    assert.ok((await ov(p1.who)).json.notices.some((n: any) => n.subject === 'Changed: Selected Gala'));
+    await set(owner1, [wema]);
+    assert.equal((await ov(lc.who)).json.notices.filter((n: any) => n.subject.includes('Selected Gala')).length, 1, 'saving again tells nobody');
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { selectSwimmers: false })).status, 200);
+    assert.equal((await pub()).entry, 'all');
+    assert.equal((await reg(jabali)).status, 200);
+    assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { selectSwimmers: true })).json.event.eligibleSwimmerIds.length, 2, 'those who confirmed stay selected');
   });
 
   console.log(`\n${passed} passed, ${failed} failed`);

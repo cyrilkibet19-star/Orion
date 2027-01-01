@@ -23,7 +23,7 @@ type Closure = Pick<typeof opsCalendarEvents.$inferSelect, 'id' | 'kind' | 'stat
 const kes = (n: number) => `KES ${n.toLocaleString()}`;
 /** 16:30 -> 4:30 PM, as families see it in the app. */
 const clock = (t: string) => `${Number(t.slice(0, 2)) % 12 || 12}:${t.slice(3)} ${t < '12:00' ? 'AM' : 'PM'}`;
-const OPEN_ACCOUNT = (a: Account) => !['closed', 'rejected', 'suspended'].includes(a.onboardingStatus);
+const OPEN_ACCOUNT = (a: Account) => !['closed', 'rejected', 'suspended', 'inactive'].includes(a.onboardingStatus);
 
 export async function loadNotify(): Promise<NotifySettings> {
   const v = validateNotify((await db.select().from(orgSettings).where(eq(orgSettings.key, 'notifications')))[0]?.value);
@@ -186,7 +186,8 @@ export async function pushNotices(send: Send = realSend): Promise<number> {
   const notices = await db.update(commsBroadcasts).set({ pushedAt: sql`now()` })
     .where(inArray(commsBroadcasts.id, sql`(select id from comms_broadcasts where pushed_at is null and created_at > now() - interval '2 hours' order by id limit 100 for update skip locked)`)).returning();
   if (notices.length === 0) return 0;
-  const devices = await db.select({ d: commsPushDevices, a: crmAccounts }).from(commsPushDevices).innerJoin(crmAccounts, eq(crmAccounts.ownerUserId, commsPushDevices.userId));
+  // Both parents' phones.
+  const devices = await db.select({ d: commsPushDevices, a: crmAccounts }).from(commsPushDevices).innerJoin(crmAccounts, sql`${crmAccounts.ownerUserId} = ${commsPushDevices.userId} or ${crmAccounts.id} = (select account_id from crm_account_guardians where user_id = ${commsPushDevices.userId})`);
   const families = await familiesOf([...new Map(devices.map((x) => [x.a.id, x.a])).values()]);
   const jobs = notices.sort((x, y) => x.id - y.id).flatMap((n) => devices.filter((x) => OPEN_ACCOUNT(x.a) && broadcastReaches(n, families.get(x.a.id)!)).map((x) => ({ n, d: x.d })));
   let ok = 0;

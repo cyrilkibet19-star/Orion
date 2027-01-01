@@ -14,6 +14,8 @@ export const users = pgTable('users', {
   id: serial('id').primaryKey(),
   uid: text('uid').notNull().unique(),
   email: text('email').notNull(),
+  /** false: joined with a password and has not opened the link we emailed. Orion never links an existing account to such a sign-in. */
+  emailVerified: boolean('email_verified').notNull().default(true),
   displayName: text('display_name').notNull().default(''),
   mfaVerifiedAt: timestamp('mfa_verified_at'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -128,6 +130,21 @@ export const crmAccounts = pgTable('crm_accounts', {
   submittedAt: timestamp('submitted_at').defaultNow().notNull(),
   /** Notices newer than this are unread. */
   noticesSeenAt: timestamp('notices_seen_at').defaultNow().notNull(),
+  /** Last time the family used the app. */
+  lastSeenAt: timestamp('last_seen_at').defaultNow().notNull(),
+  // onboardingStatus 'inactive': what it was before, and whether the family has asked to come back.
+  inactiveAt: timestamp('inactive_at'),
+  statusBeforeInactive: text('status_before_inactive').notNull().default(''),
+  activationRequestedAt: timestamp('activation_requested_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+});
+
+/** The second parent or guardian who can open an account with their own sign-in. One per account. */
+export const crmAccountGuardians = pgTable('crm_account_guardians', {
+  id: serial('id').primaryKey(),
+  accountId: integer('account_id').references(() => crmAccounts.id).notNull().unique(),
+  userId: integer('user_id').references(() => users.id).notNull().unique(),
+  addedByEmail: text('added_by_email').notNull(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
 });
 
@@ -408,6 +425,8 @@ export const eventsGalas = pgTable('events_galas', {
   entriesClose: text('entries_close'),
   /** Galas: the phone number families pay race fees to. Never on the Orion balance. */
   payPhone: text('pay_phone').notNull().default(''),
+  /** Galas: the swimmers staff selected. null = every swimmer in the age range. Never public. */
+  eligibleSwimmerIds: jsonb('eligible_swimmer_ids').$type<number[]>(),
   transportNotes: text('transport_notes').notNull().default(''),
   capacity: integer('capacity'), // null = open
   // Camps and clinics: up to three sessions a day, each with its own time and places.

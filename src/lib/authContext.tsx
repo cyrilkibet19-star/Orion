@@ -1,7 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import { turnOffPush } from './push';
 import { onAuthStateChanged, type User as FirebaseUser } from 'firebase/auth';
-import { auth, authFetch, logOut, signInWithGoogle } from './firebase';
+import { auth, authFetch, logOut, refreshConfirmation, signInWithGoogle } from './firebase';
 
 export interface BranchInfo {
   id: number;
@@ -21,6 +21,8 @@ export interface SessionProfile {
     displayName: string;
     mfaVerified: boolean;
   };
+  emailVerified: boolean;
+  inactive: { requestedOn: string | null } | null;
   activeRole: string;
   activeBranchId: number;
   capabilities: string[];
@@ -33,6 +35,8 @@ interface AuthContextValue {
   authLoading: boolean;
   session: SessionProfile | null;
   sessionError: string | null;
+  /** This email was invited by Orion, so it must be confirmed before anything opens. */
+  mustConfirm: boolean;
   selectedBranchId: number;
   setSelectedBranchId: (id: number) => void;
   signIn: () => Promise<void>;
@@ -56,16 +60,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [authLoading, setAuthLoading] = useState(true);
   const [session, setSession] = useState<SessionProfile | null>(null);
   const [sessionError, setSessionError] = useState<string | null>(null);
+  const [mustConfirm, setMustConfirm] = useState(false);
   const [selectedBranchId, setSelectedBranchId] = useState<number>(1);
 
   const bootstrap = useCallback(async () => {
     try {
-      setSessionError(null);
+      await refreshConfirmation();
       const res = await authFetch('/api/auth/bootstrap', { method: 'POST' });
       const data = await res.json();
+      setMustConfirm(data.code === 'EMAIL_NOT_VERIFIED');
       if (!res.ok) {
         throw new Error(data.error || 'Failed to initialize session');
       }
+      setSessionError(null);
       setSession(data);
       setSelectedBranchId((prev) => prev || data.activeBranchId || data.branches?.[0]?.id || 1);
     } catch (err) {
@@ -139,6 +146,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         authLoading,
         session,
         sessionError,
+        mustConfirm,
         selectedBranchId,
         setSelectedBranchId,
         signIn,

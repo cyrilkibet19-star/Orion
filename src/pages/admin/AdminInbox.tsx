@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ArrowLeft, Check, ExternalLink, ShieldAlert } from 'lucide-react';
 import { authFetch } from '../../lib/firebase';
+import { ActivationRequests } from '../../components/ActivationRequests';
 import { useAuth } from '../../lib/authContext';
 
 interface InboxData {
@@ -176,6 +177,7 @@ export default function AdminInbox() {
         <h1 className="font-display text-2xl font-bold text-[#0B1F3A] tracking-tight">Client approvals</h1>
         <p className="mt-1 text-sm text-slate-600">New families waiting for you, oldest first. One tap approves.</p>
       </div>
+      <ActivationRequests onChanged={() => void load().catch(() => {})} />
       <div className="grid grid-cols-2 gap-2 sm:inline-grid" role="tablist">
         {([['waiting', `Waiting (${waiting.length})`], ['all', `All families (${data?.accounts.length ?? 0})`]] as const).map(([k, text]) => (
           <button key={k} type="button" role="tab" aria-selected={tab === k} onClick={() => { setTab(k); setSelectedId(null); setShowDetail(false); }}

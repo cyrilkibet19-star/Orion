@@ -11,6 +11,8 @@ export interface PublicEvent {
   eligibleProgrammes: string; minAge: number; maxAge: number; feeKes: number; feeLater: boolean; importantInfo: string; entriesClose: string | null; weeklyFeeKes: number | null; walkInFeeKes: number | null;
   trainingDays: number[]; transportNotes: string; description: string; flyerUrl: string;
   sessionsJson: Array<{ name: string; startTime: string; endTime: string; fullDates?: string[] }>;
+  /** Galas: open to everyone in the age range, staff still choosing, or only the swimmers they selected. */
+  entry?: 'all' | 'choosing' | 'selected';
   /** A gala over several days: the days still open to choose. */
   days?: string[];
   weeks?: Array<{ monday: string; dates: string[] }>;

@@ -1,9 +1,13 @@
 import { initializeApp, getApps, getApp } from 'firebase/app';
 import {
+  createUserWithEmailAndPassword,
   getAuth,
   getMultiFactorResolver,
   GoogleAuthProvider,
   multiFactor,
+  sendEmailVerification,
+  sendPasswordResetEmail,
+  signInWithEmailAndPassword,
   signInWithPopup,
   signOut,
   TotpMultiFactorGenerator,
@@ -18,6 +22,21 @@ export const auth = getAuth(app);
 export const googleAuthProvider = new GoogleAuthProvider();
 
 export const signInWithGoogle = () => signInWithPopup(auth, googleAuthProvider);
+/** Any email with a password, for clients who do not use Google. Staff keep Google and their authenticator app. */
+export const signInWithEmail = (email: string, password: string) => signInWithEmailAndPassword(auth, email, password);
+export async function createWithEmail(email: string, password: string) {
+  const { user } = await createUserWithEmailAndPassword(auth, email, password);
+  await sendEmailVerification(user).catch(() => {}); // they can start at once and confirm later
+}
+export const resetPassword = (email: string) => sendPasswordResetEmail(auth, email).catch((e) => { if (e?.code !== 'auth/user-not-found') throw e; });
+export const sendConfirmation = async () => { if (auth.currentUser) await sendEmailVerification(auth.currentUser); };
+/** After the link in the email is opened, the sign-in must be refreshed to show it. */
+export async function refreshConfirmation() {
+  const user = auth.currentUser;
+  if (!user || user.emailVerified) return;
+  await user.reload().catch(() => {});
+  if (auth.currentUser?.emailVerified) await auth.currentUser.getIdToken(true);
+}
 export const logOut = () => signOut(auth);
 
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {

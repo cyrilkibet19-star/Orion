@@ -17,6 +17,7 @@ import {
   commsPreferences,
   coreBranches,
   coreMemberships,
+  crmAccountGuardians,
   crmAccounts,
   crmConsents,
   crmSwimmerMedicalInfo,
@@ -363,7 +364,7 @@ async function runSeed(): Promise<void> {
       {
         branchId: karen.id,
         programmeId: progDev.id,
-        name: 'Development I — Rigel',
+        name: 'Development I — Polaris',
         coachName: 'Coach Grace Wanjiku',
         coachEmail: 'coach.wanjiku@orionaq.ke',
         scheduleDay: 'Mon, Thu & Fri',
@@ -387,7 +388,7 @@ async function runSeed(): Promise<void> {
       {
         branchId: rongai.id,
         programmeId: progClinic.id,
-        name: 'Development II — Rongai',
+        name: 'Development II — Sirius',
         coachName: 'Coach Grace Wanjiku',
         coachEmail: 'coach.wanjiku@orionaq.ke',
         scheduleDay: 'Mon, Fri & Sat',
@@ -400,7 +401,7 @@ async function runSeed(): Promise<void> {
     .returning();
 
   const grpTadpoles = groups[0]!;
-  const grpRigel = groups[1]!;
+  const grpPolaris = groups[1]!;
   const grpSenior = groups[2]!;
 
   // Production safety: only reference data is seeded. Demo households, invoices and payments load
@@ -540,7 +541,7 @@ async function runSeed(): Promise<void> {
         gender: 'Female',
         swimCloudUrl: 'https://www.swimcloud.com/swimmer/2489101/',
         assessedLevel: 'Level 2 — Intermediate',
-        currentGroupId: grpRigel.id,
+        currentGroupId: grpPolaris.id,
         enrolmentStatus: 'placed',
       },
       {
@@ -695,7 +696,7 @@ async function runSeed(): Promise<void> {
       safety: 5,
       observations: 'Strong bilateral breathing and clean freestyle catch. Ready for Development I.',
       recommendedProgrammeId: progDev.id,
-      recommendedGroupId: grpRigel.id,
+      recommendedGroupId: grpPolaris.id,
       approvedByEmail: 'gm@orionaq.ke',
     },
     {
@@ -724,7 +725,7 @@ async function runSeed(): Promise<void> {
       safety: 5,
       observations: 'Good kick rhythm; needs rotary breathing drill refinement before squad placement.',
       recommendedProgrammeId: progDev.id,
-      recommendedGroupId: grpRigel.id,
+      recommendedGroupId: grpPolaris.id,
     },
   ]);
 
@@ -734,7 +735,7 @@ async function runSeed(): Promise<void> {
     .insert(trainingSessions)
     .values([
       {
-        groupId: grpRigel.id,
+        groupId: grpPolaris.id,
         branchId: karen.id,
         sessionDate: todayStr,
         topic: 'Freestyle Catch & Flip-Turn Mechanics',
@@ -1119,16 +1120,16 @@ export async function bootstrapUserAccount(
   if (pendingRows[0]) {
     await db
       .update(users)
-      .set({ uid, email: normalizedEmail, displayName: safeName })
+      .set({ uid, email: normalizedEmail, displayName: safeName, emailVerified })
       .where(and(eq(users.id, pendingRows[0].id), eq(users.uid, pendingRows[0].uid)));
   }
 
   const upserted = await db
     .insert(users)
-    .values({ uid, email: normalizedEmail, displayName: safeName })
+    .values({ uid, email: normalizedEmail, displayName: safeName, emailVerified })
     .onConflictDoUpdate({
       target: users.uid,
-      set: { email: normalizedEmail, displayName: safeName },
+      set: { email: normalizedEmail, displayName: safeName, emailVerified },
     })
     .returning();
 
@@ -1161,8 +1162,9 @@ export async function bootstrapUserAccount(
       .select()
       .from(crmAccounts)
       .where(eq(crmAccounts.ownerUserId, user.id));
+    const shares = (await db.select({ id: crmAccountGuardians.id }).from(crmAccountGuardians).where(eq(crmAccountGuardians.userId, user.id)))[0]; // second parent on a family's account
 
-    if (ownedAccounts.length === 0 && initialRole === 'parent') {
+    if (ownedAccounts.length === 0 && !shares && initialRole === 'parent') {
       // Every new parent gets a fresh, empty household account. Never attach existing or sample data.
       const code = await freeAccountCode(db, 1100 + user.id);
       const newAcc = await db

@@ -22,6 +22,8 @@ interface Client360Data {
     emergencyContactName: string;
     emergencyContactPhone: string;
     onboardingStatus: string;
+    inactiveAt: string | null;
+    activationRequestedAt: string | null;
   };
   stage: OnboardingStage;
   medicalUpdates: Array<{ swimmerId: number; updatedAt: string; updatedByEmail: string }>;
@@ -107,6 +109,7 @@ export default function AdminClient360() {
         {has('admin:insights') && <Link to={`/admin/swimmers?family=${acc.id}`} className="rounded-xl border border-[#0284C7] px-4 py-2.5 text-xs font-semibold text-[#0284C7]">Sessions and attendance</Link>}
       </div>
 
+      {has('admin:account_approve') && ['inactive', 'approved', 'assessment', 'placed'].includes(data.stage) && <ActiveSwitch acc={acc} reload={load} />}
       <Money data={data} accountId={acc.id} reload={load} />
       {has('admin:client_access') && <ClientAccess accountId={acc.id} name={acc.guardianName} phone={acc.whatsappNumber || acc.guardianPhone} onChanged={() => void load()} />}
 
@@ -220,6 +223,31 @@ export default function AdminClient360() {
     </div>
   );
 }
+
+/** Turns the account off when a client leaves, and on again when they come back. */
+const ActiveSwitch: React.FC<{ acc: Client360Data['account']; reload: () => Promise<void> }> = ({ acc, reload }) => {
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<Msg>(null);
+  const off = acc.onboardingStatus === 'inactive';
+  const flip = async () => {
+    if (!off && !window.confirm(`Make ${acc.guardianName}'s account inactive? They cannot use the app, and their training places go to other families. Money and records stay.`)) return;
+    setBusy(true); setMsg(null);
+    try {
+      const res = await authFetch(`/api/admin/accounts/${acc.id}/active`, { method: 'POST', body: JSON.stringify({ active: off }) });
+      if (!res.ok) throw new Error((await res.json()).error || 'That was not saved.');
+      setMsg({ ok: true, text: off ? 'Active again. The family has been told.' : 'This account is now inactive.' });
+      await reload();
+    } catch (e) { setMsg({ ok: false, text: e instanceof Error ? e.message : 'That was not saved.' }); }
+    setBusy(false);
+  };
+  return (
+    <section className={`${off ? card : ''} space-y-2`}>
+      <Notice msg={msg} />
+      {off && <p className="text-sm text-slate-700"><strong>Account inactive{acc.inactiveAt ? ` since ${new Date(acc.inactiveAt).toLocaleDateString()}` : ''}.</strong>{acc.activationRequestedAt ? ` The family asked to come back on ${new Date(acc.activationRequestedAt).toLocaleDateString()}.` : ''}</p>}
+      <button type="button" disabled={busy} className={off ? primary : secondary} onClick={() => void flip()}>{off ? 'Activate account' : 'Make account inactive'}</button>
+    </section>
+  );
+};
 
 const HAND_CHARGES = ['private_coaching', 'other_charge'];
 

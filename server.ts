@@ -24,6 +24,7 @@ import {
   commsPreferences,
   coreBranches,
   coreMemberships,
+  crmAccountGuardians,
   crmAccounts,
   crmConsents,
   crmSignedForms,
@@ -107,10 +108,11 @@ import { activateWishes, coveredSwimmers, estimatePlan, describeSlot, housekeepi
 import { registerPlanRoutes } from './src/server/planRoutes.ts';
 import { registerMoneyRoutes } from './src/server/moneyRoutes.ts';
 import { loadRoleGrants, registerAuthorityRoutes } from './src/server/authorityRoutes.ts';
-import { findUserByEmail, isBlankAccount, registerAccessRoutes } from './src/server/access.ts';
+import { accountOf, findUserByEmail, isBlankAccount, mustBeConfirmed, registerAccessRoutes } from './src/server/access.ts';
+import { deactivateInactive, registerActivityGate, registerLifecycleRoutes } from './src/server/lifecycle.ts';
 import { emailKey } from './src/shared/email.ts';
 import { registerMediaRoutes } from './src/server/mediaRoutes.ts';
-import { publicEvents, registerEventRoutes, withGalaPay } from './src/server/eventRoutes.ts';
+import { publicEvents, registerEventRoutes, selectedFor, withGalaPay } from './src/server/eventRoutes.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -292,6 +294,7 @@ async function startServer() {
     next();
   });
   app.use(express.json({ limit: '2mb' }));
+  registerActivityGate(app);
 
   app.get('/api/public/surface', (req, res) => {
     const surface = surfaceOf(req);
@@ -343,6 +346,7 @@ async function startServer() {
         displayName,
         req.user!.email_verified === true,
       );
+      const mine = await accountOf(db, data.user.id);
       const activeMembership = data.memberships.find((m) => m.isActive) ?? data.memberships[0];
       const activeRole = activeMembership?.role ?? 'parent';
       res.json({
@@ -353,6 +357,9 @@ async function startServer() {
           displayName: data.user.displayName,
           mfaVerified: mfaSatisfied(req.user, data.user.mfaVerifiedAt),
         },
+        emailVerified: data.user.emailVerified,
+        // Set when the family's account is inactive: the app shows that and nothing else.
+        inactive: mine?.onboardingStatus === 'inactive' ? { requestedOn: mine.activationRequestedAt ? todayInNairobi(mine.activationRequestedAt) : null } : null,
         activeRole,
         activeBranchId: activeMembership?.branchId ?? data.branches[0]?.id ?? 1,
         capabilities: effectiveCapabilities(activeRole, ROLE_CAPABILITIES, await loadRoleGrants(), activeMembership?.grants),
@@ -361,7 +368,7 @@ async function startServer() {
       });
     } catch (err) {
       if (err instanceof Error && err.message === 'EMAIL_NOT_VERIFIED') {
-        return sendSafeError(res, 403, 'Please verify your email address before signing in with a staff invitation.');
+        return res.status(403).json({ error: 'Confirm your email first.', code: 'EMAIL_NOT_VERIFIED' });
       }
       sendSafeError(res, 500, 'Unable to initialize user session.', err);
     }
@@ -485,10 +492,8 @@ async function startServer() {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
 
-      const accounts = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
+      const mineNow = await accountOf(db, ctx.user.id);
+      const accounts = mineNow ? [mineNow] : [];
 
       const account = accounts[0] ?? null;
       if (!account) {
@@ -596,6 +601,7 @@ async function startServer() {
         pushKey: pushKey(),
         declines: swimmerIds.size ? await db.select().from(eventsDeclines).where(inArray(eventsDeclines.swimmerId, [...swimmerIds])) : [],
         registrations: await withGalaPay(registrations),
+        selected: await selectedFor(idList),
         preferences: prefs[0] ?? null,
         sessions,
         groups,
@@ -672,7 +678,7 @@ async function startServer() {
         ? (b['preferredTrainingDays'] as unknown[]).filter((d): d is string => typeof d === 'string').map((d) => d.slice(0, 20)).slice(0, 7)
         : [];
 
-      const existing = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id)))[0];
+      const existing = await accountOf(db, ctx.user.id);
       // A parent can only (re)submit while the account is a draft or staff asked for more information.
       if (existing && !['draft', 'info_requested'].includes(existing.onboardingStatus)) {
         return sendSafeError(res, 409, 'Your application has already been submitted. You can still add swimmers and update health information.');
@@ -765,10 +771,8 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
-      const accounts = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
+      const mineNow = await accountOf(db, ctx.user.id);
+      const accounts = mineNow ? [mineNow] : [];
       const account = accounts[0];
       if (!account) return sendSafeError(res, 400, 'No parent account linked.');
 
@@ -837,10 +841,8 @@ async function startServer() {
     try {
       const ctx = await getUserContext(req.user!.uid);
       if (!ctx) return sendSafeError(res, 404, 'User not initialized.');
-      const accounts = await db
-        .select()
-        .from(crmAccounts)
-        .where(eq(crmAccounts.ownerUserId, ctx.user.id));
+      const mineNow = await accountOf(db, ctx.user.id);
+      const accounts = mineNow ? [mineNow] : [];
       const account = accounts[0];
       if (!account) return sendSafeError(res, 400, 'No parent account found.');
 
@@ -1994,7 +1996,7 @@ async function startServer() {
         targetLabel = `${a.guardianName} (${a.accountCode})`;
       }
       const target = { branchId: requested, targetScope, targetLabel, targetId: targetScope === 'group' || targetScope === 'account' ? targetId : null };
-      const recipientCount = accounts.filter((a) => a.onboardingStatus !== 'closed' && broadcastReaches(target, {
+      const recipientCount = accounts.filter((a) => !['closed', 'inactive'].includes(a.onboardingStatus) && broadcastReaches(target, {
         accountId: a.id, branchId: a.branchId,
         programmeName: programmes.find((p) => p.id === a.preferredProgrammeId)?.name ?? '',
         groupIds: swimmers.filter((x) => x.accountId === a.id && x.currentGroupId !== null).map((x) => x.currentGroupId!),
@@ -2222,7 +2224,7 @@ async function startServer() {
   // ==================== DIGITAL FORMS, SIGNATURES & ASSISTED ONBOARDING ====================
   const SIGNER_ROLES = new Set(['parent', 'guardian', 'adult_swimmer']);
   const SIGN_INPUT_TYPES = new Set(['pen', 'touch', 'mouse', 'unknown']);
-  const FORM_LOCKED_STATUSES = ['rejected', 'closed', 'suspended'];
+  const FORM_LOCKED_STATUSES = ['rejected', 'closed', 'suspended', 'inactive'];
 
   async function loadFormsContext(accountId: number) {
     const account = (await db.select().from(crmAccounts).where(eq(crmAccounts.id, accountId)))[0];
@@ -2510,7 +2512,7 @@ async function startServer() {
   async function ownAccount(uid: string) {
     const ctx = await getUserContext(uid);
     if (!ctx) return null;
-    const acc = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id)))[0];
+    const acc = await accountOf(db, ctx.user.id);
     return acc ? { ctx, account: acc } : null;
   }
 
@@ -2652,7 +2654,8 @@ async function startServer() {
       // A client who already signed in has an empty account waiting. Staff fill that one in.
       let blank: typeof crmAccounts.$inferSelect | undefined;
       if (existingUser) {
-        const has = (await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, existingUser.id)))[0];
+        mustBeConfirmed(existingUser);
+        const has = await accountOf(db, existingUser.id);
         if (has && (await isBlankAccount(db, has))) blank = has;
         else if (has) return sendSafeError(res, 409, `This email already has account ${has.accountCode}. Open it instead.`);
       }
@@ -2690,6 +2693,7 @@ async function startServer() {
       });
       res.json({ account: inserted[0] });
     } catch (err) {
+      if (err instanceof HttpError) return sendSafeError(res, err.status, err.message);
       sendSafeError(res, 500, 'Failed to open the assisted account.', err);
     }
   });
@@ -3535,7 +3539,8 @@ async function startServer() {
         canEditAll = canEdit && ORG_WIDE_ROLES.has(active.role);
         branchScope = ORG_WIDE_ROLES.has(active.role) ? null : active.branchId;
       } else {
-        const accounts = await db.select().from(crmAccounts).where(eq(crmAccounts.ownerUserId, ctx.user.id));
+        const mineNow = await accountOf(db, ctx.user.id);
+      const accounts = mineNow ? [mineNow] : [];
         visibleBranchIds = accounts.map((a) => a.branchId);
         if (accounts.length > 0) {
           const sw = await db.select().from(crmSwimmers).where(inArray(crmSwimmers.accountId, accounts.map((a) => a.id)));
@@ -3994,7 +3999,7 @@ async function startServer() {
           })
           .returning();
         targetUser = insertedUsers[0]!;
-      }
+      } else if (!targetUser.emailVerified && !targetUser.uid.startsWith('pending:')) return sendSafeError(res, 409, 'That person has not confirmed their email yet, so they cannot be given a staff role.');
 
       const caps = ROLE_CAPABILITIES[role]!;
       await db
@@ -4114,13 +4119,14 @@ async function startServer() {
         db.select().from(coreBranches),
         db.select().from(crmAccounts),
       ]);
+      const shared = await db.select().from(crmAccountGuardians);
       const q = String(req.query['q'] ?? '').trim().toLowerCase();
       const roleF = String(req.query['role'] ?? '');
       const statusF = String(req.query['status'] ?? '');
       const rows = allUsers.map((u) => {
         const ms = mems.filter((m) => m.userId === u.id);
         const active = ms.find((m) => m.isActive);
-        const acc = accounts.find((a) => a.ownerUserId === u.id);
+        const acc = accounts.find((a) => a.ownerUserId === u.id) ?? accounts.find((a) => shared.some((g) => g.userId === u.id && g.accountId === a.id));
         const pending = u.uid.startsWith('pending:');
         return {
           id: u.id,
@@ -4178,6 +4184,7 @@ async function startServer() {
       if (body.action === 'set_role') {
         const role = String(body.role ?? '');
         if (!ROLE_CAPABILITIES[role] || role === 'parent') return sendSafeError(res, 400, 'Choose a staff role.');
+        if (!target.emailVerified && !target.uid.startsWith('pending:')) return sendSafeError(res, 409, 'That person has not confirmed their email yet, so they cannot be given a staff role.');
         if (targetIsSuper && role !== 'superadmin' && othersLeft === 0) return sendSafeError(res, 400, 'This is the last active superadmin; their role cannot be changed.');
         let branchId: number | null = null;
         if (!ORG_WIDE_ROLES.has(role)) {
@@ -4230,6 +4237,7 @@ async function startServer() {
       const oldUid = target.uid;
       await db.transaction(async (tx) => {
         await tx.update(coreMemberships).set({ isActive: false }).where(eq(coreMemberships.userId, id));
+        await tx.delete(crmAccountGuardians).where(eq(crmAccountGuardians.userId, id));
         for (const a of accts) {
           // Give their pool places to families who are waiting.
           for (const bk of await tx.select().from(opsSlotBookings).where(and(eq(opsSlotBookings.accountId, a.id), inArray(opsSlotBookings.status, ['booked', 'waitlist'])))) await releaseBooking(tx, bk);
@@ -4266,6 +4274,7 @@ async function startServer() {
   registerContactRoutes(app, deps);
   registerInsightRoutes(app, deps);
   registerNotificationRoutes(app, deps);
+  registerLifecycleRoutes(app, deps);
 
   // Vite Dev or Prod Static Serving
   const isProd = process.env['NODE_ENV'] === 'production';
@@ -4301,7 +4310,7 @@ async function startServer() {
 
   await ensureAllSquads().catch((err) => console.error('Could not ensure all squads at every venue:', err));
 
-  const tidy = () => housekeeping().catch((err) => console.error('Housekeeping failed:', err));
+  const tidy = () => housekeeping().then(() => deactivateInactive()).catch((err) => console.error('Housekeeping failed:', err));
   await tidy();
   setInterval(tidy, 60 * 60_000).unref();
   startNotifications();

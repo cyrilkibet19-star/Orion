@@ -51,11 +51,10 @@ function squadsOnce<T extends { name: string }>(rows: T[]): T[] {
 }
 
 export default function PublicLanding() {
-  const { firebaseUser, session, signIn } = useAuth();
+  const { firebaseUser, session } = useAuth();
   const navigate = useNavigate();
   const [catalog, setCatalog] = useState<PublicCatalog | null>(null);
   const hasEvents = (catalog?.events ?? []).length > 0;
-  const [signingIn, setSigningIn] = useState(false);
 
   useEffect(() => {
     fetch(apiUrl('/api/public/catalog'))
@@ -64,7 +63,7 @@ export default function PublicLanding() {
       .catch(() => {});
   }, []);
 
-  const handlePortalEnter = async () => {
+  const handlePortalEnter = () => {
     if (firebaseUser && session) {
       if (session.activeRole === 'superadmin') navigate('/superadmin');
       else if (session.activeRole === 'coach') navigate('/coach');
@@ -72,13 +71,7 @@ export default function PublicLanding() {
       else navigate('/parent');
       return;
     }
-    setSigningIn(true);
-    try {
-      await signIn();
-      navigate('/parent');
-    } catch {
-      setSigningIn(false);
-    }
+    navigate('/parent'); // the sign-in page: Google, or any email
   };
 
   return (
@@ -115,10 +108,9 @@ export default function PublicLanding() {
             <button
               type="button"
               onClick={handlePortalEnter}
-              disabled={signingIn}
               className="rounded-lg bg-[#0284C7] px-4 py-2 text-xs font-semibold text-white hover:bg-[#06B6D4] transition-colors whitespace-nowrap shrink-0"
             >
-              {firebaseUser ? 'Open Portal' : signingIn ? 'Signing in...' : 'Sign In'}
+              {firebaseUser ? 'Open Portal' : 'Sign In'}
             </button>
           </div>
         </div>

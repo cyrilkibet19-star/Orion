@@ -10,7 +10,7 @@
 | 02 | **Development Squad** | Development | Technical mastery, stroke development and preparation for competitive swimming. |
 | 03 | **Performance Squad** | Constellation | High-performance training, competitive excellence and long-term athlete development. The highest level of the Orion pathway. |
 
-**Development I and Development II are levels inside the one Development Squad, not separate squads.** Administratively there are three squads; training groups (`training_groups`) such as "Development I — Rigel" or "Development II — Rongai" differentiate swimmers by ability and training load.
+**Development I and Development II are levels inside the one Development Squad, not separate squads.** Administratively there are three squads; training groups (`training_groups`) such as "Development I — Polaris" or "Development II — Sirius" differentiate swimmers by ability and training load.
 
 ## 2. How it maps to the system
 - Source of truth for names/wording: `src/shared/pathway.ts`.

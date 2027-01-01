@@ -20,9 +20,10 @@ const asksReply = (e: PublicEvent) => ['gala', 'trip', 'other'].includes(e.event
 
 export default function ParentEvents() {
   const [events, setEvents] = useState<PublicEvent[] | null>(null);
-  const [swimmers, setSwimmers] = useState<Swimmer[]>([]);
+  const [all, setSwimmers] = useState<Swimmer[]>([]);
   const [regs, setRegs] = useState<Registration[]>([]);
   const [declines, setDeclines] = useState<Decline[]>([]);
+  const [selected, setSelected] = useState<Array<{ eventId: number; swimmerIds: number[] }>>([]);
   const [open, setOpen] = useState<number | null>(null);
   const [shown, setShown] = useState<number | null>(null); // the gala card that is open
   const [editing, setEditing] = useState<Registration | null>(null);
@@ -34,6 +35,7 @@ export default function ParentEvents() {
     setSwimmers(ov.swimmers ?? []);
     setRegs(ov.registrations ?? []);
     setDeclines(ov.declines ?? []);
+    setSelected(ov.selected ?? []);
   }, []);
   useEffect(() => { load().catch(() => setEvents([])); }, [load]);
   useLiveRefresh(() => load().catch(() => {}));
@@ -52,6 +54,9 @@ export default function ParentEvents() {
         })}
         {(events ?? []).map((ev) => {
           const mine = regs.filter((r) => r.eventId === ev.id);
+          const picked = selected.find((x) => x.eventId === ev.id)?.swimmerIds ?? [];
+          const swimmers = ev.entry === 'choosing' || ev.entry === 'selected' ? all.filter((s) => picked.includes(s.id)) : all;
+          const shut = swimmers.length === 0 && all.length > 0; // none of this family's swimmers is selected
           // Galas carry a lot to read, so their cards open. Everything else shows in full.
           const gala = ev.eventType === 'gala';
           const full = !gala || shown === ev.id;
@@ -63,6 +68,8 @@ export default function ParentEvents() {
                 <h2 className="font-display text-xl font-bold text-[#0B1F3A]">{ev.title}</h2>
                 <p className="mt-1 text-sm font-bold text-[#0B1F3A]">{eventPrice(ev)}</p>
               </div>
+              {ev.entry === 'choosing' && <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">Orion is choosing the swimmers for this gala. We will tell you if your swimmer is selected.</p>}
+              {ev.entry === 'selected' && (shut ? <p className="rounded-lg bg-slate-100 p-3 text-sm text-slate-700">None of your swimmers is selected for this gala.</p> : <p className="rounded-lg bg-emerald-50 p-3 text-sm font-semibold text-emerald-900">Selected: {swimmers.map((s) => s.firstName).join(', ')}</p>)}
               {full && <Flyer url={ev.flyerUrl} title={ev.title} />}
               <ul className="space-y-1.5 text-sm text-slate-700">
                 <li className="flex gap-2"><Calendar className="mt-0.5 h-4 w-4 shrink-0 text-[#0284C7]" />{eventWhen(ev)}{ev.eventType === 'camp' && ev.trainingDays.length > 0 ? `, ${daysText(ev.trainingDays)}` : ''}</li>
@@ -83,8 +90,8 @@ export default function ParentEvents() {
               ))}
               {full && <GalaPay regs={mine} onDone={load} />}
               {declines.filter((x) => x.eventId === ev.id).map((x) => <p key={x.id} className="text-sm text-slate-700">{swimmers.find((w) => w.id === x.swimmerId)?.firstName} is not coming</p>)}
-              {gala && <button type="button" aria-expanded={full} onClick={() => { setShown(full ? null : ev.id); setOpen(null); setEditing(null); }} className={`min-h-12 w-full rounded-xl text-sm font-semibold ${full ? 'border border-slate-300 bg-white text-slate-700' : 'bg-[#0284C7] text-white'}`}>{full ? 'Close' : mine.some((r) => r.feeKes && r.paymentStatus === 'unpaid') ? 'Open and pay' : mine.length || declines.some((x) => x.eventId === ev.id) || closed ? 'Open' : 'Open and answer'}</button>}
-              {full && !closed && (open === ev.id
+              {gala && <button type="button" aria-expanded={full} onClick={() => { setShown(full ? null : ev.id); setOpen(null); setEditing(null); }} className={`min-h-12 w-full rounded-xl text-sm font-semibold ${full ? 'border border-slate-300 bg-white text-slate-700' : 'bg-[#0284C7] text-white'}`}>{full ? 'Close' : mine.some((r) => r.feeKes && r.paymentStatus === 'unpaid') ? 'Open and pay' : mine.length || declines.some((x) => x.eventId === ev.id) || closed || shut ? 'Open' : 'Open and answer'}</button>}
+              {full && !closed && !shut && (open === ev.id
                 ? <Register key={editing?.id ?? 'new'} ev={ev} swimmers={swimmers} regs={mine} editing={editing} onCancel={() => { setOpen(null); setEditing(null); }} onDone={async (m) => { setOpen(null); setEditing(null); setNotice(m); window.scrollTo({ top: 0 }); await load(); }} />
                 : (swimmers.length === 0 || ev.eventType === 'camp' || mine.length < swimmers.length) && <button type="button" onClick={() => { setNotice(null); setEditing(null); setOpen(ev.id); }} disabled={swimmers.length === 0} className="min-h-12 w-full rounded-xl bg-[#0284C7] text-sm font-semibold text-white disabled:opacity-40">{swimmers.length === 0 ? 'Add a swimmer first' : asksReply(ev) ? (swimmers.every((w) => mine.some((r) => r.swimmerId === w.id) || declines.some((x) => x.eventId === ev.id && x.swimmerId === w.id)) ? 'Change an answer' : mine.length ? 'Answer for another swimmer' : 'Confirm or decline') : mine.length ? 'Register another' : 'Register'}</button>)}
             </article>

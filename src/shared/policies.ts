@@ -13,7 +13,7 @@ export const MAX_POLICY_SECTIONS = 30;
 export function policyFigures(r: BillingRules, tiers: Array<{ sessionsPerWeek: number; monthlyFeeKes: number }>, phone = DEFAULT_CONTACT.phone): PolicyFigures {
   const n = (x: number) => `KES ${x.toLocaleString('en-US')}`;
   return {
-    phone, session: n(r.sessionRateKes), upgradeDay: String(r.upgradeHalfFromDay), maxMonths: String(r.maxMonths), renewalDays: String(r.renewalNoticeDays),
+    phone, session: n(r.sessionRateKes), upgradeDay: String(r.upgradeHalfFromDay), maxMonths: String(r.maxMonths), renewalDays: String(r.renewalNoticeDays), inactiveMonths: String(r.inactiveMonths),
     deposit: `${r.depositPercent}%`, rest: `${100 - r.depositPercent}%`, balanceDays: String(r.balanceDueDays), rollover: `${r.rolloverMinPercent}%`, rolloverOf8: String(Math.ceil((8 * r.rolloverMinPercent) / 100)),
     campWeek: n(r.campWeeklyKes), campWalkIn: n(r.campWalkInKes),
     tiers: tiers.map((t) => `${t.sessionsPerWeek} session${t.sessionsPerWeek === 1 ? '' : 's'} a week: ${n(t.monthlyFeeKes)} a month`).join('; '),
@@ -54,6 +54,7 @@ These are the rules for training with Orion Aquatics. They protect swimmers, kee
 - Pay only with a payment method displayed in your Orion app account. Orion will never ask you to pay to a coach's personal number.
 - Send us your payment confirmation in the app. A payment counts once Orion has verified it.
 - We ask you to renew {{renewalDays}} days before your subscription ends.
+- An account with no activity for {{inactiveMonths}} months becomes inactive. You can ask us in the app to activate it again.
 - Adding training days moves you to the higher package. Before day {{upgradeDay}} of the month you pay the full difference. From day {{upgradeDay}} you pay half of the difference for that month.
 - Camps cost {{campWeek}} a week, or {{campWalkIn}} for each walk-in session, unless the camp notice says otherwise. Galas, trips, clinics, special sessions and private coaching are charged separately, and you see the price before you agree.
 ~ Check your balance and tell us about any mistake within 30 days. Anything paid by mistake or above the balance stays on your account as credit.`),
@@ -116,6 +117,7 @@ Every child has the right to swim in a safe place, free from abuse, bullying and
 - Fees are not refunded when a swimmer is suspended or removed.`),
   S('events', 'Galas, competitions, camps and trips', `
 - Competitions follow the same rules as galas.
+- Orion selects the swimmers for each gala. We tell you in the app if your swimmer is selected.
 - Coaches choose who competes and in which events, based on readiness, attendance and conduct.
 - Confirm or decline in the app before entries close. For a gala of more than one day, choose the days your swimmer will swim and leave a note if there is something we should know.
 - Gala entries are charged for each race. The price is in the gala's Important information. We post the total for your swimmer's races in the gala card after entries are done.

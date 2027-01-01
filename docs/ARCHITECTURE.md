@@ -245,6 +245,13 @@ Admins only (`admin:insights`), limited to the admin's venue. For each swimmer o
 - **Gala fees are never Orion receivables**, like pool charges: no invoice, no balance. The amount (`events_registrations.fee_kes`) shows in the family's gala card with the gala's `pay_phone`. That number is not in the public catalogue.
 - The family pastes the payment message in the card (`POST /api/parent/events/:id/payment`, status `sent`). Staff check the phone and mark it received or not received (`POST /api/admin/events/:id/entry-payment`). A reused M-Pesa code is flagged to staff. A finished gala stays visible to families who still owe.
 - Age is counted on the first day of the event.
+- `eligible_swimmer_ids`: null means everyone in the age range. A list means only those swimmers can answer. It is never public; each family sees its own (`selectedFor`). Families are told when a swimmer is added or taken off.
+
+## Client accounts (`src/server/access.ts`, `src/server/lifecycle.ts`)
+
+- **Sign-in:** Google, or any email with a password (client site only; staff keep Google and the second factor). Firebase must have the Email/Password provider on. New clients start onboarding at once. `users.email_verified` is false until they open the emailed link, and an unconfirmed sign-in is never given an existing account, a second sign-in or a staff role. Without this, anyone could type a client's email and open their account.
+- **Second sign-in:** one more parent or guardian per account (`crm_account_guardians`). Always find a person's account with `accountOf`, never by `owner_user_id` alone.
+- **Inactive:** hourly, `deactivateInactive` turns off approved accounts with no app use, plan, attendance, booking, payment or event for `inactiveMonths` (Settings, Billing rules; 3, 0 = never). Status becomes `inactive`, the old one is kept in `status_before_inactive`, and training places are released. `registerActivityGate` blocks every `/api/parent` route except asking for activation and contact details. Staff activate from Today, Client approvals or the client page.
 
 ## Automatic notifications (`src/server/notifications.ts`, `src/shared/notifications.ts`)
 

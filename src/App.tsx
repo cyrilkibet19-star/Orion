@@ -2,6 +2,8 @@ import React, { Suspense, lazy } from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AuthProvider, useAuth, useCapabilities } from './lib/authContext';
 import { AdminShell, CoachShell, ParentShell } from './components/Shells';
+import { ConfirmEmail } from './components/ConfirmEmail';
+import { SignInForm } from './components/SignInForm';
 import { MfaGate } from './components/MfaGate';
 import { OrionCrest } from './components/BrandMark';
 import { SurfaceProvider, useSurface } from './lib/surface';
@@ -17,6 +19,7 @@ const ParentShop = lazy(() => import('./pages/parent/ParentShop'));
 const ParentEvents = lazy(() => import('./pages/parent/ParentEvents'));
 const ParentPreferences = lazy(() => import('./pages/parent/ParentPreferences'));
 const ParentNotifications = lazy(() => import('./pages/parent/ParentNotifications'));
+const InactiveAccount = lazy(() => import('./pages/parent/InactiveAccount').then((m) => ({ default: m.InactiveAccount })));
 const ParentContact = lazy(() => import('./pages/parent/ParentContact'));
 const ParentPolicies = lazy(() => import('./pages/parent/ParentPolicies'));
 const ParentTraining = lazy(() => import('./pages/parent/ParentTraining'));
@@ -71,7 +74,7 @@ const LoadingScreen: React.FC = () => (
 );
 
 const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { firebaseUser, authLoading, session, sessionError, signIn } = useAuth();
+  const { firebaseUser, authLoading, session, sessionError, mustConfirm, signIn, signOutUser } = useAuth();
   const { surface } = useSurface();
 
   if (authLoading) return <LoadingScreen />;
@@ -92,10 +95,6 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
               <p className="text-xs text-slate-500">The Swimming Constellation Portal</p>
             </div>
           </div>
-          <p className="text-sm text-slate-600 leading-relaxed">
-            Authenticate with Google to access your Parent PWA, Coach Poolside Register, or Admin
-            Operations Console.
-          </p>
           <button
             type="button"
             onClick={() => signIn()}
@@ -103,12 +102,23 @@ const AuthGate: React.FC<{ children: React.ReactNode }> = ({ children }) => {
           >
             Continue with Google
           </button>
+          <div className="flex items-center gap-3 text-xs text-slate-500"><span className="h-px flex-1 bg-slate-200" />or use any email<span className="h-px flex-1 bg-slate-200" /></div>
+          <SignInForm />
         </div>
       </div>
     );
   }
 
-  if (sessionError) {
+  if (mustConfirm) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-slate-50 p-6">
+        <div className="w-full max-w-md space-y-3"><ConfirmEmail email={firebaseUser.email ?? ''}>Orion has already opened an account for this email, so we must check that it is yours.</ConfirmEmail>
+          <button type="button" onClick={() => void signOutUser()} className="min-h-11 text-sm font-semibold text-slate-600">Sign out</button></div>
+      </div>
+    );
+  }
+
+  if (sessionError && !session) {
     return (
       <div className="min-h-screen bg-slate-50 flex items-center justify-center p-6">
         <div className="max-w-md rounded-2xl border border-red-200 bg-white p-6 text-sm text-red-700">
@@ -245,10 +255,15 @@ const Landing: React.FC = () => {
   return <PublicLanding />;
 };
 
+/** An inactive family sees only that, whichever page they open. */
+const ActiveOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { session } = useAuth();
+  return session?.inactive ? <InactiveAccount requestedOn={session.inactive.requestedOn} /> : <>{children}</>;
+};
 const parentPage = (el: React.ReactElement) => (
-  <AuthGate>
+  <AuthGate><ActiveOnly>
     <ParentShell>{el}</ParentShell>
-  </AuthGate>
+  </ActiveOnly></AuthGate>
 );
 const coachPage = (el: React.ReactElement) => (
   <StaffSurface>

@@ -6,6 +6,7 @@ import { useLiveRefresh } from '../../lib/api';
 import { useAuth } from '../../lib/authContext';
 import { CalendarPanel } from '../../components/CalendarBoard';
 import { ContactCard } from '../../components/ContactCard';
+import { ConfirmEmail } from '../../components/ConfirmEmail';
 import { PhoneAlerts } from '../../components/PhoneAlerts';
 import PoolChargesNotice from '../../components/PoolChargesNotice';
 import { slotTime, type PlanData } from '../../components/TrainingDays';
@@ -100,6 +101,8 @@ export default function ParentHome() {
         </Link>
       </div>
       {error && <p role="alert" className="rounded-xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">Showing the last saved view. {error}</p>}
+
+      {session && !session.emailVerified && <ConfirmEmail email={session.user.email}>We use it for your account and password.</ConfirmEmail>}
 
       {acc && <PhoneAlerts pushKey={data.pushKey} quiet />}
 

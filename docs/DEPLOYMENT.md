@@ -63,7 +63,7 @@ Uploaded pictures and flyers are kept in the database (`media_files`, 5 MB each 
 1. Back up the database.
 2. `psql -f db/migrations/2026-12-shop-pool-policies.sql`
 3. `psql -f db/migrations/2026-12-deposits-and-rollovers.sql`
-4. `psql -f db/migrations/2026-12-gala-replies.sql`, then `2026-12-gala-payments.sql` and `2027-01-notifications.sql`
+4. `psql -f db/migrations/2026-12-gala-replies.sql`, then `2026-12-gala-payments.sql` , `2027-01-notifications.sql` and `2027-01-client-accounts.sql`
 5. `psql -f db/hardening.sql`
 
 Before opening registers: every swimmer who trains needs a subscription in the app, because the register refuses unpaid sessions. To move over gradually, switch off **Only paid sessions can be attended** in Settings, Billing rules.
@@ -75,3 +75,7 @@ The server runs a tidy-up on start and every hour: it frees places given up at r
 ### Automatic notifications (1 January 2027)
 
 Run `db/migrations/2027-01-notifications.sql`. For phone alerts, run `npx web-push generate-vapid-keys` once and set `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` (secret) and `CLIENT_URL` on the server. Never change the keys later: every phone would have to turn alerts on again. Keep at least one server running all the time.
+
+### Client sign-in with any email (2 January 2027)
+
+Run `db/migrations/2027-01-client-accounts.sql`. In Firebase, Authentication, Sign-in method: turn on Email/Password and keep "email enumeration protection" on. Keep "one account per email address".

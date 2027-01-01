@@ -1,8 +1,9 @@
 import type { Express } from 'express';
 import { and, asc, desc, eq, inArray } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { billingPaymentSubmissions, coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
+import { academyProgrammes, billingPaymentSubmissions, coreBranches, crmAccounts, crmSwimmers, eventsDeclines, eventsGalas, eventsRegistrations, opsAuditLogs } from '../db/schema.ts';
 import { campDates, campWeeks, dateLabel, quoteCamp, type CampShape } from '../shared/billing.ts';
+import { isApprovedAccount } from '../shared/onboarding.ts';
 import { isVenueEvent, mpesaCode, validateEvent } from '../shared/config.ts';
 import { ageOn, todayInNairobi } from '../shared/slots.ts';
 import { idOf, inScope, route, text, type Deps, type StaffCtx } from './deps.ts';
@@ -23,10 +24,12 @@ export async function publicEvents(liveBranches: Set<number>) {
   const rows = (await db.select().from(eventsGalas).where(eq(eventsGalas.active, true)).orderBy(asc(eventsGalas.eventDate))).filter((e) => (e.branchId === null || liveBranches.has(e.branchId)) && !eventOver(e, today));
   const regs = rows.length ? await db.select({ eventId: eventsRegistrations.eventId, sessionName: eventsRegistrations.sessionName, dates: eventsRegistrations.datesJson }).from(eventsRegistrations) : [];
   return rows.map((e) => {
-    const { registeredCount: _n, capacity: _c, payPhone: _p, ...pub } = e;
+    const { registeredCount: _n, capacity: _c, payPhone: _p, eligibleSwimmerIds: chosen, ...pub } = e;
     const left = datesOf(e).filter((d) => d >= today);
     return {
       ...pub,
+      // Who was selected is for their own family only.
+      entry: chosen === null ? 'all' : chosen.length === 0 ? 'choosing' : 'selected',
       days: picksDays(e) ? left : [],
       sessionsJson: e.sessionsJson.map((s) => ({
         name: s.name, startTime: s.startTime, endTime: s.endTime,
@@ -35,6 +38,16 @@ export async function publicEvents(liveBranches: Set<number>) {
       weeks: e.eventType === 'camp' ? campWeeks(campOf(e)).map((w) => ({ monday: w.monday, dates: w.dates.filter((d) => d >= today) })).filter((w) => w.dates.length) : [],
     };
   });
+}
+
+/** Galas where staff selected some of these swimmers. */
+export async function selectedFor(swimmerIds: number[]) {
+  const today = todayInNairobi();
+  const rows = (await db.select().from(eventsGalas).where(eq(eventsGalas.active, true))).filter((e) => e.eligibleSwimmerIds && !eventOver(e, today));
+  return rows.flatMap((e) => { const mine = swimmerIds.filter((id) => e.eligibleSwimmerIds!.includes(id)); return mine.length ? [{ eventId: e.id, swimmerIds: mine }] : []; });
+}
+function mustBeSelected(e: EventRow, sw: { id: number; firstName: string }) {
+  if (e.eligibleSwimmerIds && !e.eligibleSwimmerIds.includes(sw.id)) throw new HttpError(409, `${sw.firstName} is not selected for this gala. Please contact Orion.`);
 }
 
 /** A family's entries, with where to pay once a gala fee is posted. The title is there because finished galas leave the catalogue. */
@@ -94,7 +107,8 @@ export function registerEventRoutes(app: Express, d: Deps) {
     if (!ctx) return;
     const rules = await loadBillingRules();
     const value = await check(ctx, { weeklyFeeKes: rules.campWeeklyKes, walkInFeeKes: rules.campWalkInKes, trainingDays: rules.campDays, ...(req.body as object) });
-    const event = (await db.insert(eventsGalas).values(value).returning())[0]!;
+    const pick = value.eventType === 'gala' && (req.body as { selectSwimmers?: unknown }).selectSwimmers === true;
+    const event = (await db.insert(eventsGalas).values({ ...value, eligibleSwimmerIds: pick ? [] : null }).returning())[0]!;
     await db.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_CREATED', 'events_galas', event.id, `"${event.title}" added for ${event.eventDate}`));
     res.status(201).json({ event });
   });
@@ -102,7 +116,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
   route(app, 'patch', '/api/admin/events/:id', 'Failed to update event.', async (req, res) => {
     const ctx = await d.requireAdmin(req, res, 'admin:events');
     if (!ctx) return;
-    const { active, ...fields } = (req.body ?? {}) as Record<string, unknown>;
+    const { active, selectSwimmers, ...fields } = (req.body ?? {}) as Record<string, unknown>;
     const event = await db.transaction(async (tx) => {
       const cur = (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))).for('update'))[0];
       if (!cur || (cur.branchId !== null && !inScope(ctx, cur.branchId))) throw new HttpError(404, 'Event not found.');
@@ -123,6 +137,11 @@ export function registerEventRoutes(app: Express, d: Deps) {
         }
         Object.assign(patch, value);
       }
+      if (typeof selectSwimmers === 'boolean' && (patch.eventType ?? cur.eventType) === 'gala') {
+        // Switching to selected swimmers keeps those who already confirmed.
+        if (!selectSwimmers) patch.eligibleSwimmerIds = null;
+        else if (!cur.eligibleSwimmerIds) patch.eligibleSwimmerIds = [...new Set((await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, cur.id))).map((r) => r.swimmerId))];
+      }
       if (Object.keys(patch).length === 0) throw new HttpError(400, 'Nothing to change.');
       const row = (await tx.update(eventsGalas).set(patch).where(eq(eventsGalas.id, cur.id)).returning())[0]!;
       const verb = active === false ? 'removed' : active === true ? 'restored' : 'updated';
@@ -138,6 +157,64 @@ export function registerEventRoutes(app: Express, d: Deps) {
       return row;
     });
     res.json({ event });
+  });
+
+  /** Swimmers who could go: approved families, inside the gala's ages on its first day. */
+  route(app, 'get', '/api/admin/events/:id/swimmers', 'Failed to load swimmers.', async (req, res) => {
+    const ctx = await d.requireAdmin(req, res, 'admin:events');
+    if (!ctx) return;
+    const e = (await db.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))))[0];
+    if (!e || e.eventType !== 'gala' || !mayManage(ctx, e.branchId)) throw new HttpError(404, 'Gala not found.');
+    const [people, squads, branches] = [await db.select({ s: crmSwimmers, a: crmAccounts }).from(crmSwimmers).innerJoin(crmAccounts, eq(crmAccounts.id, crmSwimmers.accountId)), await db.select().from(academyProgrammes), await db.select().from(coreBranches)];
+    const chosen = new Set(e.eligibleSwimmerIds ?? []);
+    res.json({
+      swimmers: people.map(({ s, a }) => ({
+        id: s.id, name: `${s.firstName} ${s.lastName}`, age: ageOn(s.dob, e.eventDate), selected: chosen.has(s.id), approved: isApprovedAccount(a.onboardingStatus),
+        squad: squads.find((p) => p.id === (s.programmeId ?? a.preferredProgrammeId))?.name ?? '', venue: branches.find((b) => b.id === a.branchId)?.name ?? '',
+      })).filter((x) => x.selected || (x.approved && x.age >= e.minAge && x.age <= e.maxAge)).sort((x, y) => x.name.localeCompare(y.name)),
+    });
+  });
+  /** Saves who is selected and tells the families of anyone added or taken off. */
+  route(app, 'put', '/api/admin/events/:id/swimmers', 'Failed to save the swimmers.', async (req, res) => {
+    const ctx = await d.requireAdmin(req, res, 'admin:events');
+    if (!ctx) return;
+    const raw = (req.body as { swimmerIds?: unknown } | undefined)?.swimmerIds;
+    if (!Array.isArray(raw) || raw.length > 2000) throw new HttpError(400, 'Choose the swimmers.');
+    const ids = [...new Set(raw.map(idOf))];
+    const count = await db.transaction(async (tx) => {
+      const e = (await tx.select().from(eventsGalas).where(eq(eventsGalas.id, idOf(req.params['id']))).for('update'))[0];
+      if (!e || e.eventType !== 'gala' || !mayManage(ctx, e.branchId)) throw new HttpError(404, 'Gala not found.');
+      if (!e.active || eventOver(e, todayInNairobi())) throw new HttpError(409, 'This gala has finished or was removed.');
+      if (!e.eligibleSwimmerIds) throw new HttpError(409, 'This gala is open to every swimmer in the age range. Edit it first.');
+      const before = new Set(e.eligibleSwimmerIds);
+      const changed = [...ids.filter((id) => !before.has(id)), ...[...before].filter((id) => !ids.includes(id))];
+      if (changed.length === 0) return ids.length;
+      const people = await tx.select({ s: crmSwimmers, a: crmAccounts }).from(crmSwimmers).innerJoin(crmAccounts, eq(crmAccounts.id, crmSwimmers.accountId)).where(inArray(crmSwimmers.id, changed));
+      const regs = await tx.select().from(eventsRegistrations).where(eq(eventsRegistrations.eventId, e.id));
+      const families = new Map<number, { a: (typeof people)[number]['a']; on: string[]; off: string[] }>();
+      for (const id of changed) {
+        const p = people.find((x) => x.s.id === id);
+        if (!p) { if (ids.includes(id)) throw new HttpError(400, 'One of those swimmers does not exist.'); continue; }
+        const f = families.get(p.a.id) ?? { a: p.a, on: [], off: [] };
+        families.set(p.a.id, f);
+        if (ids.includes(id)) {
+          const age = ageOn(p.s.dob, e.eventDate);
+          if (!isApprovedAccount(p.a.onboardingStatus) || age < e.minAge || age > e.maxAge) throw new HttpError(400, `${p.s.firstName} (age ${age}) cannot be selected for this gala.`);
+          f.on.push(p.s.firstName);
+        } else {
+          if (regs.some((r) => r.swimmerId === id)) throw new HttpError(409, `${p.s.firstName} has already confirmed, so cannot be taken off.`);
+          f.off.push(p.s.firstName);
+        }
+      }
+      await tx.update(eventsGalas).set({ eligibleSwimmerIds: ids }).where(eq(eventsGalas.id, e.id));
+      for (const { a, on, off } of families.values()) {
+        if (on.length) await notifyFamily(tx, a, `${on.join(' and ')} selected: ${e.title}`, `${on.join(' and ')} ${on.length === 1 ? 'is' : 'are'} selected for ${e.title} on ${dateLabel(e.eventDate)}. Open the gala card to confirm or decline${e.entriesClose ? ` by ${dateLabel(e.entriesClose)}` : ''}.`, ctx.user.email, '/parent/events');
+        if (off.length) await notifyFamily(tx, a, `Changed: ${e.title}`, `${off.join(' and ')} ${off.length === 1 ? 'is' : 'are'} no longer on the list for ${e.title}.`, ctx.user.email, '/parent/events');
+      }
+      await tx.insert(opsAuditLogs).values(d.auditRow(req, ctx.user.email, 'EVENT_SWIMMERS_SELECTED', 'events_galas', e.id, `"${e.title}": ${ids.length} selected (${changed.length} changed)`));
+      return ids.length;
+    });
+    res.json({ ok: true, count });
   });
 
   // ---- Families ----
@@ -178,7 +255,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
     const own = await d.ownAccount(req.user!.uid);
     if (!own) throw new HttpError(400, 'Finish your sign-up first.');
     const { account } = own;
-    if (['rejected', 'closed', 'suspended'].includes(account.onboardingStatus)) throw new HttpError(409, 'This account is closed. Please contact Orion.');
+    if (['rejected', 'closed', 'suspended', 'inactive'].includes(account.onboardingStatus)) throw new HttpError(409, 'This account is closed. Please contact Orion.');
     const b = (req.body ?? {}) as Record<string, unknown>;
     if (b['consentSigned'] !== true) throw new HttpError(400, 'Tick the consent for this event.');
     const out = await db.transaction(async (tx) => {
@@ -188,6 +265,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
       checkOpen(e);
       const sw = (await tx.select().from(crmSwimmers).where(and(eq(crmSwimmers.id, idOf(b['swimmerId'])), eq(crmSwimmers.accountId, account.id))))[0];
       if (!sw) throw new HttpError(404, 'Swimmer not found.');
+      mustBeSelected(e, sw);
       const age = ageOn(sw.dob, e.eventDate);
       if (age < e.minAge || age > e.maxAge) throw new HttpError(400, `${sw.firstName} (age ${age}) is outside the ${e.minAge} to ${e.maxAge} years allowed for this event.`);
       const entry = await priceEntry(tx, e, b);
@@ -235,6 +313,7 @@ export function registerEventRoutes(app: Express, d: Deps) {
     if (!sw || !e || !e.active) throw new HttpError(404, 'Event not found.');
     if (eventOver(e, todayInNairobi())) throw new HttpError(409, 'This event has finished.');
     checkOpen(e);
+    mustBeSelected(e, sw);
     if ((await db.select({ id: eventsRegistrations.id }).from(eventsRegistrations).where(and(eq(eventsRegistrations.eventId, e.id), eq(eventsRegistrations.swimmerId, sw.id))))[0]) throw new HttpError(409, `${sw.firstName} is already confirmed. Please contact Orion to change this.`);
     const note = text(b['note'], 500);
     await db.insert(eventsDeclines).values({ eventId: e.id, swimmerId: sw.id, note }).onConflictDoUpdate({ target: [eventsDeclines.eventId, eventsDeclines.swimmerId], set: { note } });
