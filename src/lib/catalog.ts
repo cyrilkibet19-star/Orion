@@ -1,17 +1,12 @@
 import { apiUrl } from './api';
 import { useEffect, useState } from 'react';
 
-export interface PublicSlot {
-  id: number; branchId: number; programmeId: number; title: string;
-  dayOfWeek: number; startTime: string; endTime: string;
-}
 export interface PublicCatalogData {
   branches: Array<{ id: number; code: string; name: string; location: string; poolSpec: string }>;
   programmes: Array<{ id: number; branchId: number; name: string; level: string; ageRange: string; description: string; monthlyFeeKes: number; sessionsPerWeek: number }>;
   packages: Array<{ id: number; programmeId: number; name: string; billingCycle: string; priceKes: number; sessionsIncluded: number }>;
   products: Array<{ id: number; name: string; category: string; description: string; priceKes: number; imageUrl: string }>;
   events: unknown[];
-  schedule: PublicSlot[];
   settings: { recommendedSessionsPerWeek: number };
 }
 

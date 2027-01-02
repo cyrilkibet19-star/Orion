@@ -305,20 +305,15 @@ async function startServer() {
   app.get('/api/public/catalog', async (_req, res) => {
     try {
       await ensureSeeded();
-      const [branches, programmes, packages, products, slots, settings] = await Promise.all([
+      const [branches, programmes, packages, products, settings] = await Promise.all([
         db.select().from(coreBranches).where(eq(coreBranches.active, true)).orderBy(asc(coreBranches.id)),
         db.select().from(academyProgrammes).orderBy(asc(academyProgrammes.id)),
         db.select().from(academyPackages).where(eq(academyPackages.active, true)).orderBy(asc(academyPackages.id)),
         db.select().from(commerceProducts).where(eq(commerceProducts.active, true)).orderBy(asc(commerceProducts.id)),
-        db.select().from(opsSlots).where(and(eq(opsSlots.status, 'active'), eq(opsSlots.kind, 'regular'))),
         loadOrgSettings(),
       ]);
       const live = new Set(branches.map((b) => b.id));
-      const today = todayInNairobi();
-      // Public schedule: only the facts a visitor needs (no lanes, coaches or capacity).
-      const schedule = slots
-        .filter((x) => live.has(x.branchId) && x.effectiveFrom <= addDays(today, 60) && (!x.effectiveTo || x.effectiveTo >= today))
-        .map((x) => ({ id: x.id, branchId: x.branchId, programmeId: x.programmeId, title: x.title, dayOfWeek: x.dayOfWeek, startTime: x.startTime, endTime: x.endTime }));
+      // Training days and times are never public. Families see them after signing in.
       res.json({
         branches,
         programmes: programmes.filter((p) => live.has(p.branchId)),
@@ -326,7 +321,6 @@ async function startServer() {
         products: products.map(({ variantsJson, ...p }) => ({ ...p, variantsJson: variantsJson.map((v) => ({ size: v.size })) })),
         // Only events an admin added, still active and not yet over.
         events: await publicEvents(live),
-        schedule,
         settings,
       });
     } catch (err) {

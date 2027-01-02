@@ -6,7 +6,6 @@ import { useAuth } from '../lib/authContext';
 import { PWAInstallButton } from '../lib/pwa';
 import { OrionCrest } from '../components/BrandMark';
 import { Flyer, eventPrice, eventWhen, type PublicEvent } from '../components/Events';
-import { TrainingScheduleCard } from '../components/TrainingScheduleCard';
 import { PATHWAY_PHILOSOPHY, PATHWAY_SQUADS, squadForProgramme } from '../shared/pathway';
 
 interface PublicCatalog {
@@ -215,10 +214,6 @@ export default function PublicLanding() {
         <p className="mt-1 text-sm text-slate-600">
           Swimmers are placed by assessment rather than age alone.
         </p>
-
-        <div className="mt-8">
-          <TrainingScheduleCard />
-        </div>
 
         <div className="mt-8 grid md:grid-cols-2 gap-6">
           {squadsOnce(catalog?.programmes ?? []).map((prog, idx) => (

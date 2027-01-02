@@ -1,20 +1,29 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { CalendarClock } from 'lucide-react';
 import { DAY_ORDER, DAY_SHORT, clock12, useCatalog } from '../lib/catalog';
+import { authFetch } from '../lib/firebase';
+import { todayInNairobi } from '../shared/slots';
 
+interface Slot { id: number; branchId: number; dayOfWeek: number; startTime: string; status: string; kind: string; effectiveTo: string | null }
 interface TrainingScheduleCardProps {
   compact?: boolean;
 }
 
-/** Public training times, read live from the slot schedule that admins manage under Slots. */
+/** Staff only: training times, live from Slots. They must never appear on the public site. */
 export function TrainingScheduleCard({ compact = false }: TrainingScheduleCardProps) {
   const catalog = useCatalog();
+  const [schedule, setSchedule] = useState<Slot[]>([]);
+  useEffect(() => {
+    authFetch('/api/staff/slots').then((r) => (r.ok ? r.json() : null)).then((d) => {
+      if (d) setSchedule((d.slots as Slot[]).filter((s) => s.status === 'active' && s.kind === 'regular' && (!s.effectiveTo || s.effectiveTo >= todayInNairobi())));
+    }).catch(() => {});
+  }, []);
   const recommended = catalog?.settings.recommendedSessionsPerWeek ?? 3;
   const venues = (catalog?.branches ?? []).map((b) => ({
     branch: b,
     days: DAY_ORDER.map((d) => ({
       d,
-      slots: (catalog?.schedule ?? [])
+      slots: schedule
         .filter((s) => s.branchId === b.id && s.dayOfWeek === d)
         .sort((x, y) => x.startTime.localeCompare(y.startTime)),
     })).filter((x) => x.slots.length > 0),

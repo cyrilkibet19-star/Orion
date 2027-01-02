@@ -1838,6 +1838,13 @@ async function main() {
     assert.equal((await call(owner1, 'PATCH', `/api/admin/events/${e.id}`, { selectSwimmers: true })).json.event.eligibleSwimmerIds.length, 2, 'those who confirmed stay selected');
   });
 
+  await t('training times are never public; venues are', async () => {
+    const r = await call(null, 'GET', '/api/public/catalog', undefined, CLIENT_HOST);
+    assert.ok(r.json.branches.length > 0 && r.json.branches[0].location);
+    assert.ok(!('schedule' in r.json) && !/dayOfWeek/.test(r.text));
+    assert.equal((await call(null, 'GET', '/api/staff/slots')).status, 401);
+  });
+
   console.log(`\n${passed} passed, ${failed} failed`);
   await db.end();
   process.exit(failed ? 1 : 0);
